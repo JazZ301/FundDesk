@@ -28,6 +28,9 @@
   "yahoo": {
     "query1": "https://query1.finance.yahoo.com"
   },
+  "naver": {
+    "stock": "https://api.stock.naver.com"
+  },
   "http": {
     "userAgent": "FundDeskDesktop/1.0"
   }

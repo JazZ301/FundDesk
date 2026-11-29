@@ -5,7 +5,7 @@ use crate::provider::MarketClient;
 use crate::provider::ProviderError;
 use crate::sources::Sources;
 use crate::swift::SwiftDate;
-use chrono::{DateTime, Datelike, Months, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, Months, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
 use chrono_tz::Asia::Shanghai;
 use encoding_rs::GBK;
 use futures::future::join_all;
@@ -32,6 +32,10 @@ pub enum MarketIndex {
     Sp500,
     #[serde(rename = "usIXIC")]
     Nasdaq,
+    #[serde(rename = "jpN225")]
+    Nikkei225,
+    #[serde(rename = "krKS11")]
+    Kospi,
 }
 
 impl MarketIndex {
@@ -45,6 +49,8 @@ impl MarketIndex {
         Self::Nasdaq,
     ];
 
+    const EAST_ASIAN_INDICES: [Self; 2] = [Self::Nikkei225, Self::Kospi];
+
     pub fn raw(self) -> &'static str {
         match self {
             Self::ShanghaiComposite => "sh000001",
@@ -54,6 +60,8 @@ impl MarketIndex {
             Self::HangSeng => "hkHSI",
             Self::Sp500 => "usINX",
             Self::Nasdaq => "usIXIC",
+            Self::Nikkei225 => "jpN225",
+            Self::Kospi => "krKS11",
         }
     }
 
@@ -74,6 +82,8 @@ impl MarketIndex {
             Self::HangSeng => "恒生指数",
             Self::Sp500 => "标普500",
             Self::Nasdaq => "纳斯达克综合",
+            Self::Nikkei225 => "日经225",
+            Self::Kospi => "韩国综合指数",
         }
     }
 
@@ -81,11 +91,76 @@ impl MarketIndex {
         matches!(self, Self::Sp500 | Self::Nasdaq)
     }
 
+    fn yahoo_symbol(self) -> Option<&'static str> {
+        match self {
+            Self::Sp500 => Some("^GSPC"),
+            Self::Nasdaq => Some("^IXIC"),
+            Self::Nikkei225 => Some("^N225"),
+            Self::Kospi => Some("^KS11"),
+            _ => None,
+        }
+    }
+
+    fn naver_code(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::Nikkei225 => Some(("foreign", ".N225")),
+            Self::Kospi => Some(("domestic", "KOSPI")),
+            _ => None,
+        }
+    }
+
     pub fn from_raw(value: &str) -> Option<Self> {
         Self::DISPLAY_ORDER
             .into_iter()
+            .chain(Self::EAST_ASIAN_INDICES)
             .find(|index| index.raw() == value)
     }
+}
+
+#[derive(Clone, Copy)]
+pub enum IndexHistoryInterval {
+    Day,
+    Week,
+    Month,
+}
+
+impl IndexHistoryInterval {
+    pub fn for_months(months: u32) -> Option<Self> {
+        match months {
+            1 | 3 => Some(Self::Day),
+            6 | 12 => Some(Self::Week),
+            36 | 60 => Some(Self::Month),
+            _ => None,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Day => "day",
+            Self::Week => "week",
+            Self::Month => "month",
+        }
+    }
+
+    fn naver_key(self) -> &'static str {
+        match self {
+            Self::Day => "dayCandle",
+            Self::Week => "weekCandle",
+            Self::Month => "monthCandle",
+        }
+    }
+}
+
+pub fn filter_index_history(mut rows: Vec<Nav>, months: u32) -> Vec<Nav> {
+    if let Some(cutoff) = rows
+        .last()
+        .and_then(|row| NaiveDate::parse_from_str(&row.day, "%Y-%m-%d").ok())
+        .and_then(|day| day.checked_sub_months(Months::new(months)))
+    {
+        let cutoff = cutoff.to_string();
+        rows.retain(|row| row.day >= cutoff);
+    }
+    rows
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -745,12 +820,53 @@ impl IndexTradingSession {
 }
 
 pub fn index_session(index: MarketIndex) -> IndexTradingSession {
-    if index.is_us() {
-        united_states_session()
-    } else if index == MarketIndex::HangSeng {
-        hong_kong_session()
-    } else {
-        mainland_session()
+    let (time_zone, time_zone_label, windows, axis_marks): (_, _, &[(i32, i32)], &[(i32, &str)]) =
+        match index {
+            MarketIndex::Nikkei225 => (
+                "Asia/Tokyo",
+                "日本时间",
+                &[(540, 690), (750, 930)],
+                &[
+                    (0, "09:00"),
+                    (60, "10:00"),
+                    (150, "11:30/12:30"),
+                    (240, "14:00"),
+                    (330, "15:30"),
+                ],
+            ),
+            MarketIndex::Kospi => (
+                "Asia/Seoul",
+                "韩国时间",
+                &[(540, 930)],
+                &[
+                    (0, "09:00"),
+                    (90, "10:30"),
+                    (180, "12:00"),
+                    (270, "13:30"),
+                    (390, "15:30"),
+                ],
+            ),
+            MarketIndex::Sp500 | MarketIndex::Nasdaq => return united_states_session(),
+            MarketIndex::HangSeng => return hong_kong_session(),
+            _ => return mainland_session(),
+        };
+    IndexTradingSession {
+        time_zone: time_zone.to_string(),
+        time_zone_label: time_zone_label.to_string(),
+        windows: windows
+            .iter()
+            .map(|&(start_minute, end_minute)| IndexTradingWindow {
+                start_minute,
+                end_minute,
+            })
+            .collect(),
+        axis_marks: axis_marks
+            .iter()
+            .map(|&(position, title)| IndexAxisMark {
+                position,
+                title: title.to_string(),
+            })
+            .collect(),
     }
 }
 
@@ -910,19 +1026,28 @@ pub fn decode_index_daily(value: &Value) -> Result<Vec<Nav>, ProviderError> {
 }
 
 pub fn decode_tencent_daily(value: &Value, symbol: &str) -> Result<Vec<Nav>, ProviderError> {
+    decode_tencent_index_history(value, symbol, IndexHistoryInterval::Day)
+}
+
+fn decode_tencent_index_history(
+    value: &Value,
+    symbol: &str,
+    interval: IndexHistoryInterval,
+) -> Result<Vec<Nav>, ProviderError> {
+    let period = interval.key();
     let node = value
         .get("data")
         .and_then(|data| data.get(symbol))
-        .ok_or(ProviderError::Missing("腾讯指数日线"))?;
+        .ok_or(ProviderError::Missing("腾讯指数历史走势"))?;
     let rows = node
-        .get("day")
-        .or_else(|| node.get("qfqday"))
-        .or_else(|| node.get("hfqday"))
+        .get(period)
+        .or_else(|| node.get(format!("qfq{period}")))
+        .or_else(|| node.get(format!("hfq{period}")))
         .and_then(Value::as_array)
-        .ok_or(ProviderError::Missing("腾讯指数日线"))?;
+        .ok_or(ProviderError::Missing("腾讯指数历史走势"))?;
     let result = decode_tencent_closes(rows, "腾讯指数", false);
     if result.is_empty() {
-        return Err(ProviderError::Missing("腾讯指数日线"));
+        return Err(ProviderError::Missing("腾讯指数历史走势"));
     }
     Ok(result)
 }
@@ -2142,6 +2267,44 @@ impl MarketClient {
         decode_indices(&String::from_utf8_lossy(&data))
     }
 
+    pub async fn index_history(
+        &self,
+        index: MarketIndex,
+        interval: IndexHistoryInterval,
+    ) -> Result<Vec<Nav>, ProviderError> {
+        let sources = self.sources();
+        let naver = match index {
+            MarketIndex::Sp500 => Some(("foreign", ".INX")),
+            MarketIndex::Nasdaq => Some(("foreign", ".IXIC")),
+            _ => index.naver_code(),
+        };
+        if let Some((market, code)) = naver {
+            let url = self.endpoint(
+                &sources.naver.stock,
+                "naver.stock",
+                &format!("/chart/{market}/index/{code}"),
+            )?;
+            let period = interval.naver_key();
+            let data = self.fetch(&url, &[("periodType", period)], None).await?;
+            let value: Value = serde_json::from_slice(&data)
+                .map_err(|error| ProviderError::Parse(error.to_string()))?;
+            return decode_naver_index_history(&value, code, period);
+        }
+        let url = self.endpoint(
+            &sources.tencent.ifzq,
+            "tencent.ifzq",
+            "/appstock/app/fqkline/get",
+        )?;
+        let code = index.raw();
+        let param = format!("{code},{},,,110,qfq", interval.key());
+        let referer =
+            (!sources.tencent.portal.trim().is_empty()).then_some(sources.tencent.portal.as_str());
+        let data = self.fetch(&url, &[("param", &param)], referer).await?;
+        let value: Value = serde_json::from_slice(&data)
+            .map_err(|error| ProviderError::Parse(error.to_string()))?;
+        decode_tencent_index_history(&value, code, interval)
+    }
+
     pub async fn index_daily_history(
         &self,
         index: MarketIndex,
@@ -2206,31 +2369,73 @@ impl MarketClient {
         Ok(rows)
     }
 
-    pub async fn index_trend(&self, index: MarketIndex) -> Result<IndexTrendData, ProviderError> {
+    async fn yahoo_index_chart(&self, symbol: &str) -> Result<Value, ProviderError> {
         let sources = self.sources();
-        if index.is_us() {
-            let symbol = if index == MarketIndex::Sp500 {
-                "^GSPC"
-            } else {
-                "^IXIC"
-            };
-            if !sources.yahoo.query1.trim().is_empty() {
-                let yahoo_url = self.endpoint(
-                    &sources.yahoo.query1,
-                    "yahoo.query1",
-                    &format!("/v8/finance/chart/{symbol}"),
-                )?;
-                let yahoo = self
-                    .fetch(&yahoo_url, &[("range", "1d"), ("interval", "5m")], None)
-                    .await
-                    .and_then(|data| {
-                        let value: Value = serde_json::from_slice(&data)
-                            .map_err(|error| ProviderError::Parse(error.to_string()))?;
-                        decode_yahoo_index_trend(&value, symbol)
-                    });
-                if let Ok(trend) = yahoo {
-                    return Ok(trend);
-                }
+        let url = self.endpoint(
+            &sources.yahoo.query1,
+            "yahoo.query1",
+            &format!("/v8/finance/chart/{symbol}"),
+        )?;
+        let data = self
+            .fetch(&url, &[("range", "1d"), ("interval", "5m")], None)
+            .await?;
+        serde_json::from_slice(&data).map_err(|error| ProviderError::Parse(error.to_string()))
+    }
+
+    async fn naver_index_trend(
+        &self,
+        index: MarketIndex,
+        market: &str,
+        code: &str,
+    ) -> Result<IndexTrendData, ProviderError> {
+        let sources = self.sources();
+        let url = self.endpoint(
+            &sources.naver.stock,
+            "naver.stock",
+            &format!("/chart/{market}/index/{code}"),
+        )?;
+        let data = self.fetch(&url, &[("periodType", "day")], None).await?;
+        let value: Value = serde_json::from_slice(&data)
+            .map_err(|error| ProviderError::Parse(error.to_string()))?;
+        decode_naver_index_trend(&value, index, code)
+    }
+
+    pub async fn asian_indices(&self) -> Vec<IndexQuote> {
+        join_all(
+            MarketIndex::EAST_ASIAN_INDICES
+                .into_iter()
+                .map(|index| async move {
+                    if let Some((market, code)) = index.naver_code() {
+                        if let Ok(trend) = self.naver_index_trend(index, market, code).await {
+                            if let Some(quote) = index_quote_from_trend(index, &trend) {
+                                return Some(quote);
+                            }
+                        }
+                    }
+                    let symbol = index.yahoo_symbol()?;
+                    let chart = self.yahoo_index_chart(symbol).await.ok()?;
+                    decode_yahoo_index_quote(&chart, index, symbol)
+                }),
+        )
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    pub async fn index_trend(&self, index: MarketIndex) -> Result<IndexTrendData, ProviderError> {
+        if let Some((market, code)) = index.naver_code() {
+            if let Ok(trend) = self.naver_index_trend(index, market, code).await {
+                return Ok(trend);
+            }
+        }
+        if let Some(symbol) = index.yahoo_symbol() {
+            let yahoo = self
+                .yahoo_index_chart(symbol)
+                .await
+                .and_then(|chart| decode_yahoo_index_trend(&chart, symbol));
+            if yahoo.is_ok() || !index.is_us() {
+                return yahoo;
             }
             let secid = if index == MarketIndex::Sp500 {
                 "100.SPX"
@@ -2253,6 +2458,7 @@ impl MarketClient {
                 .map_err(|error| ProviderError::Parse(error.to_string()))?;
             return decode_eastmoney_index_trend(&value);
         }
+        let sources = self.sources();
         let url = self.endpoint(
             &sources.tencent.ifzq,
             "tencent.ifzq",
@@ -3148,6 +3354,230 @@ fn yahoo_stock_history_uses_exchange_dates_and_rejects_monthly_bars() {
     assert!(decode_yahoo_stock_history(&payload, "688825.SS").is_err());
     assert_eq!(yahoo_stock_symbol("hk00700").as_deref(), Some("0700.HK"));
     assert_eq!(yahoo_stock_symbol("usBRK.B").as_deref(), Some("BRK-B"));
+}
+
+fn decode_naver_index_history(
+    value: &Value,
+    code: &str,
+    period: &str,
+) -> Result<Vec<Nav>, ProviderError> {
+    if value["code"].as_str() != Some(code) || value["periodType"].as_str() != Some(period) {
+        return Err(ProviderError::Missing("Naver 指数历史走势"));
+    }
+    let rows = value["priceInfos"]
+        .as_array()
+        .ok_or(ProviderError::Missing("Naver 指数历史点位"))?;
+    let mut prices = BTreeMap::new();
+    for row in rows {
+        let Some(day) = row["localDate"]
+            .as_str()
+            .and_then(|day| NaiveDate::parse_from_str(day, "%Y%m%d").ok())
+        else {
+            continue;
+        };
+        if let Some(value) = number(&row["closePrice"]).filter(|price| *price > Decimal::ZERO) {
+            prices.insert(day, value);
+        }
+    }
+    if prices.is_empty() {
+        return Err(ProviderError::Missing("Naver 指数历史点位"));
+    }
+    Ok(prices
+        .into_iter()
+        .map(|(day, value)| Nav {
+            day: day.to_string(),
+            value,
+            rate: None,
+            annualized_rate: None,
+            cumulative_value: None,
+            source: "Naver Finance".to_string(),
+        })
+        .collect())
+}
+
+#[cfg(test)]
+#[test]
+fn index_history_uses_requested_frequency_and_calendar_cutoff() {
+    let interval = IndexHistoryInterval::for_months(1).unwrap();
+    let payload = serde_json::json!({
+        "code": ".INX",
+        "periodType": "dayCandle",
+        "priceInfos": [
+            {"localDate": "20240331", "closePrice": 103},
+            {"localDate": "20240228", "closePrice": 99},
+            {"localDate": "20240229", "closePrice": 100}
+        ]
+    });
+    let rows = decode_naver_index_history(&payload, ".INX", interval.naver_key()).unwrap();
+    let filtered = filter_index_history(rows, 1);
+    assert_eq!(filtered.len(), 2);
+    assert_eq!(filtered[0].day, "2024-02-29");
+    assert!(decode_naver_index_history(&payload, ".IXIC", interval.naver_key()).is_err());
+
+    let interval = IndexHistoryInterval::for_months(60).unwrap();
+    let payload = serde_json::json!({"data":{"sh000001":{
+        "day":[["2024-02-28", 0, 98]],
+        "month":[["2019-03-31", 0, 100], ["2024-03-31", 0, 120]]
+    }}});
+    let rows = decode_tencent_index_history(&payload, "sh000001", interval).unwrap();
+    assert_eq!(filter_index_history(rows, 60).len(), 2);
+}
+
+fn decode_naver_index_trend(
+    value: &Value,
+    index: MarketIndex,
+    code: &str,
+) -> Result<IndexTrendData, ProviderError> {
+    if value["code"].as_str() != Some(code) || value["periodType"].as_str() != Some("day") {
+        return Err(ProviderError::Missing("Naver 指数分时"));
+    }
+    let trade_day = value["tradeBaseAt"]
+        .as_str()
+        .and_then(|day| NaiveDate::parse_from_str(day, "%Y%m%d").ok())
+        .ok_or(ProviderError::Missing("Naver 分时日期"))?;
+    let session = index_session(index);
+    let zone: chrono_tz::Tz = session
+        .time_zone
+        .parse()
+        .map_err(|_| ProviderError::Missing("指数交易所时区"))?;
+    let rows = value["priceInfos"]
+        .as_array()
+        .ok_or(ProviderError::Missing("Naver 分时点位"))?;
+    let mut points = BTreeMap::new();
+    for row in rows {
+        let Some(local) = row["localDateTime"]
+            .as_str()
+            .and_then(|raw| NaiveDateTime::parse_from_str(raw, "%Y%m%d%H%M%S").ok())
+            .filter(|local| local.date() == trade_day)
+        else {
+            continue;
+        };
+        let Some(instant) = zone
+            .from_local_datetime(&local)
+            .single()
+            .map(|date| date.with_timezone(&Utc))
+        else {
+            continue;
+        };
+        if session.position(instant).is_none() {
+            continue;
+        }
+        if let Some(price) = number(&row["currentPrice"]).filter(|price| *price > Decimal::ZERO) {
+            points.insert(instant, price);
+        }
+    }
+    if points.is_empty() {
+        return Err(ProviderError::Missing("Naver 分时点位"));
+    }
+    let previous_close = number(&value["lastClosePrice"]).filter(|price| *price > Decimal::ZERO);
+    Ok(IndexTrendData {
+        source: "Naver Finance · 1 分钟间隔".to_string(),
+        points: points
+            .into_iter()
+            .map(|(instant, value)| PlotPoint {
+                time: SwiftDate::from_utc(instant),
+                value,
+            })
+            .collect(),
+        previous_close,
+        volumes: None,
+    })
+}
+
+fn index_quote_from_trend(index: MarketIndex, trend: &IndexTrendData) -> Option<IndexQuote> {
+    let latest = trend.points.last()?;
+    Some(index_quote(
+        index,
+        latest.value,
+        trend.previous_close?,
+        latest.time.to_utc()?,
+    ))
+}
+
+fn index_quote(
+    index: MarketIndex,
+    value: Decimal,
+    previous_close: Decimal,
+    instant: DateTime<Utc>,
+) -> IndexQuote {
+    let change = value - previous_close;
+    IndexQuote {
+        index,
+        value,
+        change,
+        rate: change / previous_close * Decimal::from(100),
+        timestamp: index_session(index).formatted(instant, "%Y-%m-%d %H:%M:%S"),
+        turnover: None,
+    }
+}
+
+fn decode_yahoo_index_quote(value: &Value, index: MarketIndex, symbol: &str) -> Option<IndexQuote> {
+    let meta = &value["chart"]["result"][0]["meta"];
+    if meta["symbol"].as_str() != Some(symbol) {
+        return None;
+    }
+    let value = number(&meta["regularMarketPrice"]).filter(|price| *price > Decimal::ZERO)?;
+    let previous_close = [&meta["previousClose"], &meta["chartPreviousClose"]]
+        .into_iter()
+        .filter_map(number)
+        .find(|price| *price > Decimal::ZERO)?;
+    let instant = DateTime::<Utc>::from_timestamp(meta["regularMarketTime"].as_i64()?, 0)?;
+    Some(index_quote(index, value, previous_close, instant))
+}
+
+#[cfg(test)]
+#[test]
+fn naver_index_chart_uses_current_session_for_trend_and_quote() {
+    let index = MarketIndex::Nikkei225;
+    let payload = serde_json::json!({
+        "code": ".N225",
+        "periodType": "day",
+        "tradeBaseAt": "20261127",
+        "lastClosePrice": 50000,
+        "priceInfos": [
+            {"localDateTime": "20261127153000", "currentPrice": 51000},
+            {"localDateTime": "20261126153000", "currentPrice": 49900},
+            {"localDateTime": "20261127120000", "currentPrice": 51999},
+            {"localDateTime": "20261127090000", "currentPrice": 50500}
+        ]
+    });
+    let trend = decode_naver_index_trend(&payload, index, ".N225").unwrap();
+    assert_eq!(trend.points.len(), 2);
+    assert_eq!(trend.points[0].value, Decimal::from(50500));
+    let quote = index_quote_from_trend(index, &trend).unwrap();
+    assert_eq!(quote.timestamp, "2026-11-27 15:30:00");
+    assert_eq!(quote.value, Decimal::from(51000));
+    assert_eq!(quote.rate, Decimal::from(2));
+    assert!(decode_naver_index_trend(&payload, MarketIndex::Kospi, "KOSPI").is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn yahoo_asian_quotes_and_sessions_use_market_local_time() {
+    let mut payload = serde_json::json!({"chart": {"result": [{"meta": {
+        "symbol": "^N225",
+        "regularMarketPrice": 51000,
+        "chartPreviousClose": 50000,
+        "regularMarketTime": 1795761000_i64
+    }}]}});
+    let japan = MarketIndex::from_raw("jpN225").unwrap();
+    let quote = decode_yahoo_index_quote(&payload, japan, "^N225").unwrap();
+    assert_eq!(quote.timestamp, "2026-11-27 15:30:00");
+    assert_eq!(quote.change, Decimal::from(1000));
+    assert_eq!(quote.rate, Decimal::from(2));
+    let session = index_session(japan);
+    let lunch = session.timestamp("2026-11-27", "12:00").unwrap();
+    assert_eq!(session.position(lunch), None);
+    assert_eq!(session.total_minutes(), 330);
+
+    let korea = MarketIndex::from_raw("krKS11").unwrap();
+    assert!(decode_yahoo_index_quote(&payload, korea, "^KS11").is_none());
+    payload["chart"]["result"][0]["meta"]["symbol"] = serde_json::json!("^KS11");
+    let quote = decode_yahoo_index_quote(&payload, korea, "^KS11").unwrap();
+    assert_eq!(quote.timestamp, "2026-11-27 15:30:00");
+    let session = index_session(korea);
+    assert_eq!(session.position(lunch), Some(180));
+    assert_eq!(session.total_minutes(), 390);
 }
 
 pub fn decode_yahoo_index_trend(

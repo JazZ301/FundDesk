@@ -6,7 +6,7 @@ use funddesk_core::market::{
     index_session, FuturesIntraday, IndexQuote, IndexTradingSession, IndexTrendData, MarketIndex,
 };
 use funddesk_core::metrics::Portfolio;
-use funddesk_core::model::{Fund, MenuBarItem};
+use funddesk_core::model::{Fund, MenuBarItem, Nav};
 use funddesk_core::provider::now_text;
 use rust_decimal::Decimal;
 use std::io::Write;
@@ -62,6 +62,15 @@ async fn indices(app: AppHandle) -> Result<Vec<IndexQuote>, String> {
     Ok(quotes)
 }
 
+#[tauri::command]
+async fn asian_indices(state: State<'_, AppState>) -> Result<Vec<IndexQuote>, String> {
+    let quotes = state.market.asian_indices().await;
+    if quotes.is_empty() {
+        return Err("暂未取得日韩指数报价".to_string());
+    }
+    Ok(quotes)
+}
+
 #[derive(serde::Serialize)]
 struct IndexTrendView {
     #[serde(flatten)]
@@ -78,6 +87,18 @@ async fn index_trend(app: AppHandle, index: String) -> Result<IndexTrendView, St
         trend,
         session: index_session(index),
     })
+}
+
+#[tauri::command]
+async fn index_history(
+    app: AppHandle,
+    index: String,
+    months: u32,
+    force: bool,
+) -> Result<Vec<Nav>, String> {
+    let index = MarketIndex::from_raw(&index).ok_or_else(|| "未知指数".to_string())?;
+    let state = app.state::<AppState>();
+    service::index_history(&state, index, months, force).await
 }
 
 #[tauri::command]
@@ -832,7 +853,9 @@ pub fn run() {
             bootstrap,
             refresh_board,
             indices,
+            asian_indices,
             index_trend,
+            index_history,
             search_funds,
             search_futures,
             add_fund,

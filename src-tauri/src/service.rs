@@ -3,10 +3,10 @@ use funddesk_core::cache::ResearchCache;
 use funddesk_core::clock::{can_poll_estimates, day, estimate_market_closure};
 use funddesk_core::import::{HoldingsImport, HoldingsImportReport, HoldingsImportRow};
 use funddesk_core::market::{
-    CustomFuturesQuote, FuturesCandle, FuturesFiveSessions, FuturesInstrument, FuturesIntraday,
-    FuturesQuote, FuturesSessionPrices, FuturesSuggestion, IndexQuote, IndexTrendData,
-    MarketBreadth, MarketFlowSeries, MarketIndex, SectorCategory, SectorFlow, SectorPeriod,
-    StockQuote,
+    filter_index_history, CustomFuturesQuote, FuturesCandle, FuturesFiveSessions,
+    FuturesInstrument, FuturesIntraday, FuturesQuote, FuturesSessionPrices, FuturesSuggestion,
+    IndexHistoryInterval, IndexQuote, IndexTrendData, MarketBreadth, MarketFlowSeries, MarketIndex,
+    SectorCategory, SectorFlow, SectorPeriod, StockQuote,
 };
 use funddesk_core::metrics::{DayProfitExclusion, EstimateHealth, FundMetrics, Portfolio};
 use funddesk_core::model::{
@@ -1265,6 +1265,32 @@ pub async fn index_trend(state: &AppState, index: MarketIndex) -> Result<IndexTr
         .index_trend(index)
         .await
         .map_err(|error| error.to_string())
+}
+
+pub async fn index_history(
+    state: &AppState,
+    index: MarketIndex,
+    months: u32,
+    force: bool,
+) -> Result<Vec<Nav>, String> {
+    let interval =
+        IndexHistoryInterval::for_months(months).ok_or_else(|| "未知指数历史周期".to_string())?;
+    let key = format!("index-history-v1/{}/{}", index.raw(), interval.key());
+    let fetch = async {
+        state
+            .market
+            .index_history(index, interval)
+            .await
+            .map_err(|error| error.to_string())
+    };
+    let rows = if force {
+        let rows = fetch.await?;
+        let _ = state.cache.write(&key, &rows);
+        rows
+    } else {
+        cached(&state.cache, &key, 300.0, fetch).await?
+    };
+    Ok(filter_index_history(rows, months))
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -10,6 +10,7 @@ import {
   indexTitle,
   IndexTrend,
   MarketCenter as MarketCenterData,
+  Nav,
   swiftDate
 } from "./api";
 import { IndexSessionChart, TrendChart } from "./chart";
@@ -40,54 +41,95 @@ const FLOWS: { id: FlowKind; label: string }[] = [
   { id: "small", label: "小单" }
 ];
 
-function IndexDetail({ code, refreshTick, refreshMinutes }: { code: string; refreshTick: number; refreshMinutes: number }) {
-  const [trend, setTrend] = useState<IndexTrend | null>(null);
-  const [checkedAt, setCheckedAt] = useState("");
-  const [error, setError] = useState("");
+const INDEX_PERIODS = [
+  { months: 0, label: "分时" },
+  { months: 1, label: "近1月" },
+  { months: 3, label: "近3月" },
+  { months: 6, label: "近半年" },
+  { months: 12, label: "近1年" },
+  { months: 36, label: "近3年" },
+  { months: 60, label: "近5年" }
+];
+
+function IndexDetail({ code, months, onMonthsChange, refreshTick, refreshMinutes }: {
+  code: string;
+  months: number;
+  onMonthsChange: (months: number) => void;
+  refreshTick: number;
+  refreshMinutes: number;
+}) {
+  const [result, setResult] = useState<{ months: number; data: IndexTrend | Nav[]; checkedAt: string }>();
+  const [error, setError] = useState<{ months: number; message: string }>();
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
+  const lastRefresh = useRef({ refreshTick, attempt });
   useVisibleRefresh(refreshMinutes, () => {
-    if (!loading) setAttempt((value) => value + 1);
+    if (months === 0 && !loading) setAttempt((value) => value + 1);
   });
 
   useEffect(() => {
     let current = true;
+    const force = lastRefresh.current.refreshTick !== refreshTick || lastRefresh.current.attempt !== attempt;
+    lastRefresh.current = { refreshTick, attempt };
     setLoading(true);
-    api.indexTrend(code).then((value) => {
-      if (!current) return;
-      setTrend(value);
-      setCheckedAt(formatFetchTime());
-      setError("");
+    setError(undefined);
+    const request = months === 0 ? api.indexTrend(code) : api.indexHistory(code, months, force);
+    request.then((data) => {
+      if (current) setResult({ months, data, checkedAt: formatFetchTime() });
     }).catch((reason) => {
-      if (current) setError(formatError(reason));
+      if (current) setError({ months, message: formatError(reason) });
     }).finally(() => {
       if (current) setLoading(false);
     });
     return () => { current = false; };
-  }, [code, refreshTick, attempt]);
+  }, [code, months, refreshTick, attempt]);
 
+  const active = result?.months === months ? result : undefined;
+  const trend = active && !Array.isArray(active.data) ? active.data : undefined;
+  const history = active && Array.isArray(active.data) ? active.data : undefined;
   const latest = trend?.points.at(-1);
   const session = trend?.session;
+  const firstClose = history?.[0];
+  const lastClose = history?.at(-1);
+  const interval = months <= 3 ? "日线" : months <= 12 ? "周线" : "月线";
   return (
     <section className="panel market-panel">
       <div className="section-head">
         <div>
-          <h3>{indexTitle(code)}分时</h3>
+          <h3>{indexTitle(code)}{months === 0 ? "分时" : "历史走势"}</h3>
           {latest && session && <p className="hint">
             {new Intl.DateTimeFormat("sv-SE", { timeZone: session.time_zone, dateStyle: "short", timeStyle: "short" }).format(swiftDate(latest.time))}
             {" · "}{session.time_zone_label} · {trend.source} · 指数点位
           </p>}
+          {firstClose && lastClose && <p className="hint">
+            {firstClose.day} 至 {lastClose.day} · {lastClose.source} · {interval}收盘点位
+          </p>}
         </div>
         <div className="section-actions">
-          {checkedAt && <span className="hint">获取于 {checkedAt}</span>}
+          {trend && active && <span className="hint">获取于 {active.checkedAt}</span>}
           <button className="ghost" onClick={() => setAttempt((value) => value + 1)} disabled={loading}>
             {loading ? "获取中…" : "刷新"}
           </button>
         </div>
       </div>
-      {error && <p className="error">{error}</p>}
-      {trend ? <IndexSessionChart trend={trend} />
-        : loading && <div className="empty">正在获取分时…</div>}
+      <div className="segmented" role="group" aria-label="指数走势周期">
+        {INDEX_PERIODS.map((item) => (
+          <button key={item.months} className={months === item.months ? "active" : ""}
+            aria-pressed={months === item.months} onClick={() => onMonthsChange(item.months)}>
+            {item.label}
+          </button>
+        ))}
+      </div>
+      {error?.months === months && <p className="error">{error.message}</p>}
+      {trend && <IndexSessionChart trend={trend} />}
+      {history && <TrendChart
+        labels={history.map((row) => row.day)}
+        values={history.map((row) => row.value)}
+        baseline={firstClose?.value}
+        baselineLabel="首个收盘点位"
+        emptyText="暂无指数历史走势"
+      />}
+      {!active && loading && <div className="empty">{months === 0 ? "正在获取分时…" : "正在获取历史走势…"}</div>}
     </section>
   );
 }
@@ -107,6 +149,7 @@ export default function MarketCenter({
 }) {
   const [category, setCategory] = useState<Category>("overview");
   const [period, setPeriod] = useState<Period>("today");
+  const [indexMonths, setIndexMonths] = useState(0);
   const [flow, setFlow] = useState<FlowKind>("main");
   const [order, setOrder] = useState<"inflow" | "outflow">("inflow");
   const focusIndex = selectedIndex;
@@ -229,7 +272,8 @@ export default function MarketCenter({
         ))}
 
       {focusIndex ? (
-        <IndexDetail key={focusIndex} code={focusIndex} refreshTick={refreshTick} refreshMinutes={refreshMinutes} />
+        <IndexDetail key={focusIndex} code={focusIndex} months={indexMonths} onMonthsChange={setIndexMonths}
+          refreshTick={refreshTick} refreshMinutes={refreshMinutes} />
       ) : (
         <>
           {category === "overview" ? (

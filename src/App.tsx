@@ -21,12 +21,14 @@ import {
 } from "./api";
 import FundDetail from "./FundDetail";
 import MarketCenter from "./MarketCenter";
+import { useVisibleRefresh } from "./useVisibleRefresh";
 import FuturesView from "./Futures";
 import HoldingsDataImport from "./HoldingsDataImport";
 import UsageGuide from "./UsageGuide";
 import UpdatePanel, { ProjectLinks, useAppUpdater } from "./UpdatePanel";
 import alipayQr from "./assets/support-alipay.jpg";
 import wechatQr from "./assets/support-wechat.jpg";
+import communityQqQr from "./assets/community-qq.jpg";
 import communityWechatQr from "./assets/community-wechat.png";
 
 type Section = "all" | "holding" | "macd" | "red" | "market" | "futures" | "settings";
@@ -141,8 +143,16 @@ function ChangeText({ value, digits = 2 }: { value?: number; digits?: number }) 
   return <span className={`num ${tone(value)}`}>{formatPercent(value, digits)}</span>;
 }
 
+const ASIAN_INDEX_CODES = ["jpN225", "krKS11"];
+const INDEX_TIME_ZONES: Record<string, string> = {
+  usINX: " 美东",
+  usIXIC: " 美东",
+  jpN225: " 日本",
+  krKS11: " 韩国"
+};
+
 function IndexStrip({
-  indices, checkedAt, refreshing, failed, onRefresh, onSelect, selectedIndex
+  indices, checkedAt, refreshing, failed, onRefresh, onSelect, selectedIndex, asianIndices, asianRefreshing, asianIncomplete
 }: {
   indices: IndexQuote[];
   checkedAt: string;
@@ -151,27 +161,37 @@ function IndexStrip({
   onRefresh: () => void;
   onSelect: (code: string) => void;
   selectedIndex?: string | null;
+  asianIndices?: IndexQuote[];
+  asianRefreshing?: boolean;
+  asianIncomplete?: boolean;
 }) {
+  const cards = indices.map((quote): { code: string; quote?: IndexQuote } => ({ code: quote.index, quote }));
+  if (asianIndices) {
+    cards.push(...ASIAN_INDEX_CODES.map((code) => ({ code, quote: asianIndices.find((quote) => quote.index === code) })));
+  }
   return (
     <section className="panel index-panel">
       <header className="index-heading">
         <h2><Icon name="trend" />市场指数</h2>
         {checkedAt && <time>获取于 {checkedAt}</time>}
         {failed && <span className="index-refresh-status" role="status">{indices.length ? "刷新失败 · 显示上次行情" : "刷新失败"}</span>}
+        {asianIncomplete && <span className="index-refresh-status" role="status">日韩行情未全部更新</span>}
         <button className="icon" aria-label="刷新市场指数" title="刷新市场指数" disabled={refreshing} onClick={onRefresh}>
           <Icon name="refresh" />
         </button>
       </header>
-      <div className={`index-strip ${indices.length ? "" : "placeholder"}`}>
-        {indices.length === 0 && (refreshing ? "指数行情加载中…" : "暂无指数行情")}
-        {indices.map((quote) => (
-          <button className={`index-card ${tone(quote.rate)} ${selectedIndex === quote.index ? "active" : ""}`} aria-pressed={selectedIndex === undefined ? undefined : selectedIndex === quote.index} key={quote.index} onClick={() => onSelect(quote.index)}>
-            <span className="index-name">{indexTitle(quote.index)} <b aria-hidden="true">{quote.rate > 0 ? "↗" : quote.rate < 0 ? "↘" : "–"}</b></span>
-            <strong>{formatMoney(quote.value)}</strong>
-            <span className="index-change">
-              <b>{formatPercent(quote.rate)}</b><span>{formatSigned(quote.change)}</span>
-            </span>
-            <time title={quote.timestamp}>{formatDataStamp(quote.timestamp)}{quote.index.startsWith("us") ? " 美东" : ""}</time>
+      <div className={`index-strip ${asianIndices ? "market-index-grid" : ""} ${cards.length ? "" : "placeholder"}`}>
+        {cards.length === 0 && (refreshing ? "指数行情加载中…" : "暂无指数行情")}
+        {cards.map(({ code, quote }) => (
+          <button className={`index-card ${quote ? tone(quote.rate) : ""} ${selectedIndex === code ? "active" : ""}`} aria-pressed={selectedIndex === undefined ? undefined : selectedIndex === code} key={code} onClick={() => onSelect(code)}>
+            <span className="index-name">{indexTitle(code)}{quote && <> <b aria-hidden="true">{quote.rate > 0 ? "↗" : quote.rate < 0 ? "↘" : "–"}</b></>}</span>
+            {quote ? <>
+              <strong>{formatMoney(quote.value)}</strong>
+              <span className="index-change">
+                <b>{formatPercent(quote.rate)}</b><span>{formatSigned(quote.change)}</span>
+              </span>
+              <time title={quote.timestamp}>{formatDataStamp(quote.timestamp)}{INDEX_TIME_ZONES[code] ?? ""}</time>
+            </> : <span className="hint">{asianRefreshing ? "正在获取行情…" : "暂无报价"}</span>}
           </button>
         ))}
       </div>
@@ -279,17 +299,6 @@ function GroupSummary({ group, rows }: { group: "macd" | "red"; rows: FundRow[] 
   const observed = rows.filter((row) =>
     group === "macd" ? row.macdScore != null : row.redTotal != null
   );
-  const average = observed.length
-    ? observed.reduce(
-        (total, row) => total + (group === "macd" ? row.macdScore ?? 0 : row.redTotal ?? 0),
-        0
-      ) / observed.length
-    : undefined;
-  const updatedDay = rows
-    .map((row) => row.observationDay)
-    .filter((day): day is string => Boolean(day))
-    .sort()
-    .at(-1);
   const buckets = group === "macd" ? MACD_BUCKETS : RED_BUCKETS;
   const bucketCounts = buckets.map((bucket) => ({
     label: bucket,
@@ -312,16 +321,6 @@ function GroupSummary({ group, rows }: { group: "macd" | "red"; rows: FundRow[] 
           <span><Icon name="trend" />组内持有收益</span>
           <strong className={tone(sum("profit"))}>{formatYuan(sum("profit"), true)}</strong>
           <em>按已填写成本计算</em>
-        </div>
-        <div className="summary-card">
-          <span><Icon name="macd" />{group === "macd" ? "平均适配分" : "平均估值分"}</span>
-          <strong className="brand-text">
-            {average == null ? "—" : group === "macd" ? average.toFixed(1) : formatSigned(average, 1)}
-          </strong>
-          <em>
-            {observed.length}/{rows.length} 只已计算
-            {updatedDay ? ` · 更新至 ${updatedDay.slice(5)}` : ""}
-          </em>
         </div>
       </div>
       <div className="group-buckets" aria-label={`${title}分布`}>
@@ -905,7 +904,7 @@ const SETTINGS_TABS: {
   { id: "refresh", label: "刷新间隔", hint: "自动检查", icon: "timer" },
   { id: "menuBar", label: "菜单栏", hint: "上证与收益", icon: "menuBar" },
   { id: "transfer", label: "导入导出持仓", hint: "批量导入与备份", icon: "transfer" },
-  { id: "community", label: "加入社群", hint: "微信与使用反馈", icon: "chat" },
+  { id: "community", label: "加入社群", hint: "QQ 群与微信", icon: "chat" },
   { id: "support", label: "支持开发", hint: "赞赏与鼓励", icon: "heart" },
   { id: "about", label: "关于", hint: "版本与更新", icon: "info" },
   { id: "disclaimer", label: "免责声明", hint: "使用风险", icon: "shield" }
@@ -913,44 +912,84 @@ const SETTINGS_TABS: {
 
 type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
 
+const COMMUNITY_CHANNELS = {
+  qq: {
+    label: "QQ 群",
+    account: "1136019309",
+    accountLabel: "群号",
+    qr: communityQqQr,
+    scan: "用手机 QQ 扫码加入基金看板交流群",
+    search: "也可以在 QQ「找群」中搜索群号。"
+  },
+  wechat: {
+    label: "微信",
+    account: "jzq301",
+    accountLabel: "微信号",
+    qr: communityWechatQr,
+    scan: "用微信扫一扫添加好友",
+    search: "也可以在微信「添加朋友」中搜索微信号。添加好友后会邀请你进群。"
+  }
+};
+
 function CommunitySettings() {
-  const wechatId = "jzq301";
+  const [selectedChannel, setSelectedChannel] = useState<keyof typeof COMMUNITY_CHANNELS>("qq");
+  const channel = COMMUNITY_CHANNELS[selectedChannel];
+
+  return (
+    <section className="settings-card settings-community">
+      <h3><span className="settings-icon"><Icon name="chat" /></span>加入社群</h3>
+      <p>欢迎交流使用体验、反馈问题和提出功能建议。</p>
+      <div className="settings-segmented community-channels" role="group" aria-label="社群渠道">
+        {(Object.keys(COMMUNITY_CHANNELS) as (keyof typeof COMMUNITY_CHANNELS)[]).map((id) => (
+          <button
+            key={id}
+            className={selectedChannel === id ? "active" : undefined}
+            type="button"
+            aria-pressed={selectedChannel === id}
+            onClick={() => setSelectedChannel(id)}
+          >
+            {COMMUNITY_CHANNELS[id].label}
+          </button>
+        ))}
+      </div>
+      <CommunityContact key={selectedChannel} channel={channel} />
+    </section>
+  );
+}
+
+function CommunityContact({ channel }: { channel: (typeof COMMUNITY_CHANNELS)[keyof typeof COMMUNITY_CHANNELS] }) {
   const [copyMessage, setCopyMessage] = useState("");
   const [copying, setCopying] = useState(false);
 
-  async function copyWechatId() {
+  async function copyAccount() {
     setCopying(true);
     setCopyMessage("");
     try {
-      await navigator.clipboard.writeText(wechatId);
+      await navigator.clipboard.writeText(channel.account);
       setCopyMessage("已复制到剪贴板");
     } catch {
-      setCopyMessage("复制失败，请在微信中手动搜索该微信号。");
+      setCopyMessage(`复制失败，请手动搜索${channel.accountLabel}。`);
     } finally {
       setCopying(false);
     }
   }
 
   return (
-    <section className="settings-card settings-community">
-      <h3><span className="settings-icon"><Icon name="chat" /></span>加入社群</h3>
-      <p>欢迎交流使用体验、反馈问题和提出功能建议。添加好友后会邀请你进群。</p>
-      <div className="community-contact">
-        <figure>
-          <img src={communityWechatQr} width={168} height={168} alt="微信好友二维码" />
-          <figcaption>用微信扫一扫添加好友</figcaption>
-        </figure>
-        <div>
-          <p>也可以在微信「添加朋友」中搜索微信号。</p>
-          <div className="community-copy">
-            <button className="primary" type="button" disabled={copying} onClick={() => void copyWechatId()}>
-              <strong>{wechatId}</strong> <span>复制微信号</span>
-            </button>
-            <span role="status">{copyMessage}</span>
-          </div>
+    <div className="community-contact">
+      <figure>
+        <img src={channel.qr} width={192} height={192} alt={`${channel.label}二维码`} />
+        <figcaption>{channel.scan}</figcaption>
+      </figure>
+      <div className="community-details">
+        <p>{channel.search}</p>
+        <div className="community-copy">
+          <button className="primary" type="button" disabled={copying} onClick={() => void copyAccount()}>
+            <strong>{channel.account}</strong> <span>复制{channel.accountLabel}</span>
+          </button>
+          <span role="status">{copyMessage}</span>
         </div>
       </div>
-    </section>
+    </div>
   );
 }
 
@@ -1151,7 +1190,6 @@ function SettingsDialog({
                       <strong>打开支付宝扫一扫</strong>
                     </figcaption>
                     <img src={alipayQr} alt="支付宝赞赏码" />
-                    <small>收款人：ju(**强)</small>
                   </figure>
                   <figure className="support-qr-card">
                     <figcaption>
@@ -1159,7 +1197,6 @@ function SettingsDialog({
                       <strong>打开微信扫一扫</strong>
                     </figcaption>
                     <img src={wechatQr} alt="微信赞赏码" />
-                    <small>收款人：Ju ® (**强)</small>
                   </figure>
                 </div>
                 <p className="support-note">
@@ -1200,6 +1237,10 @@ export default function App() {
   const [indicesCheckedAt, setIndicesCheckedAt] = useState("");
   const [indicesRefreshing, setIndicesRefreshing] = useState(false);
   const [indicesFailed, setIndicesFailed] = useState(false);
+  const [asianIndices, setAsianIndices] = useState<IndexQuote[]>([]);
+  const [asianRefreshing, setAsianRefreshing] = useState(false);
+  const [asianIncomplete, setAsianIncomplete] = useState(false);
+  const requestingAsian = useRef(false);
   const requestingIndices = useRef(false);
   const [section, setSection] = useState<Section>("all");
   const [returnSection, setReturnSection] = useState<MarketReturnSection>("all");
@@ -1347,6 +1388,37 @@ export default function App() {
       setIndicesRefreshing(false);
     }
   }, [updateIndices]);
+
+  const refreshAsianIndices = useCallback(async () => {
+    if (requestingAsian.current) return;
+    requestingAsian.current = true;
+    setAsianRefreshing(true);
+    try {
+      const quotes = await api.asianIndices();
+      setAsianIncomplete(quotes.length !== ASIAN_INDEX_CODES.length);
+      setAsianIndices((previous) => ASIAN_INDEX_CODES.flatMap((code) =>
+        quotes.find((quote) => quote.index === code) ?? previous.find((quote) => quote.index === code) ?? []
+      ));
+    } catch {
+      setAsianIncomplete(true);
+    } finally {
+      requestingAsian.current = false;
+      setAsianRefreshing(false);
+    }
+  }, []);
+
+  const marketVisible = section === "market" && board !== null;
+  useEffect(() => {
+    if (marketVisible) void refreshAsianIndices();
+  }, [marketVisible, refreshAsianIndices]);
+
+  useVisibleRefresh(board?.settings.refreshInterval ?? 1, () => {
+    if (marketVisible) void refreshAsianIndices();
+  });
+
+  const refreshMarketIndices = async () => {
+    await Promise.all([refreshIndices(), refreshAsianIndices()]);
+  };
 
   useEffect(() => {
     let active = true;
@@ -1706,12 +1778,13 @@ export default function App() {
             backLabel={marketBackTarget === "market"
               ? "返回行情分类"
               : `返回${marketBackTarget === "all" ? "基金列表" : SECTIONS.find((item) => item.id === marketBackTarget)?.label}`}
-            onRefreshIndices={refreshIndices}
-            indicesRefreshing={indicesRefreshing}
+            onRefreshIndices={refreshMarketIndices}
+            indicesRefreshing={indicesRefreshing || asianRefreshing}
             indexStrip={
               <IndexStrip indices={indices} checkedAt={indicesCheckedAt} failed={indicesFailed}
-                selectedIndex={selectedIndex} onRefresh={() => void refreshIndices()}
-                refreshing={indicesRefreshing}
+                asianIndices={asianIndices} asianRefreshing={asianRefreshing} asianIncomplete={asianIncomplete}
+                selectedIndex={selectedIndex} onRefresh={() => void refreshMarketIndices()}
+                refreshing={indicesRefreshing || asianRefreshing}
                 onSelect={(code) => selectMarketIndex(selectedIndex === code ? null : code)} />
             }
           />

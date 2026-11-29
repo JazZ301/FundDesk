@@ -12,8 +12,8 @@ use objc2_foundation::{NSMutableAttributedString, NSPoint, NSRange, NSRect, NSSi
 use tauri::tray::TrayIcon;
 use tauri::Wry;
 
-const PAD_X: f64 = 5.0;
-const GAP: f64 = 4.0;
+const PAD_X: f64 = 3.0;
+const GAP: f64 = 1.0;
 /// 数字字形比中文字形矮，下移 1pt 让两者的底部落在同一基线。
 const NUMBER_Y_OFFSET: f64 = 1.0;
 
