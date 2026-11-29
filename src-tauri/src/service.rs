@@ -27,7 +27,6 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
@@ -41,8 +40,6 @@ pub struct AppState {
     pub catalog: Mutex<Option<Vec<Fund>>>,
     pub custom_futures: Mutex<Vec<CustomFutures>>,
     pub shanghai_quote: Mutex<Option<IndexQuote>>,
-    pub source_error: Mutex<Option<String>>,
-    pub builtin_sources: Option<Sources>,
     pub refreshing: AtomicBool,
 }
 
@@ -54,26 +51,14 @@ pub struct CustomFutures {
 }
 
 impl AppState {
-    pub fn new(builtin_sources_path: Option<PathBuf>) -> Self {
+    pub fn new() -> Self {
         let storage = BoardStorage::from_env();
         let board = storage.open().board;
         let custom_futures = load_custom_futures(&storage);
         let cache = ResearchCache::new(storage.directory());
-        let sources_path = storage.sources_path();
-        let builtin_sources = builtin_sources_path
-            .as_deref()
-            .and_then(|path| Sources::load(path).ok())
-            .filter(Sources::is_configured);
-        let (mut sources, source_error) =
-            match Sources::load_or_seed(&sources_path, builtin_sources_path.as_deref()) {
-                Ok(sources) => (sources, None),
-                Err(error) => (Sources::default(), Some(error)),
-            };
-        if sources.sina.suggest.trim().is_empty() {
-            if let Some(builtin) = &builtin_sources {
-                sources.sina.suggest = builtin.sina.suggest.clone();
-            }
-        }
+        let sources = Sources::from_json(include_str!("../resources/data-sources.json"))
+            .expect("内置数据源配置无效");
+        assert!(sources.is_configured(), "内置数据源配置缺少必要地址");
         Self {
             storage,
             market: MarketClient::with_sources(sources).expect("创建行情客户端"),
@@ -82,8 +67,6 @@ impl AppState {
             catalog: Mutex::new(None),
             custom_futures: Mutex::new(custom_futures),
             shanghai_quote: Mutex::new(None),
-            source_error: Mutex::new(source_error),
-            builtin_sources,
             refreshing: AtomicBool::new(false),
         }
     }
@@ -131,8 +114,16 @@ pub struct FundRow {
     pub estimate_market_day: Option<String>,
     pub estimate_fresh: bool,
     pub day_profit: Option<f64>,
+    pub day_profit_day: Option<String>,
     pub exclusion: Option<String>,
     pub has_observation: bool,
+    pub observation_day: Option<String>,
+    pub macd_score: Option<f64>,
+    pub macd_grade: Option<String>,
+    pub macd_recommendation: Option<String>,
+    pub red_total: Option<f64>,
+    pub red_level: Option<String>,
+    pub red_advice: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -140,6 +131,7 @@ pub struct FundRow {
 pub struct SummaryView {
     pub value: Option<f64>,
     pub day_profit: Option<f64>,
+    pub day_profit_day: Option<String>,
     pub estimated: Option<f64>,
     pub published: Option<f64>,
     pub profit: Option<f64>,
@@ -208,18 +200,6 @@ pub struct BootstrapView {
     pub board: BoardView,
     pub platform: String,
     pub tray_mode: String,
-    pub sources: DataSourceStatus,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DataSourceStatus {
-    pub configured: bool,
-    pub path: String,
-    pub label: String,
-    pub missing: Vec<String>,
-    pub error: Option<String>,
-    pub default_available: bool,
 }
 
 fn to_f64(value: Option<Decimal>) -> Option<f64> {
@@ -242,6 +222,7 @@ pub fn build_view(
     now: chrono::DateTime<chrono::Utc>,
 ) -> BoardView {
     let portfolio = Portfolio::new(board, now);
+    let closure = estimate_market_closure(now).is_some();
     let rows = board
         .holdings
         .iter()
@@ -255,6 +236,11 @@ pub fn build_view(
             let nav = snapshot.nav();
             let effective = snapshot.effective_estimate(now);
             let estimate = snapshot.estimate.as_ref();
+            let observation = board
+                .observations
+                .as_ref()
+                .and_then(|observations| observations.get(holding.id()));
+            let today = day(now);
             FundRow {
                 code: holding.id().to_string(),
                 name: holding.fund.name.clone(),
@@ -281,19 +267,45 @@ pub fn build_view(
                 estimate_time: sw_date_text(estimate.map(|estimate| estimate.timestamp)),
                 estimate_market_day: estimate.map(|estimate| estimate.market_day.clone()),
                 estimate_fresh: effective.is_some(),
-                day_profit: to_f64(
+                day_profit: to_f64(metrics.display_day_profit(closure)),
+                day_profit_day: metrics.display_day(&today, closure),
+                exclusion: if metrics.display_day_profit(closure).is_some() {
+                    None
+                } else {
                     metrics
-                        .published_day_profit
-                        .or(metrics.estimated_day_profit),
-                ),
-                exclusion: metrics
-                    .day_profit_exclusion
-                    .map(DayProfitExclusion::title)
-                    .map(str::to_string),
-                has_observation: board
-                    .observations
-                    .as_ref()
-                    .is_some_and(|observations| observations.contains_key(holding.id())),
+                        .day_profit_exclusion
+                        .map(DayProfitExclusion::title)
+                        .map(str::to_string)
+                },
+                has_observation: observation.is_some(),
+                observation_day: observation.map(|value| value.updated_day.clone()),
+                macd_score: to_f64(observation.and_then(|value| value.macd.as_ref()?.score)),
+                macd_grade: observation
+                    .and_then(|value| value.macd.as_ref().map(|rating| rating.grade.clone())),
+                macd_recommendation: observation.and_then(|value| {
+                    value
+                        .macd
+                        .as_ref()
+                        .map(|rating| rating.recommendation.clone())
+                }),
+                red_total: observation.and_then(|value| {
+                    value
+                        .valuation
+                        .as_ref()
+                        .map(|valuation| f64::from(valuation.total))
+                }),
+                red_level: observation.and_then(|value| {
+                    value
+                        .valuation
+                        .as_ref()
+                        .map(|valuation| valuation.level.clone())
+                }),
+                red_advice: observation.and_then(|value| {
+                    value
+                        .valuation
+                        .as_ref()
+                        .map(|valuation| valuation.advice.clone())
+                }),
             }
         })
         .collect::<Vec<_>>();
@@ -301,7 +313,7 @@ pub fn build_view(
         .day_profit_exclusions
         .iter()
         .map(|(reason, count)| ExclusionView {
-            reason: reason.title().to_string(),
+            reason: reason.display_title().to_string(),
             count: *count,
         })
         .collect::<Vec<_>>();
@@ -330,6 +342,7 @@ pub fn build_view(
         summary: SummaryView {
             value: to_f64(portfolio.value),
             day_profit: to_f64(portfolio.day_profit()),
+            day_profit_day: portfolio.day_profit_day.clone(),
             estimated: to_f64(portfolio.estimated_day_profit),
             published: to_f64(portfolio.published_day_profit),
             profit: to_f64(portfolio.profit),
@@ -392,51 +405,7 @@ pub fn bootstrap(state: &AppState) -> BootstrapView {
         } else {
             "tray-tooltip".to_string()
         },
-        sources: data_source_status(state),
     }
-}
-
-pub fn data_source_status(state: &AppState) -> DataSourceStatus {
-    let sources = state.market.sources();
-    DataSourceStatus {
-        configured: sources.is_configured(),
-        path: state.storage.sources_path().display().to_string(),
-        label: sources.label.clone(),
-        missing: sources.missing_required(),
-        error: state.source_error.lock().unwrap().clone(),
-        default_available: state.builtin_sources.is_some(),
-    }
-}
-
-pub fn data_sources_text(state: &AppState) -> Result<String, String> {
-    state.market.sources().to_json()
-}
-
-pub fn save_data_sources(state: &AppState, text: &str) -> Result<DataSourceStatus, String> {
-    let sources = Sources::from_json(text)?;
-    sources.save(&state.storage.sources_path())?;
-    state.market.set_sources(sources);
-    *state.source_error.lock().unwrap() = None;
-    Ok(data_source_status(state))
-}
-
-pub fn clear_data_sources(state: &AppState) -> Result<DataSourceStatus, String> {
-    let sources = Sources::default();
-    sources.save(&state.storage.sources_path())?;
-    state.market.set_sources(sources);
-    *state.source_error.lock().unwrap() = None;
-    Ok(data_source_status(state))
-}
-
-pub fn reset_data_sources(state: &AppState) -> Result<DataSourceStatus, String> {
-    let sources = state
-        .builtin_sources
-        .clone()
-        .ok_or_else(|| "安装包中未找到内置数据源配置".to_string())?;
-    sources.save(&state.storage.sources_path())?;
-    state.market.set_sources(sources);
-    *state.source_error.lock().unwrap() = None;
-    Ok(data_source_status(state))
 }
 
 pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
@@ -590,7 +559,7 @@ pub async fn add_fund(
         Some("red") => Some(FundGroup::Red),
         Some(_) => return Err("未知基金分组".to_string()),
     };
-    // Adding a fund must work before data sources are configured, and it must
+    // Adding a fund must work when the provider is unavailable, and it must
     // not wait for a network catalog request. Only use an already loaded or
     // locally saved catalog to improve the display name.
     let fund = state

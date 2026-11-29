@@ -3,7 +3,7 @@ use funddesk_core::market::{
     decode_breadth, decode_catalog, decode_custom_futures_quotes, decode_flows,
     decode_futures_daily, decode_futures_five_minutes, decode_futures_intraday,
     decode_futures_quotes, decode_futures_suggest, decode_history, decode_index_daily,
-    decode_indices, decode_search, decode_sectors, decode_sina, decode_sina_breadth,
+    decode_indices, decode_search, decode_sectors, decode_sina, decode_sina_breadth_on,
     decode_stock_quotes, decode_tencent_daily, index_session, CandlePeriod, FuturesCandle,
     FuturesInstrument, MarketIndex, SectorCategory, SectorPeriod,
 };
@@ -243,13 +243,16 @@ fn decodes_sina_market_breadth_backup() {
         ]"#,
     )
     .unwrap();
-    let breadth = decode_sina_breadth(&value).unwrap();
+    let breadth = decode_sina_breadth_on(&value, "2026-11-27").unwrap();
     assert_eq!(breadth.turnover, dec("3500000000"));
     assert_eq!(breadth.advancing, Some(1));
     assert_eq!(breadth.flat, Some(1));
     assert_eq!(breadth.declining, Some(1));
     assert_eq!(breadth.source, "新浪财经 · 全市场");
-    assert!(breadth.as_of.is_some());
+    assert_eq!(
+        breadth.as_of.and_then(|value| value.to_utc()),
+        timestamp("2026-11-27", "15:00:03")
+    );
 }
 
 #[test]
