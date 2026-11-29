@@ -7,7 +7,8 @@
 - 已下载并核对全部资产，`SHA256SUMS.txt` 列出的 8 个文件校验通过；`latest.json`、`latest-cn.json`、`latest-cn-v1.0.1.json` 均声明 `1.0.5`，平台 URL 和签名与资产一致。macOS DMG 通过镜像校验，updater 归档中的应用版本为 `1.0.5`。macOS DMG SHA-256 为 `2bf9ea90e4fcb21d3891572f4499328af1f3c13d5ef85403f9fdd1b8c774e945`，Windows NSIS 为 `a5c61fe2b2e85864005cec68311a5d4ed3d5f74bf8ebee6f3de35e518efed668`。
 - 官方 DMG 已安装至 `/Applications/基金看板.app`，`CFBundleShortVersionString` 为 `1.0.5`，双架构 x86_64 / arm64，ad-hoc 签名 `codesign --verify` 通过、`spctl` 拒绝（未公证）。安装后的可执行文件与公开 updater 归档文件 SHA-256 一致（`88ff20ab86275ffd53e217c21c90811e2138579ae8e8e6f1acdcc54d6212d0b5`）。被替换版本备份在 `~/Library/Application Support/FundDeskDesktop/app-backup.release-1.0.5.112732/基金看板.app`。
 - 安装版实测「设置 → 关于」显示 `基金看板 1.0.5`，检查更新返回「已是最新版本。」。005693 持仓明细中长鑫科技近 3 月显示 36.93 元，「全部」从 2026-07-27 至 2026-11-27；中国船舶「全部」从 1998-05-20 至 2026-11-27，两例均显示腾讯行情来源。
-- 验收后保留正式数据实例运行。Windows 安装包由 CI 构建并上传签名，本轮未在 Windows 实机复验。
+- Windows 在 Parallels Windows 10 ARM64 的 x64 仿真中从 `1.0.4` 覆盖安装公开安装包，安装后 exe 与「关于」均为 `1.0.5`。007339 持仓中的长鑫科技近 3 月和「全部」均显示 36.93 元，全部区间为 2026-07-27 至 2026-11-27，来源为腾讯行情。该验证不等同原生 x64 实机。
+- 验收后保留两端正式数据实例运行。
 
 ## 2026-11-29 个股日线增加独立备用行情
 
