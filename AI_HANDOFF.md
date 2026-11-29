@@ -1,9 +1,13 @@
 # FundDesk（基金看板）交接
 
-## 2026-11-29 发布 v1.0.5 个股走势
+## v1.0.5 发布与验收
 
-- 版本号同步为 `1.0.5`。发布内容为基金持仓明细中的个股日线走势、近 3 年 / 近 5 年 / 全部周期，以及腾讯失败时对沪深、港股、美股使用 Yahoo Finance 的备用行情。
-- 对外说明见 `release-notes/v1.0.5.md`。
+- 发布内容为基金持仓明细中的个股日线走势、近 3 年 / 近 5 年 / 全部周期，以及腾讯失败时对沪深、港股、美股使用 Yahoo Finance 的备用行情。对外说明见 `release-notes/v1.0.5.md`，使用指南已同步。
+- 发布提交 `c7f707e` 已推送 `origin/main`，标签 `v1.0.5` 指向该提交。GitHub Actions [发布运行](https://github.com/JazZ301/FundDesk/actions/runs/46219642468) 的元数据、核心测试、macOS universal、Windows x64 和发布任务全部成功，[v1.0.5](https://github.com/JazZ301/FundDesk/releases/tag/v1.0.5) 已设为 Latest，共 9 个资产。
+- 已下载并核对全部资产，`SHA256SUMS.txt` 列出的 8 个文件校验通过；`latest.json`、`latest-cn.json`、`latest-cn-v1.0.1.json` 均声明 `1.0.5`，平台 URL 和签名与资产一致。macOS DMG 通过镜像校验，updater 归档中的应用版本为 `1.0.5`。macOS DMG SHA-256 为 `2bf9ea90e4fcb21d3891572f4499328af1f3c13d5ef85403f9fdd1b8c774e945`，Windows NSIS 为 `a5c61fe2b2e85864005cec68311a5d4ed3d5f74bf8ebee6f3de35e518efed668`。
+- 官方 DMG 已安装至 `/Applications/基金看板.app`，`CFBundleShortVersionString` 为 `1.0.5`，双架构 x86_64 / arm64，ad-hoc 签名 `codesign --verify` 通过、`spctl` 拒绝（未公证）。安装后的可执行文件与公开 updater 归档文件 SHA-256 一致（`88ff20ab86275ffd53e217c21c90811e2138579ae8e8e6f1acdcc54d6212d0b5`）。被替换版本备份在 `~/Library/Application Support/FundDeskDesktop/app-backup.release-1.0.5.112732/基金看板.app`。
+- 安装版实测「设置 → 关于」显示 `基金看板 1.0.5`，检查更新返回「已是最新版本。」。005693 持仓明细中长鑫科技近 3 月显示 36.93 元，「全部」从 2026-07-27 至 2026-11-27；中国船舶「全部」从 1998-05-20 至 2026-11-27，两例均显示腾讯行情来源。
+- 验收后保留正式数据实例运行。Windows 安装包由 CI 构建并上传签名，本轮未在 Windows 实机复验。
 
 ## 2026-11-29 个股日线增加独立备用行情
 
