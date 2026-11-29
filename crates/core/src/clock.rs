@@ -59,6 +59,30 @@ pub fn estimate_market_closure(date: DateTime<Utc>) -> Option<&'static str> {
     None
 }
 
+/// Returns the latest Shanghai trading date that can have a completed session.
+///
+/// Before the opening auction the previous trading day is still the latest
+/// complete session; weekends and exchange holidays are skipped.
+pub fn latest_trading_day(date: DateTime<Utc>) -> String {
+    let local = date.with_timezone(&Shanghai);
+    let mut candidate = local.date_naive();
+    if minutes_of_day(date) < 570 {
+        candidate = candidate.pred_opt().unwrap_or(candidate);
+    }
+    for _ in 0..14 {
+        let noon = Shanghai
+            .from_local_datetime(&candidate.and_hms_opt(12, 0, 0).expect("valid noon"))
+            .single()
+            .expect("unambiguous Shanghai noon")
+            .with_timezone(&Utc);
+        if estimate_market_closure(noon).is_none() {
+            return candidate.format("%Y-%m-%d").to_string();
+        }
+        candidate = candidate.pred_opt().unwrap_or(candidate);
+    }
+    candidate.format("%Y-%m-%d").to_string()
+}
+
 pub fn can_poll_estimates(date: DateTime<Utc>) -> bool {
     let local = date.with_timezone(&Shanghai);
     let weekday = local.weekday().num_days_from_monday();
@@ -135,6 +159,14 @@ mod tests {
             Some("holiday")
         );
         assert_eq!(estimate_market_closure(at("2026-10-08", "08:00")), None);
+    }
+
+    #[test]
+    fn latest_trading_day_skips_weekends_and_before_open() {
+        assert_eq!(latest_trading_day(at("2026-11-29", "12:23")), "2026-11-27");
+        assert_eq!(latest_trading_day(at("2026-11-30", "08:00")), "2026-11-27");
+        assert_eq!(latest_trading_day(at("2026-11-30", "10:00")), "2026-11-30");
+        assert_eq!(latest_trading_day(at("2026-10-07", "10:00")), "2026-09-30");
     }
 
     #[test]

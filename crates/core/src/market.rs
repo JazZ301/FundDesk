@@ -1,4 +1,4 @@
-use crate::clock::{day, timestamp};
+use crate::clock::{day, latest_trading_day, timestamp};
 use crate::csv::decimal;
 use crate::model::{Estimate, Fund, Nav};
 use crate::provider::MarketClient;
@@ -1733,6 +1733,13 @@ pub fn decode_breadth(value: &Value, source: &str) -> Result<MarketBreadth, Prov
 }
 
 pub fn decode_sina_breadth(value: &Value) -> Result<MarketBreadth, ProviderError> {
+    decode_sina_breadth_on(value, &latest_trading_day(Utc::now()))
+}
+
+pub fn decode_sina_breadth_on(
+    value: &Value,
+    as_of_day: &str,
+) -> Result<MarketBreadth, ProviderError> {
     let rows = value
         .as_array()
         .ok_or(ProviderError::Missing("新浪全市场快照"))?;
@@ -1776,7 +1783,11 @@ pub fn decode_sina_breadth(value: &Value) -> Result<MarketBreadth, ProviderError
     if advancing + flat + declining == 0 {
         return Err(ProviderError::Missing("新浪涨跌家数"));
     }
-    let as_of = timestamp(&day(Utc::now()), &latest_time).map(SwiftDate::from_utc);
+    let as_of = if latest_time.is_empty() {
+        None
+    } else {
+        timestamp(as_of_day, &latest_time).map(SwiftDate::from_utc)
+    };
     Ok(MarketBreadth {
         turnover,
         advancing: Some(advancing),
@@ -2661,7 +2672,22 @@ impl MarketClient {
             .await?;
         let value: Value = serde_json::from_slice(&data)
             .map_err(|error| ProviderError::Parse(error.to_string()))?;
-        decode_sina_breadth(&value)
+        let as_of_day = match self.indices().await {
+            Ok(quotes) => quotes
+                .iter()
+                .filter(|quote| {
+                    matches!(
+                        quote.index,
+                        MarketIndex::ShanghaiComposite | MarketIndex::ShenzhenComposite
+                    )
+                })
+                .filter_map(|quote| quote.timestamp.split(' ').next())
+                .max()
+                .map(str::to_string),
+            Err(_) => None,
+        }
+        .unwrap_or_else(|| latest_trading_day(Utc::now()));
+        decode_sina_breadth_on(&value, &as_of_day)
     }
 
     pub async fn market_flows(&self) -> Result<MarketFlowSeries, ProviderError> {
@@ -2772,11 +2798,23 @@ impl MarketClient {
                 *by_day.entry(day_text).or_default() += amount;
             }
         }
-        by_day.insert(day(Utc::now()), current);
+        let now = Utc::now();
+        let current_day = latest_trading_day(now);
+        let current_time = if current_day == day(now) {
+            now.with_timezone(&Shanghai).format("%H:%M").to_string()
+        } else {
+            "15:00".to_string()
+        };
+        by_day.insert(current_day.clone(), current);
         let mut points = by_day
             .into_iter()
             .filter_map(|(day_text, amount)| {
-                let instant = timestamp(&day_text, "15:00")?;
+                let time_text = if day_text == current_day {
+                    current_time.as_str()
+                } else {
+                    "15:00"
+                };
+                let instant = timestamp(&day_text, time_text)?;
                 Some(MarketFlow {
                     time: SwiftDate::from_utc(instant),
                     main: amount,

@@ -485,14 +485,14 @@ export default function FundDetail({
 
         <div className="detail-quote-cards">
           <section className="quote-card">
-            <span className="quote-label">{isMoney ? "每万份收益" : "正式净值"}</span>
+            <span className="quote-label">{isMoney ? "每万份收益" : "最新净值"}</span>
             <div className="quote-line">
               <strong>{nav?.value != null ? nav.value.toFixed(4) : "—"}</strong>
               <em className={isMoney ? "flat" : changeTone(nav?.rate)}>
                 {formatPercent(isMoney ? nav?.annualizedRate : nav?.rate)}
               </em>
             </div>
-            <p>{nav ? `${nav.day}  ·  ${nav.source}${isMoney ? "  ·  七日年化" : ""}` : "等待可用正式净值"}</p>
+            <p>{nav ? `${nav.day}  ·  ${nav.source}${isMoney ? "  ·  七日年化" : ""}` : "等待可用最新净值"}</p>
           </section>
           <section className="quote-card">
             <span className="quote-label">盘中估算</span>
@@ -848,7 +848,7 @@ export default function FundDetail({
                   </label>
                 )}
                 <div className="position-nav">
-                  <span>当前正式净值</span>
+                  <span>当前最新净值</span>
                   <strong>{nav?.value != null ? nav.value.toFixed(4) : "—"}</strong>
                   <small>{nav?.day ?? "等待净值"}</small>
                 </div>

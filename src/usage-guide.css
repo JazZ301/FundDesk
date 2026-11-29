@@ -218,6 +218,11 @@
   margin: 9px 0 0;
 }
 
+.guide-app-name {
+  font-weight: 700;
+  color: var(--brand-strong);
+}
+
 .guide-template-link {
   padding: 0;
   border: 0;
