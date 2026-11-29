@@ -135,7 +135,7 @@ function IndexDetail({ code, months, onMonthsChange, refreshTick, refreshMinutes
 }
 
 export default function MarketCenter({
-  indexStrip, selectedIndex, onSelect, onBack, backLabel, onRefreshIndices, indicesRefreshing, updateReminder, refreshMinutes
+  indexStrip, selectedIndex, onSelect, onBack, backLabel, onRefreshIndices, indicesRefreshing, refreshMinutes
 }: {
   indexStrip: ReactNode;
   onBack: () => void;
@@ -144,7 +144,6 @@ export default function MarketCenter({
   indicesRefreshing: boolean;
   selectedIndex: string | null;
   onSelect: (code: string | null) => void;
-  updateReminder?: ReactNode;
   refreshMinutes: number;
 }) {
   const [category, setCategory] = useState<Category>("overview");
@@ -236,14 +235,20 @@ export default function MarketCenter({
   return (
     <div className="market-center">
       <header className="topbar">
-        <div className="page-heading page-heading-back">
-          <button className="detail-back" onClick={onBack}>
-            ‹ {backLabel}
-          </button>
-          <h1>行情中心</h1>
+        <div className={focusIndex ? "page-heading page-heading-back" : "page-heading"}>
+          {focusIndex && (
+            <button className="detail-back" onClick={onBack}>
+              ‹ {backLabel}
+            </button>
+          )}
+          <h1>{focusIndex ? indexTitle(focusIndex) : "行情中心"}</h1>
+          {!focusIndex && (
+            <p className="subtitle">
+              {new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" })} · 北京时间
+            </p>
+          )}
         </div>
-        <div className="section-actions">
-          {updateReminder}
+        <div className="topbar-actions">
           <button className="ghost" onClick={() => {
             setRefreshTick((value) => value + 1);
             void onRefreshIndices();
