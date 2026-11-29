@@ -282,17 +282,22 @@ export default function MarketCenter({
                 <div className="flow-switch">
                   {FLOWS.map((item) => {
                     const amount = latestFlow?.[item.id];
+                    const unavailable = backupFlow && item.id !== "main";
                     return (
                       <button
                         key={item.id}
                         className={flow === item.id ? "active" : ""}
                         onClick={() => setFlow(item.id)}
-                        disabled={backupFlow && item.id !== "main"}
-                        title={backupFlow && item.id !== "main" ? "备用源仅提供主力口径" : undefined}
+                        disabled={unavailable}
+                        title={unavailable ? "备用源仅提供主力口径" : undefined}
                       >
                         <span>{item.label}</span>
-                        <b className={(amount ?? 0) >= 0 ? "up" : "down"}>
-                          {amount != null ? `${formatSigned(amount / 100_000_000)} 亿` : "—"}
+                        <b className={unavailable ? "flat" : (amount ?? 0) >= 0 ? "up" : "down"}>
+                          {unavailable
+                            ? "—"
+                            : amount != null
+                              ? `${formatSigned(amount / 100_000_000)} 亿`
+                              : "—"}
                         </b>
                       </button>
                     );

@@ -85,7 +85,7 @@ export default function UsageGuide({
                   </dl>
                 </div>
               </div>
-              <p>在支付宝、天天基金等 App 打开基金持仓详情，截下持有份额和成本单价。</p>
+              <p>在<strong className="guide-app-name">支付宝、天天基金</strong>等 App 打开基金持仓详情，截下持有份额和成本单价。</p>
               <p>
                 <button type="button" className="guide-template-link" aria-disabled={templateStatus === "saving"}
                   onClick={() => void saveTemplate()}>下载 AI 导入模板</button>

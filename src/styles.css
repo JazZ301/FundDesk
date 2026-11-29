@@ -441,20 +441,6 @@ select {
   color: var(--brand-strong);
 }
 
-.data-source-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.data-source-banner-actions {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-shrink: 0;
-}
-
 .banner.hint {
   margin: 0;
   color: var(--muted);
@@ -542,6 +528,40 @@ select {
 
 .summary-card.primary strong {
   color: #fff;
+}
+
+.brand-text {
+  color: var(--brand-strong);
+}
+
+.group-summary {
+  margin-bottom: 0;
+}
+
+.group-buckets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 5px;
+}
+
+.group-buckets span {
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  background: var(--panel-raised);
+  font-size: 9.5px;
+}
+
+.group-buckets span.has-items {
+  border-color: color-mix(in srgb, var(--brand) 45%, var(--line));
+  color: var(--brand-strong);
+}
+
+.group-buckets b {
+  margin-left: 3px;
+  font-variant-numeric: tabular-nums;
 }
 
 .index-strip {
@@ -742,6 +762,39 @@ select {
   text-align: right;
 }
 
+.fund-table .observation-col {
+  min-width: 128px;
+  text-align: left;
+}
+
+.fund-table th.observation-col {
+  cursor: default;
+  color: var(--muted);
+}
+
+.observation-cell {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.observation-cell strong {
+  color: var(--brand-strong);
+  font-variant-numeric: tabular-nums;
+}
+
+.observation-cell em,
+.observation-missing {
+  color: var(--muted);
+  font-style: normal;
+  font-size: 9.5px;
+}
+
+.observation-missing {
+  white-space: nowrap;
+}
+
 .drag-handle {
   cursor: grab;
   font-size: 12px;
@@ -794,6 +847,60 @@ select {
   text-align: center;
   color: var(--muted);
   font-size: 11px;
+}
+
+.table-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 245px;
+  padding: 34px 22px;
+  text-align: center;
+}
+
+.table-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  margin-bottom: 10px;
+  border-radius: 11px;
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.table-empty-icon .ui-icon {
+  width: 19px;
+  height: 19px;
+}
+
+.table-empty-state h3 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 15px;
+}
+
+.table-empty-state p {
+  max-width: 440px;
+  margin: 5px 0 14px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.table-empty-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.table-empty-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
 .table-foot {
@@ -3747,74 +3854,6 @@ button.ghost.update-reminder:hover {
   color: var(--up);
 }
 
-.data-source-modal {
-  width: min(760px, 94vw);
-}
-
-.data-source-state {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 11px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  font-size: 12px;
-}
-
-.data-source-state.ok {
-  border-color: color-mix(in srgb, var(--brand) 28%, var(--line));
-  background: color-mix(in srgb, var(--brand-soft) 55%, var(--panel));
-}
-
-.data-source-state.warn {
-  border-color: color-mix(in srgb, var(--warning) 32%, var(--line));
-  background: color-mix(in srgb, var(--warning) 7%, var(--panel));
-}
-
-.data-source-state strong {
-  color: var(--brand-strong);
-}
-
-.data-source-state.warn strong {
-  color: var(--warning);
-}
-
-.data-source-state span {
-  color: var(--muted);
-}
-
-.data-source-state em {
-  margin-left: auto;
-  color: var(--muted);
-  font-size: 10.5px;
-  font-style: normal;
-}
-
-.data-source-path {
-  word-break: break-all;
-}
-
-.data-source-warning {
-  margin: 0;
-  color: var(--warning);
-  font-size: 10.5px;
-  line-height: 1.6;
-}
-
-.data-source-missing {
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.data-source-missing summary {
-  cursor: pointer;
-}
-
-.data-source-missing p {
-  margin: 6px 0 0;
-  word-break: break-all;
-}
-
 /* ---- Swift-aligned market sheet ---- */
 .app.sheet-mode .sidebar {
   display: none;
@@ -4741,4 +4780,24 @@ button.ghost.update-reminder:hover {
   position: sticky;
   top: 0;
   background: var(--panel-raised);
+}
+
+.app-dialog {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  max-width: calc(100% - 20px);
+  max-height: calc(100% - 20px);
+  overflow: visible;
+}
+
+.app-dialog::backdrop {
+  background: rgba(5, 14, 26, 0.46);
+  backdrop-filter: blur(3px);
+}
+
+.app-dialog-fallback .app-dialog {
+  position: static;
+  margin: 0;
 }

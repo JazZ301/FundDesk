@@ -20,8 +20,16 @@ export type FundRow = {
   estimateMarketDay?: string;
   estimateFresh: boolean;
   dayProfit?: number;
+  dayProfitDay?: string;
   exclusion?: string;
   hasObservation: boolean;
+  observationDay?: string;
+  macdScore?: number;
+  macdGrade?: string;
+  macdRecommendation?: string;
+  redTotal?: number;
+  redLevel?: string;
+  redAdvice?: string;
 };
 
 export type Exclusion = { reason: string; count: number };
@@ -36,6 +44,7 @@ export type EstimateHealth = {
 export type Summary = {
   value?: number;
   dayProfit?: number;
+  dayProfitDay?: string;
   estimated?: number;
   published?: number;
   profit?: number;
@@ -72,16 +81,6 @@ export type Bootstrap = {
   board: BoardView;
   platform: string;
   trayMode: string;
-  sources: DataSourceStatus;
-};
-
-export type DataSourceStatus = {
-  configured: boolean;
-  path: string;
-  label: string;
-  missing: string[];
-  error?: string;
-  defaultAvailable: boolean;
 };
 
 export type IndexQuote = {
@@ -352,12 +351,6 @@ type HoldingsImportResult = {
 };
 
 export const api = {
-  dataSources: () => invoke<DataSourceStatus>("data_sources"),
-  dataSourcesText: () => invoke<string>("data_sources_text"),
-  saveDataSources: (text: string) => invoke<DataSourceStatus>("save_data_sources", { text }),
-  clearDataSources: () => invoke<DataSourceStatus>("clear_data_sources"),
-  resetDataSources: () => invoke<DataSourceStatus>("reset_data_sources"),
-  readDataSourceFile: () => invoke<string | null>("read_data_source_file"),
   readHoldingsImportFile: () => invoke<string | null>("read_holdings_import_file"),
   saveHoldingsImportTemplate: () => invoke<boolean>("save_holdings_import_template"),
   importHoldings: (rows: HoldingsImportRow[], overwrite: boolean) =>
@@ -406,16 +399,16 @@ export const COLUMN_TITLES: Record<string, string> = {
   value: "持有金额",
   profit: "持有收益",
   profitRate: "持有收益率",
-  estimateTime: "估值更新",
+  estimateTime: "估算时间",
   code: "代码",
   nav: "净值 / 万份",
   navDate: "净值日",
-  navRate: "披露涨跌",
+  navRate: "净值涨跌",
   estimate: "估算净值"
 };
 
 export const DETAIL_TITLES: Record<string, string> = {
-  estimate: "净值估算",
+  estimate: "盘中估算",
   history: "历史净值",
   returns: "累计收益",
   holdings: "持仓明细",

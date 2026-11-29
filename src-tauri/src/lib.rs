@@ -10,7 +10,6 @@ use funddesk_core::model::{Fund, MenuBarItem};
 use funddesk_core::provider::now_text;
 use rust_decimal::Decimal;
 use std::io::Write;
-use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
@@ -26,34 +25,6 @@ use service::{
 #[tauri::command]
 fn bootstrap(state: State<'_, AppState>) -> BootstrapView {
     service::bootstrap(&state)
-}
-
-#[tauri::command]
-fn data_sources(state: State<'_, AppState>) -> service::DataSourceStatus {
-    service::data_source_status(&state)
-}
-
-#[tauri::command]
-fn data_sources_text(state: State<'_, AppState>) -> Result<String, String> {
-    service::data_sources_text(&state)
-}
-
-#[tauri::command]
-fn save_data_sources(
-    state: State<'_, AppState>,
-    text: String,
-) -> Result<service::DataSourceStatus, String> {
-    service::save_data_sources(&state, &text)
-}
-
-#[tauri::command]
-fn clear_data_sources(state: State<'_, AppState>) -> Result<service::DataSourceStatus, String> {
-    service::clear_data_sources(&state)
-}
-
-#[tauri::command]
-fn reset_data_sources(state: State<'_, AppState>) -> Result<service::DataSourceStatus, String> {
-    service::reset_data_sources(&state)
 }
 
 #[tauri::command]
@@ -167,37 +138,6 @@ fn set_holding(
 }
 
 const MAX_IMPORT_FILE_BYTES: u64 = 8 * 1024 * 1024;
-
-#[tauri::command]
-async fn read_data_source_file(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
-    use std::io::Read;
-
-    tauri::async_runtime::spawn_blocking(move || {
-        let Some(file) = window
-            .dialog()
-            .file()
-            .add_filter("数据源配置", &["json", "txt"])
-            .set_parent(&window)
-            .set_title("选择数据源配置文件")
-            .blocking_pick_file()
-        else {
-            return Ok(None);
-        };
-        let path = file.into_path().map_err(|error| error.to_string())?;
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .and_then(|file| file.take(MAX_IMPORT_FILE_BYTES + 1).read_to_end(&mut bytes))
-            .map_err(|error| format!("读取数据源配置失败：{error}"))?;
-        if bytes.len() as u64 > MAX_IMPORT_FILE_BYTES {
-            return Err("数据源配置超过 8 MB。".to_string());
-        }
-        String::from_utf8(bytes)
-            .map(Some)
-            .map_err(|_| "请选择 UTF-8 编码的数据源配置。".to_string())
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
 
 #[tauri::command]
 async fn read_holdings_import_file(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
@@ -659,26 +599,6 @@ fn start_board_loop(app: AppHandle) {
     });
 }
 
-fn builtin_sources_path(app: &AppHandle) -> Option<PathBuf> {
-    use tauri::path::BaseDirectory;
-
-    let resolved = app
-        .path()
-        .resolve("resources/data-sources.json", BaseDirectory::Resource)
-        .ok();
-    if let Some(path) = resolved.as_ref().filter(|path| path.is_file()) {
-        return Some(path.clone());
-    }
-    #[cfg(debug_assertions)]
-    {
-        let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/data-sources.json");
-        if dev.is_file() {
-            return Some(dev);
-        }
-    }
-    resolved.filter(|path| path.exists())
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -691,12 +611,6 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
             bootstrap,
-            data_sources,
-            data_sources_text,
-            save_data_sources,
-            clear_data_sources,
-            reset_data_sources,
-            read_data_source_file,
             refresh_board,
             indices,
             index_trend,
@@ -726,7 +640,7 @@ pub fn run() {
             futures_detail
         ])
         .setup(|app| {
-            app.manage(AppState::new(builtin_sources_path(app.handle())));
+            app.manage(AppState::new());
             let open = MenuItem::with_id(app, "open", "打开看板", true, None::<&str>)?;
             let refresh = MenuItem::with_id(app, "refresh", "刷新行情", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
