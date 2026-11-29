@@ -1,7 +1,10 @@
+import { useVisibleRefresh } from "./useVisibleRefresh";
 import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
-  formatChinaDateTime,
+  formatDataTime,
+  formatError,
+  formatFetchTime,
   formatMoney,
   formatSigned,
   indexTitle,
@@ -37,12 +40,15 @@ const FLOWS: { id: FlowKind; label: string }[] = [
   { id: "small", label: "小单" }
 ];
 
-function IndexDetail({ code, refreshTick }: { code: string; refreshTick: number }) {
+function IndexDetail({ code, refreshTick, refreshMinutes }: { code: string; refreshTick: number; refreshMinutes: number }) {
   const [trend, setTrend] = useState<IndexTrend | null>(null);
   const [checkedAt, setCheckedAt] = useState("");
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
+  useVisibleRefresh(refreshMinutes, () => {
+    if (!loading) setAttempt((value) => value + 1);
+  });
 
   useEffect(() => {
     let current = true;
@@ -50,12 +56,10 @@ function IndexDetail({ code, refreshTick }: { code: string; refreshTick: number 
     api.indexTrend(code).then((value) => {
       if (!current) return;
       setTrend(value);
-      setCheckedAt(new Intl.DateTimeFormat("sv-SE", {
-        timeZone: value.session.time_zone, dateStyle: "short", timeStyle: "short"
-      }).format(new Date()));
+      setCheckedAt(formatFetchTime());
       setError("");
     }).catch((reason) => {
-      if (current) setError(String(reason));
+      if (current) setError(formatError(reason));
     }).finally(() => {
       if (current) setLoading(false);
     });
@@ -89,7 +93,7 @@ function IndexDetail({ code, refreshTick }: { code: string; refreshTick: number 
 }
 
 export default function MarketCenter({
-  indexStrip, selectedIndex, onSelect, onBack, backLabel, onRefreshIndices, indicesRefreshing
+  indexStrip, selectedIndex, onSelect, onBack, backLabel, onRefreshIndices, indicesRefreshing, updateReminder, refreshMinutes
 }: {
   indexStrip: ReactNode;
   onBack: () => void;
@@ -98,6 +102,8 @@ export default function MarketCenter({
   indicesRefreshing: boolean;
   selectedIndex: string | null;
   onSelect: (code: string | null) => void;
+  updateReminder?: ReactNode;
+  refreshMinutes: number;
 }) {
   const [category, setCategory] = useState<Category>("overview");
   const [period, setPeriod] = useState<Period>("today");
@@ -109,6 +115,9 @@ export default function MarketCenter({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
+  useVisibleRefresh(refreshMinutes, () => {
+    if (!focusIndex && !loading) setRefreshTick((value) => value + 1);
+  });
   const [checkedAt, setCheckedAt] = useState("");
 
   useEffect(() => {
@@ -130,12 +139,12 @@ export default function MarketCenter({
         if (!cancelled) {
           shownQuery.current = query;
           setData(value);
-          setCheckedAt(formatChinaDateTime(Date.now() / 1000 - 978_307_200));
+          setCheckedAt(formatFetchTime());
           setError("");
         }
       })
       .catch((reason) => {
-        if (!cancelled) setError(String(reason));
+        if (!cancelled) setError(formatError(reason));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -191,6 +200,7 @@ export default function MarketCenter({
           <h1>行情中心</h1>
         </div>
         <div className="section-actions">
+          {updateReminder}
           <button className="ghost" onClick={() => {
             setRefreshTick((value) => value + 1);
             void onRefreshIndices();
@@ -213,15 +223,13 @@ export default function MarketCenter({
       {error && <div className="banner error">{error}</div>}
       {!focusIndex &&
         visibleErrors.map((message) => (
-          <div className="banner soft-warning" key={message} title={message}>
-            {message
-              .replace(/error sending request for url \([^)]*\)/g, "网络暂不可用")
-              .replace(/https?:\/\/\S+/g, "数据源暂不可用")}
+          <div className="banner soft-warning" key={message} title={formatError(message)}>
+            {formatError(message)}
           </div>
         ))}
 
       {focusIndex ? (
-        <IndexDetail key={focusIndex} code={focusIndex} refreshTick={refreshTick} />
+        <IndexDetail key={focusIndex} code={focusIndex} refreshTick={refreshTick} refreshMinutes={refreshMinutes} />
       ) : (
         <>
           {category === "overview" ? (
@@ -257,10 +265,10 @@ export default function MarketCenter({
                 {breadth && (
                   <div className="market-meta-row">
                     <span>
-                      成交额 · {breadth.asOf ? formatChinaDateTime(breadth.asOf) : "行情时间未提供"} · {breadth.source}
+                      成交额 · {breadth.asOf ? formatDataTime(breadth.asOf) : "行情时间未提供"} · {breadth.source}
                     </span>
                     <span>
-                      涨跌家数 · {breadth.asOf ? formatChinaDateTime(breadth.asOf) : "行情时间未提供"}
+                      涨跌家数 · {breadth.asOf ? formatDataTime(breadth.asOf) : "行情时间未提供"}
                     </span>
                   </div>
                 )}
@@ -305,7 +313,7 @@ export default function MarketCenter({
                 </div>
                 {latestFlow && (
                   <p className="hint market-flow-caption">
-                    行情 {formatChinaDateTime(latestFlow.time)} · {data?.flows?.intraday ? "分时" : "日线"} ·{" "}
+                    行情 {formatDataTime(latestFlow.time)} · {data?.flows?.intraday ? "分时" : "日线"} ·{" "}
                     {data?.flows?.source ?? "东方财富"} · {FLOWS.find((item) => item.id === flow)?.label}净流入
                   </p>
                 )}

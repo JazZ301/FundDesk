@@ -10,6 +10,13 @@
     "core:window:allow-set-theme",
     "core:window:allow-center",
     "updater:default",
-    "process:allow-restart"
+    "process:allow-restart",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://github.com/JazZ301/FundDesk" },
+        { "url": "https://github.com/JazZ301/FundDesk/issues/new" }
+      ]
+    }
   ]
 }

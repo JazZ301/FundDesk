@@ -66,5 +66,10 @@ function optionalValue(text: string): string | undefined {
 }
 
 function validDecimal(text: string): boolean {
-  return /^\d+(?:\.\d+)?$/.test(text) && text.replace(".", "").length <= 28;
+  const parts = /^(\d+)(?:\.(\d+))?$/.exec(text);
+  if (!parts) return false;
+  const fraction = parts[2] ?? "";
+  const coefficient = (parts[1] + fraction).replace(/^0+/, "");
+  return fraction.length <= 28 && coefficient.length <= 29 &&
+    BigInt(coefficient || "0") <= 79228162514264337593543950335n;
 }

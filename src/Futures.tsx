@@ -1,8 +1,11 @@
+import { useVisibleRefresh } from "./useVisibleRefresh";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   api,
-  formatChinaDateTime,
   formatChinaTime,
+  formatDataTime,
+  formatError,
+  formatFetchTime,
   formatMoney,
   formatPercent,
   formatSigned,
@@ -13,10 +16,10 @@ import {
   FuturesIntraday,
   FuturesQuote,
   FuturesSuggestion,
-  SWIFT_EPOCH,
   swiftDate
 } from "./api";
 import { CandleChart, CandlePoint, FuturesIntradayChart, MacdChart, TrendChart } from "./chart";
+import Modal from "./Modal";
 
 const intradayCache = new Map<string, { series: FuturesIntraday; fetchedAt: number }>();
 const intradayRequests = new Map<string, Promise<FuturesIntraday>>();
@@ -98,7 +101,7 @@ function Sparkline({ symbol, refreshAt }: { symbol: string; refreshAt: number })
   const firstTime = formatChinaTime(first.time);
   const lastTime = formatChinaTime(last.time);
   const lastDirection = baseline === undefined || last.value === baseline ? "" : last.value > baseline ? "up" : "down";
-  const range = `${formatChinaDateTime(first.time)} 至 ${formatChinaDateTime(last.time)} 北京时间`;
+  const range = `${formatDataTime(first.time)} 至 ${formatDataTime(last.time)} 北京时间`;
 
   return (
     <span className="futures-sparkline" title={range}>
@@ -121,20 +124,6 @@ function Sparkline({ symbol, refreshAt }: { symbol: string; refreshAt: number })
       <span className="sparkline-times"><span>{firstTime}</span>{last.time !== first.time && <span>{lastTime}</span>}</span>
     </span>
   );
-}
-
-function quoteClock(value: number): string {
-  const seconds = String(swiftDate(value).getSeconds()).padStart(2, "0");
-  const day = new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false
-  }).format(new Date((value + SWIFT_EPOCH) * 1000));
-  return `${day}:${seconds}`;
 }
 
 const DETAIL_TABS = [
@@ -278,10 +267,10 @@ function FuturesDetailPanel({
       .futuresDetail(symbol)
       .then((value) => {
         setData(value);
-        setCheckedAt(formatChinaDateTime(Date.now() / 1000 - 978_307_200));
+        setCheckedAt(formatFetchTime());
         setError("");
       })
-      .catch((reason) => setError(String(reason)))
+      .catch((reason) => setError(formatError(reason)))
       .finally(() => setLoading(false));
   }, [symbol]);
 
@@ -339,7 +328,7 @@ function FuturesDetailPanel({
               </span>
             </div>
             <span className="hint quote-time">
-              {quote ? `报价 ${quoteClock(quote.time)}` : "暂无报价"}
+              {quote ? `报价 ${formatDataTime(quote.time)}` : "暂无报价"}
             </span>
           </div>
           <div className="futures-stats">
@@ -353,7 +342,7 @@ function FuturesDetailPanel({
         </div>
 
         {error && <p className="error">{error}</p>}
-        {data?.errors?.map((message) => <p className="note" key={message}>{message}</p>)}
+        {data?.errors?.map((message) => <p className="note" key={message}>{formatError(message)}</p>)}
 
         <div className="tabs page-tabs" aria-label="期货图表周期">
           {DETAIL_TABS.map((item) => (
@@ -442,7 +431,7 @@ function AddFuturesModal({
         .catch((reason) => {
           if (request === searchId.current) {
             setResults([]);
-            setError(String(reason));
+            setError(formatError(reason));
           }
         })
         .finally(() => {
@@ -463,66 +452,60 @@ function AddFuturesModal({
       onAdded(quotes);
       onClose();
     } catch (reason) {
-      setError(String(reason));
+      setError(formatError(reason));
     } finally {
       setAdding(null);
     }
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal add-modal" onClick={(event) => event.stopPropagation()}>
-        <header className="sheet-head">
-          <h2>添加期货</h2>
-          <button className="sheet-done" onClick={onClose}>完成</button>
-        </header>
-        <input
-          autoFocus
-          className="search"
-          placeholder="搜索期货名称、代码或拼音"
-          value={keyword}
-          onChange={(event) => setKeyword(event.target.value)}
-        />
-        {loading && <p className="hint">搜索中…</p>}
-        {error && <p className="error">{error}</p>}
-        {!keyword.trim() && (
-          <div className="search-suggestions">
-            <p className="hint">输入名称、代码或拼音查找外盘期货</p>
-            <div>
-              <button className="ghost small" onClick={() => setKeyword("原油")}>原油</button>
-              <button className="ghost small" onClick={() => setKeyword("黄金")}>黄金</button>
-              <button className="ghost small" onClick={() => setKeyword("伦镍")}>伦镍</button>
-            </div>
+    <Modal className="add-modal" title="添加期货" initialFocus=".search" onClose={onClose}>
+      <p className="hint">内置品种固定展示；新增品种会追加在列表末尾，可单独移除。</p>
+      <input
+        className="search"
+        placeholder="搜索期货名称、代码或拼音"
+        value={keyword}
+        onChange={(event) => setKeyword(event.target.value)}
+      />
+      {loading && <p className="hint">搜索中…</p>}
+      {error && <p className="error">{error}</p>}
+      {!keyword.trim() && (
+        <div className="search-suggestions">
+          <p className="hint">输入名称、代码或拼音查找外盘期货</p>
+          <div>
+            <button className="ghost small" onClick={() => setKeyword("原油")}>原油</button>
+            <button className="ghost small" onClick={() => setKeyword("黄金")}>黄金</button>
+            <button className="ghost small" onClick={() => setKeyword("伦镍")}>伦镍</button>
           </div>
-        )}
-        <div className="search-results">
-          {results.map((item) => {
-            const added = existing.has(item.symbol);
-            return (
-              <button
-                key={item.symbol}
-                className="search-row"
-                disabled={added || Boolean(adding)}
-                onClick={() => void add(item)}
-              >
-                <span>
-                  <strong>{item.title}</strong>
-                  <em>{item.symbol} · {item.kind}</em>
-                </span>
-                <b>{added ? "已添加" : adding === item.symbol ? "添加中…" : "添加"}</b>
-              </button>
-            );
-          })}
-          {!loading && keyword.trim() && results.length === 0 && !error && (
-            <p className="hint">没有匹配结果</p>
-          )}
         </div>
+      )}
+      <div className="search-results">
+        {results.map((item) => {
+          const added = existing.has(item.symbol);
+          return (
+            <button
+              key={item.symbol}
+              className="search-row"
+              disabled={added || Boolean(adding)}
+              onClick={() => void add(item)}
+            >
+              <span>
+                <strong>{item.title}</strong>
+                <em>{item.symbol} · {item.kind}</em>
+              </span>
+              <b>{added ? "已添加" : adding === item.symbol ? "添加中…" : "添加"}</b>
+            </button>
+          );
+        })}
+        {!loading && keyword.trim() && results.length === 0 && !error && (
+          <p className="hint">没有匹配结果</p>
+        )}
       </div>
-    </div>
+    </Modal>
   );
 }
 
-export default function FuturesView() {
+export default function FuturesView({ refreshMinutes }: { refreshMinutes: number }) {
   const [quotes, setQuotes] = useState<FuturesQuote[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -542,18 +525,10 @@ export default function FuturesView() {
       .futuresQuotes()
       .then((value) => {
         setQuotes(value);
-        setLoadedAt(new Intl.DateTimeFormat("sv-SE", {
-          timeZone: "Asia/Shanghai",
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-          hour: "2-digit",
-          minute: "2-digit",
-          hour12: false
-        }).format(new Date()));
+        setLoadedAt(formatFetchTime());
         setError("");
       })
-      .catch((reason) => setError(String(reason)))
+      .catch((reason) => setError(formatError(reason)))
       .finally(() => {
         quoteRequest.current = false;
         setLoading(false);
@@ -563,6 +538,9 @@ export default function FuturesView() {
   useEffect(() => {
     load();
   }, [load]);
+  useVisibleRefresh(refreshMinutes, () => {
+    if (!selected) load();
+  });
 
   const bySymbol = useMemo(
     () => new Map(quotes.map((quote) => [quote.instrument, quote])),
@@ -600,7 +578,7 @@ export default function FuturesView() {
         <h1>期货</h1>
         <p>新浪财经 · 报价可能延迟 · 北京时间</p>
         <div className="futures-title-actions">
-          <button className="ghost small" onClick={() => setAddOpen(true)}>＋ 添加自选</button>
+          <button className="ghost small" onClick={() => setAddOpen(true)}>＋ 添加品种</button>
           <label htmlFor="futures-order">排序</label>
           <select
             id="futures-order"
@@ -669,7 +647,7 @@ export default function FuturesView() {
                               setQuotes(value);
                               intradayCache.delete(symbol);
                             })
-                            .catch((reason) => setError(String(reason)));
+                            .catch((reason) => setError(formatError(reason)));
                         }}
                       >
                         移除
@@ -686,7 +664,7 @@ export default function FuturesView() {
                   {formatPercent(rate)}
                 </span>
                 <span className="right num muted">
-                  {quote ? formatChinaDateTime(quote.time) : "—"}
+                  {quote ? formatDataTime(quote.time) : "—"}
                 </span>
               </div>
             );

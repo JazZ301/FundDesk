@@ -93,6 +93,35 @@ pub struct HoldingsImportReport {
     unchanged: usize,
 }
 
+pub fn export_holdings_tsv(holdings: &[Holding]) -> Option<String> {
+    let mut rows = holdings.iter().filter_map(|holding| {
+        let shares = holding.shares.filter(|value| *value >= Decimal::ZERO);
+        let cost = holding
+            .cost_per_share
+            .filter(|value| *value > Decimal::ZERO);
+        if shares.is_none() && cost.is_none() {
+            return None;
+        }
+        let name = holding.fund.name.replace(['\t', '\r', '\n'], " ");
+        let field = |value: Option<Decimal>| {
+            value.map_or_else(|| "-".to_string(), |value| value.normalize().to_string())
+        };
+        Some(format!(
+            "{}\t{name}\t{}\t{}\r\n",
+            holding.id(),
+            field(shares),
+            field(cost)
+        ))
+    });
+    let first = rows.next()?;
+    let mut text = String::from("基金代码\t基金名称\t持有份额\t每份成本\r\n");
+    text.push_str(&first);
+    for row in rows {
+        text.push_str(&row);
+    }
+    Some(text)
+}
+
 impl HoldingsImport {
     pub fn from_rows(rows: Vec<HoldingsImportRow>) -> Result<Self, String> {
         if rows.is_empty() {

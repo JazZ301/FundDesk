@@ -15,7 +15,7 @@ use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 use service::{
     AppState, BoardView, BootstrapView, FundDetailView, FuturesDetailView, FuturesQuoteView,
@@ -139,8 +139,25 @@ fn set_holding(
 
 const MAX_IMPORT_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
+const MAX_BOARD_BACKUP_BYTES: u64 = 64 * 1024 * 1024;
+
 #[tauri::command]
 async fn read_holdings_import_file(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    read_transfer_file(
+        window,
+        "选择持仓文本文件",
+        &["tsv", "txt"],
+        MAX_IMPORT_FILE_BYTES,
+    )
+    .await
+}
+
+async fn read_transfer_file(
+    window: tauri::WebviewWindow,
+    title: &'static str,
+    extensions: &'static [&'static str],
+    max_bytes: u64,
+) -> Result<Option<String>, String> {
     use std::io::Read;
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -148,8 +165,8 @@ async fn read_holdings_import_file(window: tauri::WebviewWindow) -> Result<Optio
             .dialog()
             .file()
             .set_parent(&window)
-            .add_filter("持仓文本", &["tsv", "txt"])
-            .set_title("选择持仓文本文件")
+            .add_filter("备份或导入文件", extensions)
+            .set_title(title)
             .blocking_pick_file()
         else {
             return Ok(None);
@@ -157,36 +174,162 @@ async fn read_holdings_import_file(window: tauri::WebviewWindow) -> Result<Optio
         let path = file.into_path().map_err(|error| error.to_string())?;
         let mut bytes = Vec::new();
         std::fs::File::open(path)
-            .and_then(|file| file.take(MAX_IMPORT_FILE_BYTES + 1).read_to_end(&mut bytes))
-            .map_err(|error| format!("读取持仓文件失败：{error}"))?;
-        if bytes.len() as u64 > MAX_IMPORT_FILE_BYTES {
-            return Err("持仓文件超过 8 MB。".to_string());
+            .and_then(|file| file.take(max_bytes + 1).read_to_end(&mut bytes))
+            .map_err(|error| format!("读取文件失败：{error}"))?;
+        if bytes.len() as u64 > max_bytes {
+            return Err(format!("文件超过 {} MB。", max_bytes / (1024 * 1024)));
         }
         String::from_utf8(bytes)
             .map(Some)
-            .map_err(|_| "请选择 UTF-8 编码的持仓文件。".to_string())
+            .map_err(|_| "请选择 UTF-8 编码的文件。".to_string())
     })
     .await
     .map_err(|error| error.to_string())?
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BoardBackupPreview {
+    text: String,
+    funds: usize,
+    includes_settings: bool,
+    includes_snapshots: bool,
+}
+
+#[tauri::command]
+async fn read_board_backup(
+    window: tauri::WebviewWindow,
+) -> Result<Option<BoardBackupPreview>, String> {
+    let Some(text) = read_transfer_file(
+        window,
+        "选择基金看板备份",
+        &["json"],
+        MAX_BOARD_BACKUP_BYTES,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    let backup = funddesk_core::backup::BoardBackup::decode(text.as_bytes())
+        .map_err(|error| error.to_string())?;
+    Ok(Some(BoardBackupPreview {
+        funds: backup.board.holdings.len(),
+        includes_settings: backup.includes_settings(),
+        includes_snapshots: backup.includes_snapshots(),
+        text,
+    }))
+}
+
+#[tauri::command]
+async fn export_board_backup(window: tauri::WebviewWindow) -> Result<bool, String> {
+    let bytes = {
+        let state = window.state::<AppState>();
+        let board = state.board.lock().unwrap();
+        funddesk_core::backup::BoardBackup::export(&board).map_err(|error| error.to_string())?
+    };
+    if bytes.len() as u64 > MAX_BOARD_BACKUP_BYTES {
+        return Err("完整备份超过 64 MB。".to_string());
+    }
+    let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
+    let date = chrono::Local::now().format("%Y-%m-%d");
+    save_holdings_text(
+        window,
+        "保存完整备份",
+        format!("基金看板-完整备份-{date}.json"),
+        "json",
+        text,
+    )
+    .await
+}
+
+#[tauri::command]
+fn restore_board_backup(app: AppHandle, text: String) -> Result<BoardView, String> {
+    if text.len() as u64 > MAX_BOARD_BACKUP_BYTES {
+        return Err("完整备份超过 64 MB。".to_string());
+    }
+    let backup = funddesk_core::backup::BoardBackup::decode(text.as_bytes())
+        .map_err(|error| error.to_string())?;
+    let state = app.state::<AppState>();
+    if !service::try_begin_refresh(&state) {
+        return Err("基金数据正在刷新，请稍后重试。".to_string());
+    }
+    let result = {
+        let mut current = state.board.lock().unwrap();
+        let restored = backup.restored_board(&current);
+        funddesk_core::backup::restore_board(&state.storage, &restored, &current).map(|_| {
+            *current = restored;
+        })
+    };
+    service::clear_refresh_flag(&state);
+    result.map_err(|error| error.to_string())?;
+    let view = service::bootstrap(&state).board;
+    let _ = app.emit("board://updated", &view);
+    update_tray(&app);
+    Ok(view)
+}
+
+#[tauri::command]
+fn open_data_directory(state: State<'_, AppState>) -> Result<(), String> {
+    let path = state.storage.directory();
+    std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
+    tauri_plugin_opener::open_path(path, None::<&str>).map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 async fn save_holdings_import_template(window: tauri::WebviewWindow) -> Result<bool, String> {
+    save_holdings_text(
+        window,
+        "保存 AI 持仓导入模板",
+        "基金看板-AI持仓导入模板.txt".to_string(),
+        "txt",
+        include_str!("../../src/holdings-import-template.txt").to_string(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn export_holdings_backup(window: tauri::WebviewWindow) -> Result<bool, String> {
+    let text = {
+        let state = window.state::<AppState>();
+        let board = state.board.lock().unwrap();
+        funddesk_core::import::export_holdings_tsv(&board.holdings)
+            .ok_or_else(|| "没有可导出的持仓。".to_string())?
+    };
+    if text.len() as u64 > MAX_IMPORT_FILE_BYTES {
+        return Err("持仓备份超过 8 MB。".to_string());
+    }
+    let date = chrono::Local::now().format("%Y-%m-%d");
+    save_holdings_text(
+        window,
+        "保存持仓备份",
+        format!("基金看板-持仓备份-{date}.tsv"),
+        "tsv",
+        text,
+    )
+    .await
+}
+
+async fn save_holdings_text(
+    window: tauri::WebviewWindow,
+    title: &'static str,
+    filename: String,
+    extension: &'static str,
+    text: String,
+) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let Some(file) = window
             .dialog()
             .file()
-            .add_filter("文本文件", &["txt"])
+            .add_filter("文本文件", &[extension])
             .set_parent(&window)
-            .set_file_name("基金看板-AI持仓导入模板.txt")
-            .set_title("保存 AI 持仓导入模板")
+            .set_file_name(filename)
+            .set_title(title)
             .blocking_save_file()
         else {
             return Ok(false);
         };
         let path = file.into_path().map_err(|error| error.to_string())?;
-        std::fs::write(path, include_str!("../../src/holdings-import-template.txt"))
-            .map_err(|error| format!("保存持仓模板失败：{error}"))?;
+        std::fs::write(path, text).map_err(|error| format!("{title}失败：{error}"))?;
         Ok(true)
     })
     .await
@@ -364,6 +507,81 @@ fn trace(message: &str) {
         .open(directory.join("trace.log"))
     {
         let _ = writeln!(file, "{} {message}", now_text());
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct WindowState {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+fn window_state_path(app: &AppHandle) -> std::path::PathBuf {
+    app.state::<AppState>()
+        .storage
+        .directory()
+        .join("window-state.json")
+}
+
+fn restore_window_state(app: &AppHandle, window: &tauri::WebviewWindow) {
+    let Ok(data) = std::fs::read(window_state_path(app)) else {
+        return;
+    };
+    let Ok(state) = serde_json::from_slice::<WindowState>(&data) else {
+        return;
+    };
+    if state.width < 640.0 || state.height < 480.0 {
+        return;
+    }
+    let _ = window.set_size(tauri::LogicalSize::new(state.width, state.height));
+    let on_screen = window
+        .available_monitors()
+        .map(|monitors| {
+            monitors.iter().any(|monitor| {
+                let scale = monitor.scale_factor().max(0.1);
+                let position = monitor.position();
+                let size = monitor.size();
+                let left = position.x as f64 / scale;
+                let top = position.y as f64 / scale;
+                let right = left + size.width as f64 / scale;
+                let bottom = top + size.height as f64 / scale;
+                state.x < right
+                    && state.x + state.width > left
+                    && state.y < bottom
+                    && state.y + state.height > top
+            })
+        })
+        .unwrap_or(false);
+    if on_screen {
+        let _ = window.set_position(tauri::LogicalPosition::new(state.x, state.y));
+    } else {
+        let _ = window.center();
+    }
+}
+
+fn save_window_state(app: &AppHandle, window: &tauri::WebviewWindow) {
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let (Ok(position), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+        return;
+    };
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
+    let state = WindowState {
+        x: position.x as f64 / scale,
+        y: position.y as f64 / scale,
+        width: size.width as f64 / scale,
+        height: size.height as f64 / scale,
+    };
+    let Ok(data) = serde_json::to_vec(&state) else {
+        return;
+    };
+    let path = window_state_path(app);
+    let temp = path.with_extension("json.tmp");
+    if std::fs::write(&temp, data).is_ok() {
+        let _ = std::fs::rename(temp, path);
     }
 }
 
@@ -602,6 +820,7 @@ fn start_board_loop(app: AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             trace("single-instance callback");
             show_main(app);
@@ -621,6 +840,11 @@ pub fn run() {
             set_holding,
             read_holdings_import_file,
             save_holdings_import_template,
+            export_holdings_backup,
+            read_board_backup,
+            export_board_backup,
+            restore_board_backup,
+            open_data_directory,
             import_holdings,
             save_settings,
             save_menu_bar,
@@ -677,6 +901,9 @@ pub fn run() {
                 });
 
             builder.build(app)?;
+            if let Some(window) = app.get_webview_window("main") {
+                restore_window_state(app.handle(), &window);
+            }
             update_tray(app.handle());
             start_market_loop(app.handle().clone());
             start_board_loop(app.handle().clone());
@@ -684,6 +911,33 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                let marker = app
+                    .state::<AppState>()
+                    .storage
+                    .directory()
+                    .join("close-hint-shown");
+                if let Some(webview) = app.get_webview_window(window.label()) {
+                    save_window_state(app, &webview);
+                }
+                if !marker.exists() {
+                    api.prevent_close();
+                    let handle = app.clone();
+                    window
+                        .dialog()
+                        .message(
+                            "关闭窗口后基金看板会继续在后台刷新行情，可从菜单栏、托盘或 Dock 重新打开。",
+                        )
+                        .title("基金看板")
+                        .buttons(MessageDialogButtons::OkCustom("知道了".to_string()))
+                        .show(move |_| {
+                            let _ = std::fs::write(&marker, b"1");
+                            if let Some(webview) = handle.get_webview_window("main") {
+                                let _ = webview.hide();
+                            }
+                        });
+                    return;
+                }
                 api.prevent_close();
                 let _ = window.hide();
             }
@@ -692,6 +946,11 @@ pub fn run() {
         .expect("启动基金看板失败");
 
     app.run(|app, event| {
+        if let tauri::RunEvent::ExitRequested { .. } = &event {
+            if let Some(window) = app.get_webview_window("main") {
+                save_window_state(app, &window);
+            }
+        }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Reopen { .. } = event {
             show_main(app);
