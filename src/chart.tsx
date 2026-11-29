@@ -120,7 +120,7 @@ export function LineChart({
     return {
       animation: false,
       backgroundColor: "transparent",
-      grid: { left: 62, right: 24, top: 20, bottom: 34 },
+      grid: { left: 62, right: 36, top: 20, bottom: 34 },
       tooltip: {
         trigger: "axis",
         backgroundColor: palette.tooltip,
@@ -171,7 +171,7 @@ export function LineChart({
         {
           type: "line",
           data: values,
-          symbol: "none",
+          symbol: values.length === 1 ? "circle" : "none",
           lineStyle: { width: 1.7, color },
           areaStyle: area
             ? {

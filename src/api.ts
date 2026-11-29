@@ -264,6 +264,13 @@ export type StockQuote = {
   time: number;
 };
 
+export type StockHistory = {
+  adjusted: boolean;
+  prices: Nav[];
+};
+
+export type StockHistoryRange = "recent" | "fiveYears" | "all";
+
 export type MarketBreadth = {
   turnover: number;
   advancing?: number;
@@ -376,6 +383,8 @@ export const api = {
   moveDetailTab: (source: string, target: string) =>
     invoke<BoardView>("move_detail_tab", { source, target }),
   fundDetail: (code: string) => invoke<FundDetail>("fund_detail", { code }),
+  stockHistory: (symbol: string, range: StockHistoryRange) =>
+    invoke<StockHistory>("stock_history", { symbol, range }),
   fundDisclosure: (code: string) => invoke<FundDisclosure>("fund_disclosure", { code }),
   marketCenter: (category: string, period: string) =>
     invoke<MarketCenter>("market_center", { category, period }),

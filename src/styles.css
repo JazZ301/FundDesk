@@ -2536,6 +2536,63 @@ select {
   text-overflow: ellipsis;
 }
 
+.disclosure-stock {
+  min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--brand-strong);
+  text-align: left;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.disclosure-stock:hover,
+.disclosure-stock:focus-visible {
+  text-decoration: underline;
+}
+
+.stock-detail {
+  width: min(680px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  padding: 18px;
+  overflow: auto;
+  color: var(--ink);
+}
+
+.stock-detail::backdrop {
+  background: rgba(5, 14, 26, 0.46);
+}
+
+.stock-detail .sheet-head h2 {
+  font-size: 18px;
+}
+
+.stock-detail-summary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.stock-detail-summary strong {
+  font-size: 21px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stock-detail-status {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  min-height: 180px;
+  color: var(--muted);
+  text-align: center;
+}
+
 .disclosure-row.header {
   min-height: 22px;
   border-bottom: 0;
