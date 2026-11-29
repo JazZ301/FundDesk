@@ -1,4 +1,4 @@
-import { formatChinaDateTime, formatChinaTime, formatMoney, formatPercent, formatSwiftTime, FuturesIntraday, IndexTrend, PlotPoint } from "./api";
+import { formatChinaTime, formatDataTime, formatMoney, formatPercent, formatSwiftTime, FuturesIntraday, IndexTrend, PlotPoint } from "./api";
 import * as echarts from "echarts";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -559,7 +559,7 @@ export function FuturesIntradayChart({
           if (!point) return "";
           const average = averages[index];
           return [
-            `<b>${formatChinaDateTime(point.time)}</b>`,
+            `<b>${formatDataTime(point.time)}</b>`,
             `价格 ${formatMoney(point.value)}`,
             ...(baseline === undefined ? [] : [`涨跌幅 ${formatPercent(percent(point.value))}`]),
             ...(average == null ? [] : [`均价 ${formatMoney(average)}`])
@@ -602,7 +602,7 @@ export function FuturesIntradayChart({
   return (
     <>
       {latest && <div className="futures-intraday-readout">
-        <span>最新 <strong>{formatChinaDateTime(latest.time)}</strong> 北京时间</span>
+        <span>最新 <strong>{formatDataTime(latest.time)}</strong> 北京时间</span>
         <span>价格 <strong>{formatMoney(latest.value)}</strong></span>
         <span>涨跌幅 <strong className={latestRate && latestRate > 0 ? "up" : latestRate && latestRate < 0 ? "down" : ""}>{formatPercent(latestRate)}</strong></span>
         {latestAverage != null && <span>均价 <strong className="futures-average">{formatMoney(latestAverage)}</strong></span>}

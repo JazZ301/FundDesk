@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { formatError, formatFetchTime } from "./api";
 
 type Phase =
   | "idle"
@@ -40,7 +42,9 @@ function readRecord(version: string): UpdateRecord {
   return { checkedAt: 0, availableVersion: null };
 }
 
-const RELEASE_PAGE = "https://github.com/JazZ301/FundDesk/releases";
+const PROJECT_PAGE = "https://github.com/JazZ301/FundDesk";
+const ISSUE_PAGE = `${PROJECT_PAGE}/issues/new`;
+const RELEASE_PAGE = `${PROJECT_PAGE}/releases`;
 
 function formatDate(value?: string) {
   if (!value) return "";
@@ -64,10 +68,7 @@ function errorText(reason: unknown) {
   if (text.includes("Could not fetch a valid release JSON from the remote")) {
     return "暂时没有可用的更新清单。";
   }
-  if (/timeout|timed out/i.test(text)) {
-    return "检查更新超时，请稍后重试。";
-  }
-  return text || "检查更新失败，请稍后重试。";
+  return formatError(reason) || "检查更新失败，请稍后重试。";
 }
 
 export function useAppUpdater() {
@@ -188,6 +189,38 @@ export function useAppUpdater() {
   };
 }
 
+export function ProjectLinks() {
+  const [linkError, setLinkError] = useState("");
+  const lastLinkOpen = useRef(0);
+  const openProjectLink = async (url: string) => {
+    const now = Date.now();
+    if (now - lastLinkOpen.current < 500) return;
+    lastLinkOpen.current = now;
+    setLinkError("");
+    try {
+      await openUrl(url);
+    } catch {
+      setLinkError(`无法打开浏览器，请手动访问 ${url}`);
+    }
+  };
+
+  return (
+    <section className="settings-card">
+      <h3>项目与反馈</h3>
+      <p>{PROJECT_PAGE}</p>
+      <div className="update-actions">
+        <button className="ghost small" type="button" onClick={() => void openProjectLink(PROJECT_PAGE)}>
+          GitHub 仓库
+        </button>
+        <button className="ghost small" type="button" onClick={() => void openProjectLink(ISSUE_PAGE)}>
+          提交 Issue
+        </button>
+      </div>
+      {linkError && <p role="alert">{linkError}</p>}
+    </section>
+  );
+}
+
 export default function UpdatePanel({ updater }: { updater: ReturnType<typeof useAppUpdater> }) {
   const { version, phase, update, message, setMessage, record, totalBytes, receivedBytes,
     checkNow, install } = updater;
@@ -206,9 +239,7 @@ export default function UpdatePanel({ updater }: { updater: ReturnType<typeof us
           <strong>基金看板 {version || "—"}</strong>
           <small>
             每 24 小时自动检查
-            {record.checkedAt > 0 && ` · 上次检查 ${new Date(record.checkedAt).toLocaleString("zh-CN", {
-              month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"
-            })}`}
+            {record.checkedAt > 0 && ` · 上次检查 ${formatFetchTime(record.checkedAt)}`}
           </small>
         </div>
         <button className="ghost small" onClick={() => void checkNow()} disabled={busy || !version || phase === "installed"}>

@@ -231,6 +231,10 @@ pub struct Portfolio {
     pub holding_count: usize,
     pub day_profit_exclusions: HashMap<DayProfitExclusion, usize>,
     pub profit: Option<Decimal>,
+    pub total_cost: Option<Decimal>,
+    pub cost_count: usize,
+    pub profit_count: usize,
+    pub profit_rate: Option<Decimal>,
     pub estimated_coverage: Option<Decimal>,
     pub missing_valuation_count: usize,
 }
@@ -244,6 +248,7 @@ impl Portfolio {
         let closure = estimate_market_closure(now).is_some();
         let mut day_profit_days = std::collections::HashSet::new();
         let mut estimated_value = Decimal::ZERO;
+        let mut comparable_cost = Decimal::ZERO;
         for holding in board
             .holdings
             .iter()
@@ -295,14 +300,26 @@ impl Portfolio {
                     .entry(exclusion)
                     .or_default() += 1;
             }
-            if let Some(profit) = metrics.profit {
-                portfolio.profit = Some(portfolio.profit.unwrap_or_default() + profit);
+            if let Some(cost) = holding.cost_per_share.filter(|cost| *cost > Decimal::ZERO) {
+                let cost = holding.shares.unwrap_or_default() * cost;
+                portfolio.total_cost = Some(portfolio.total_cost.unwrap_or_default() + cost);
+                portfolio.cost_count += 1;
+                if let Some(profit) = metrics.profit {
+                    portfolio.profit = Some(portfolio.profit.unwrap_or_default() + profit);
+                    portfolio.profit_count += 1;
+                    comparable_cost += cost;
+                }
             }
         }
         if let Some(value) = portfolio.value {
             if value > Decimal::ZERO && portfolio.missing_valuation_count == 0 {
                 portfolio.estimated_coverage = Some(estimated_value / value * Decimal::ONE_HUNDRED);
             }
+        }
+        if comparable_cost > Decimal::ZERO {
+            portfolio.profit_rate = portfolio
+                .profit
+                .map(|profit| profit / comparable_cost * Decimal::ONE_HUNDRED);
         }
         if day_profit_days.len() == 1 {
             portfolio.day_profit_day = day_profit_days.into_iter().next();
@@ -421,6 +438,37 @@ mod tests {
             },
         );
         board
+    }
+
+    #[test]
+    fn portfolio_return_uses_only_costs_with_computable_profit() {
+        let mut board = board_with_navs();
+        board.holdings[0].cost_per_share = Some(dec("1"));
+        let mut missing_nav = board.holdings[0].clone();
+        missing_nav.fund.code = "000002".to_string();
+        missing_nav.cost_per_share = Some(dec("2"));
+        let mut missing_cost = board.holdings[0].clone();
+        missing_cost.fund.code = "000003".to_string();
+        missing_cost.cost_per_share = None;
+        let mut zero_cost = missing_cost.clone();
+        zero_cost.fund.code = "000004".to_string();
+        zero_cost.cost_per_share = Some(Decimal::ZERO);
+        let snapshot = board.snapshots["000001"].clone();
+        board
+            .snapshots
+            .insert("000003".to_string(), snapshot.clone());
+        board.snapshots.insert("000004".to_string(), snapshot);
+        board
+            .holdings
+            .extend([missing_nav, missing_cost, zero_cost]);
+
+        let portfolio = Portfolio::new(&board, timestamp("2026-11-29", "12:23").unwrap());
+        assert_eq!(portfolio.holding_count, 4);
+        assert_eq!(portfolio.total_cost, Some(dec("300")));
+        assert_eq!(portfolio.cost_count, 2);
+        assert_eq!(portfolio.profit_count, 1);
+        assert_eq!(portfolio.profit, Some(dec("10")));
+        assert_eq!(portfolio.profit_rate, Some(dec("10")));
     }
 
     #[test]

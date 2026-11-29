@@ -14,9 +14,11 @@ export type FundRow = {
   nav?: number;
   navDay?: string;
   navRate?: number;
+  navAnnualizedRate?: number;
   estimateValue?: number;
   estimateRate?: number;
   estimateTime?: string;
+  estimateTimestamp?: number;
   estimateMarketDay?: string;
   estimateFresh: boolean;
   dayProfit?: number;
@@ -50,6 +52,10 @@ export type Summary = {
   profit?: number;
   holdingCount: number;
   coveredCount: number;
+  totalCost?: number;
+  costCount: number;
+  profitCount: number;
+  profitRate?: number;
   estimatedCount: number;
   publishedCount: number;
   missingCount: number;
@@ -75,6 +81,13 @@ export type BoardView = {
   detailTabs: string[];
   dataDir: string;
   updatedAt: string;
+};
+
+export type BoardBackupPreview = {
+  text: string;
+  funds: number;
+  includesSettings: boolean;
+  includesSnapshots: boolean;
 };
 
 export type Bootstrap = {
@@ -352,6 +365,11 @@ type HoldingsImportResult = {
 
 export const api = {
   readHoldingsImportFile: () => invoke<string | null>("read_holdings_import_file"),
+  readBoardBackup: () => invoke<BoardBackupPreview | null>("read_board_backup"),
+  exportBoardBackup: () => invoke<boolean>("export_board_backup"),
+  restoreBoardBackup: (text: string) => invoke<BoardView>("restore_board_backup", { text }),
+  openDataDirectory: () => invoke<void>("open_data_directory"),
+  exportHoldingsBackup: () => invoke<boolean>("export_holdings_backup"),
   saveHoldingsImportTemplate: () => invoke<boolean>("save_holdings_import_template"),
   importHoldings: (rows: HoldingsImportRow[], overwrite: boolean) =>
     invoke<HoldingsImportResult>("import_holdings", { rows, overwrite }),
@@ -480,17 +498,6 @@ export function formatSwiftTime(value: number, timeZone = "Asia/Shanghai"): stri
   });
 }
 
-export function formatSwiftDateTime(value: number, timeZone = "Asia/Shanghai"): string {
-  return swiftDate(value).toLocaleString("zh-CN", {
-    timeZone,
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false
-  });
-}
-
 export function formatChinaDateTime(value: number): string {
   const date = new Date((value + SWIFT_EPOCH) * 1000);
   const parts = new Intl.DateTimeFormat("sv-SE", {
@@ -515,13 +522,61 @@ export function formatChinaTime(value: number): string {
   }).format(new Date((value + SWIFT_EPOCH) * 1000));
 }
 
-export function formatSwiftDay(value: number, timeZone = "Asia/Shanghai"): string {
-  return swiftDate(value).toLocaleDateString("zh-CN", {
-    timeZone,
+export function chinaTodayText(): string {
+  return new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Shanghai",
     year: "numeric",
     month: "2-digit",
     day: "2-digit"
-  });
+  }).format(new Date());
+}
+
+/** 数据时间：统一显示为 MM-DD HH:mm，完整日期保留在 title 中。 */
+export function formatDataTime(value: number): string {
+  return formatChinaDateTime(value).slice(5);
+}
+
+/** 数据时间：用于后端已格式化的 YYYY-MM-DD HH:mm:ss 字符串。 */
+export function formatDataStamp(value: string): string {
+  const normalized = value.trim().replace("T", " ");
+  return normalized.length >= 16 ? normalized.slice(5, 16) : normalized;
+}
+
+/** 获取时间：当天显示 HH:mm，跨天显示 MM-DD HH:mm。 */
+export function formatFetchTime(value: number = Date.now()): string {
+  const text = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false
+  }).format(new Date(value));
+  return text.startsWith(chinaTodayText()) ? text.slice(11, 16) : text.slice(5, 16);
+}
+
+/** 获取时间：用于后端已格式化的 YYYY-MM-DD HH:mm:ss 字符串。 */
+export function formatFetchStamp(value: string): string {
+  const normalized = value.trim().replace("T", " ");
+  const [date, time] = normalized.split(" ");
+  if (!date || !time) return value;
+  return date === chinaTodayText() ? time.slice(0, 5) : `${date.slice(5)} ${time.slice(0, 5)}`;
+}
+
+export function formatError(reason: unknown): string {
+  const text = String(reason ?? "").trim();
+  if (!text || text === "[object Object]") return "操作失败，请稍后重试。";
+  const friendly = text
+    .replace(/^Error:\s*/i, "")
+    .replace(/error sending request for url \([^)]*\)/gi, "网络暂不可用，请稍后重试")
+    .replace(/error sending request for url:?/gi, "网络暂不可用，请稍后重试")
+    .replace(/https?:\/\/\S+/g, "数据源")
+    .replace(/request failed with status code (\d+)/gi, "数据源请求失败（$1）")
+    .replace(/\b(failed to fetch|load failed)\b/gi, "网络暂不可用")
+    .replace(/\btime(?:d)?\s*out\b|\btimeout\b/gi, "请求超时")
+    .trim();
+  return friendly || "操作失败，请稍后重试。";
 }
 
 export function formatMoney(value?: number, digits = 2): string {
@@ -538,5 +593,5 @@ export function formatSigned(value?: number, digits = 2): string {
 export function formatPercent(value?: number, digits = 2): string {
   if (value === undefined || value === null || !Number.isFinite(value)) return "—";
   if (value === 0) return `${(0).toFixed(digits)}%`;
-  return `${value > 0 ? "+" : "-"}${Math.abs(value).toFixed(digits)}%`;
+  return `${value > 0 ? "+" : "−"}${Math.abs(value).toFixed(digits)}%`;
 }

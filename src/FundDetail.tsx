@@ -2,9 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   BoardView,
+  chinaTodayText,
   DETAIL_TITLES,
   formatChinaDateTime,
   formatChinaTime,
+  formatDataTime,
+  formatError,
+  formatFetchTime,
   formatMoney,
   formatPercent,
   formatSigned,
@@ -43,6 +47,16 @@ function chinaDay(value: number): string {
     month: "2-digit",
     day: "2-digit"
   }).format(swiftDate(value));
+}
+
+function chinaMinuteOfDay(): number {
+  const [hour, minute] = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Shanghai",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false
+  }).format(new Date()).split(":").map(Number);
+  return hour * 60 + minute;
 }
 
 function cutoffDay(navs: Nav[], period: string): string | null {
@@ -136,14 +150,18 @@ export default function FundDetail({
   code,
   row,
   tabs,
+  marketClosure,
   onTabsChanged,
+  onSetGroups,
   onClose,
   onChanged
 }: {
   code: string;
   row?: FundRow;
   tabs: string[];
+  marketClosure?: "weekend" | "holiday" | null;
   onTabsChanged: (view: BoardView) => void;
+  onSetGroups: (groups: string[]) => Promise<void>;
   onClose: () => void;
   onChanged: (view: BoardView) => void;
 }) {
@@ -159,6 +177,26 @@ export default function FundDetail({
   const [cost, setCost] = useState("");
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [savingGroups, setSavingGroups] = useState(false);
+  const groupRequest = useRef(false);
+  const [groupError, setGroupError] = useState("");
+
+  async function changeGroup(group: string) {
+    if (!row || groupRequest.current) return;
+    groupRequest.current = true;
+    setSavingGroups(true);
+    setGroupError("");
+    try {
+      await onSetGroups(row.groups.includes(group)
+        ? row.groups.filter((item) => item !== group)
+        : [...row.groups, group]);
+    } catch (reason) {
+      setGroupError(formatError(reason));
+    } finally {
+      groupRequest.current = false;
+      setSavingGroups(false);
+    }
+  }
   const [dragTab, setDragTab] = useState<string | null>(null);
   const [dragOverTab, setDragOverTab] = useState<string | null>(null);
   const [showTarget, setShowTarget] = useState(false);
@@ -187,11 +225,11 @@ export default function FundDetail({
       .then((value) => {
         if (!cancelled) {
           setDetail(value);
-          setLoadedAt(formatChinaDateTime(Date.now() / 1000 - 978_307_200));
+          setLoadedAt(formatFetchTime());
         }
       })
       .catch((reason) => {
-        if (!cancelled) setError(String(reason));
+        if (!cancelled) setError(formatError(reason));
       });
     return () => {
       cancelled = true;
@@ -208,12 +246,12 @@ export default function FundDetail({
 
   const availableTabs = useMemo(
     () =>
-      tabs.filter(
+      [...tabs.filter((item) => item === "holdings"), ...tabs.filter((item) => item !== "holdings")].filter(
         (item) =>
           BASE_TABS.includes(item) &&
           (item !== "observation" || Boolean(row?.groups.length))
       ),
-    [tabs, detail, row]
+    [tabs, row]
   );
 
   useEffect(() => {
@@ -225,16 +263,69 @@ export default function FundDetail({
   const navs = detail?.history?.navs ?? [];
   const platformName = navigator.userAgent.includes("Mac") ? "Mac" : "Windows 电脑";
   const snapshotNav = detail?.snapshot?.history?.at(-1);
-  const nav = snapshotNav ?? navs.at(-1);
-  const estimate = detail?.snapshot?.estimate ?? detail?.estimateSeries.at(-1);
+  const detailNav = snapshotNav ?? navs.at(-1);
+  const detailEstimate = detail?.snapshot?.estimate ?? detail?.estimateSeries.at(-1);
+  const isMoney = (detail?.kind ?? row?.kind ?? "").includes("货币");
+  // 看板会定时刷新，详情页顶部优先使用看板行数据，打开期间也能跟着盘中估算更新。
+  const quoteValue = row?.nav ?? detailNav?.value;
+  const quoteRate = row?.nav != null
+    ? (isMoney ? row.navAnnualizedRate ?? detailNav?.annualizedRate : row.navRate ?? detailNav?.rate)
+    : (isMoney ? detailNav?.annualizedRate : detailNav?.rate);
+  const quoteDay = (row?.nav != null ? row.navDay : undefined) ?? detailNav?.day;
+  const quoteSource = detailNav?.source ?? "最新净值";
+  const estimateValue = row?.estimateValue ?? detailEstimate?.value;
+  const estimatePercent = row?.estimateValue != null
+    ? row.estimateRate ?? detailEstimate?.percent
+    : detailEstimate?.percent;
+  const estimateMarketDay = (row?.estimateValue != null ? row.estimateMarketDay : undefined)
+    ?? detailEstimate?.marketDay;
+  const estimateTimeText = row?.estimateValue != null
+    ? [row.estimateMarketDay, row.estimateTime?.slice(0, 5)].filter(Boolean).join(" ") || "—"
+    : detailEstimate
+      ? formatDataTime(detailEstimate.timestamp)
+      : "";
+  const [clock, setClock] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setClock(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+  const estimateStatus = useMemo(() => {
+    if (marketClosure === "weekend") {
+      return { label: "周末休市", hint: "A 股周末休市，显示最近一次估值" };
+    }
+    if (marketClosure === "holiday") {
+      return { label: "节假日休市", hint: "A 股节假日休市，显示最近一次估值" };
+    }
+    if (estimateValue == null) return null;
+    if (!estimateMarketDay || estimateMarketDay !== chinaTodayText()) {
+      return { label: "非实时", hint: estimateMarketDay ? `估值归属 ${estimateMarketDay}` : "估值日期未知" };
+    }
+    if (quoteDay && quoteDay >= estimateMarketDay) {
+      return { label: "已公布净值", hint: "最新净值已公布，估值为历史参考" };
+    }
+    const minute = chinaMinuteOfDay();
+    if (minute < 570) {
+      return { label: "未开盘", hint: "A 股尚未开盘，显示最近一次估值" };
+    }
+    if (minute >= 690 && minute < 780) {
+      return { label: "午间休市", hint: "A 股午间休市，显示上午估值" };
+    }
+    if (minute >= 900) {
+      return { label: "已收盘", hint: "A 股已收盘，显示收盘估值" };
+    }
+    if (row?.estimateValue == null || !row.estimateFresh) {
+      return { label: "已过期", hint: "估值时间超出有效范围，显示最近一次估值" };
+    }
+    return null;
+  }, [clock, marketClosure, estimateValue, estimateMarketDay, quoteDay, row?.estimateValue, row?.estimateFresh]);
   const period = tab === "returns" ? returnsPeriod : historyPeriod;
   const setPeriod = tab === "returns" ? setReturnsPeriod : setHistoryPeriod;
-  const isMoney = (detail?.kind ?? row?.kind ?? "").includes("货币");
 
   const detailTabAt = (x: number, y: number) => {
     const element = document.elementFromPoint(x, y);
     const tab = element?.closest<HTMLElement>("[data-detail-tab]");
-    return tab?.dataset.detailTab ?? null;
+    const item = tab?.dataset.detailTab;
+    return item && item !== "holdings" ? item : null;
   };
 
   const beginTabDrag = (event: React.PointerEvent<HTMLButtonElement>, item: string) => {
@@ -276,7 +367,7 @@ export default function FundDetail({
         api
           .moveDetailTab(drag.item, target)
           .then(onTabsChanged)
-          .catch((reason) => setError(String(reason)));
+          .catch((reason) => setError(formatError(reason)));
       }
     }
     setDragTab(null);
@@ -304,23 +395,18 @@ export default function FundDetail({
     const points = detail?.returns?.[returnsPeriod] ?? [];
     return points.map((point) => ({ label: chinaDay(point.time), value: point.value }));
   }, [detail, returnsPeriod]);
-  const estimateDay = estimate?.marketDay ?? detail?.estimateSeries.at(-1)?.marketDay ?? "";
-  const estimatePoints = useMemo(() => {
-    const series = detail?.estimateSeries ?? [];
-    if (!series.length) return [];
-    const day = series[series.length - 1].marketDay;
-    return series
-      .filter((point) => point.marketDay === day)
-      .map((point) => ({ label: formatChinaTime(point.timestamp), value: point.value }));
-  }, [detail]);
+  const estimateDay = estimateMarketDay ?? detail?.estimateSeries.at(-1)?.marketDay ?? "";
   const estimateIntraday = useMemo(() => {
-    const series = detail?.estimateSeries ?? [];
-    if (!series.length) return [];
-    const day = series[series.length - 1].marketDay;
-    return series
-      .filter((point) => point.marketDay === day)
+    const points = (detail?.estimateSeries ?? [])
+      .filter((point) => point.marketDay === estimateDay)
       .map((point) => ({ time: point.timestamp, value: point.value }));
-  }, [detail]);
+    if (row?.estimateValue != null && row.estimateTimestamp != null && row.estimateMarketDay === estimateDay) {
+      const latest = { time: row.estimateTimestamp, value: row.estimateValue };
+      return [...points.filter((point) => point.time < latest.time), latest];
+    }
+    return points;
+  }, [detail, estimateDay, row?.estimateValue, row?.estimateTimestamp, row?.estimateMarketDay]);
+  const estimatePoints = estimateIntraday.map(({ time, value }) => ({ label: formatChinaTime(time), value }));
   const observation = detail?.observation;
   const disclosureSymbols = useMemo(
     () => new Set((detail?.disclosure?.holdings ?? []).map(stockQuoteSymbol).filter(Boolean) as string[]),
@@ -341,7 +427,7 @@ export default function FundDetail({
     }
     if (!latestQuoteTime) return "正在获取个股行情…";
     const coverage = quotes.length < disclosureSymbols.size ? " · 部分报价缺失" : "";
-    return `腾讯行情 · 最新 ${formatChinaDateTime(latestQuoteTime)}${coverage}`;
+    return `腾讯行情 · 最新 ${formatDataTime(latestQuoteTime)}${coverage}`;
   })();
 
   const positionDecimal = (input: string): number | null => {
@@ -360,7 +446,7 @@ export default function FundDetail({
     !isMoney && !costEmpty && costPerShare == null ? "单位成本请输入数字" :
     !isMoney && costPerShare != null && costPerShare <= 0 ? "单位成本必须大于 0" : null;
   const previewValue =
-    quantity != null && nav?.value != null && quantity > 0 ? quantity * nav.value : undefined;
+    quantity != null && quoteValue != null && quantity > 0 ? quantity * quoteValue : undefined;
   const previewProfit =
     previewValue != null && costPerShare != null && quantity != null
       ? previewValue - quantity * costPerShare
@@ -384,7 +470,7 @@ export default function FundDetail({
       setSaved(true);
       setError("");
     } catch (reason) {
-      setError(String(reason));
+      setError(formatError(reason));
     } finally {
       setBusy(false);
     }
@@ -403,7 +489,7 @@ export default function FundDetail({
       try {
         setTargetDetail(await api.fundDisclosure(target));
       } catch (reason) {
-        setError(String(reason));
+        setError(formatError(reason));
       } finally {
         setTargetLoading(false);
       }
@@ -415,22 +501,26 @@ export default function FundDetail({
     try {
       const value = await api.fundDetail(code);
       setDetail(value);
-      setLoadedAt(formatChinaDateTime(Date.now() / 1000 - 978_307_200));
+      setLoadedAt(formatFetchTime());
       if (showTarget && value.disclosure?.targetCode) {
         setTargetDetail(await api.fundDisclosure(value.disclosure.targetCode));
       }
       setError("");
     } catch (reason) {
-      setError(String(reason));
+      setError(formatError(reason));
     } finally {
       setRefreshingDisclosure(false);
     }
   };
 
-  const disclosureTable = (report: FundDisclosure | undefined, quotes: Record<string, { rate: number; time: number }>) => {
+  const disclosureTable = (
+    report: FundDisclosure | undefined,
+    quotes: Record<string, { rate: number; time: number }>,
+    withQuotes = true
+  ) => {
     const holdings = report?.holdings ?? [];
     if (!holdings.length) return <p className="hint">该报告暂未提供重仓明细。</p>;
-    const showsQuotes = holdings.some((holding) => holding.type === "股票");
+    const showsQuotes = withQuotes && holdings.some((holding) => holding.type === "股票");
     return (
       <div className="disclosure-table">
         <div className={`disclosure-row header${showsQuotes ? "" : " no-quote"}`}>
@@ -481,34 +571,136 @@ export default function FundDetail({
               </p>
             )}
           </div>
+          {row && (
+            <details className="detail-group-menu">
+              <summary>分组</summary>
+              <div>
+                {[["macd", "MACD 观察"], ["red", "红利观察"]].map(([group, label]) => (
+                  <label key={group}>
+                    <input type="checkbox" checked={row.groups.includes(group)} disabled={savingGroups}
+                      onChange={() => void changeGroup(group)} /> {label}
+                  </label>
+                ))}
+              </div>
+            </details>
+          )}
         </header>
+        {groupError && <p className="error" role="alert">{groupError}</p>}
 
         <div className="detail-quote-cards">
           <section className="quote-card">
             <span className="quote-label">{isMoney ? "每万份收益" : "最新净值"}</span>
             <div className="quote-line">
-              <strong>{nav?.value != null ? nav.value.toFixed(4) : "—"}</strong>
-              <em className={isMoney ? "flat" : changeTone(nav?.rate)}>
-                {formatPercent(isMoney ? nav?.annualizedRate : nav?.rate)}
+              <strong>{quoteValue != null ? quoteValue.toFixed(4) : "—"}</strong>
+              <em className={isMoney ? "flat" : changeTone(quoteRate)}>
+                {formatPercent(quoteRate)}
               </em>
             </div>
-            <p>{nav ? `${nav.day}  ·  ${nav.source}${isMoney ? "  ·  七日年化" : ""}` : "等待可用最新净值"}</p>
+            <p>{quoteDay ? `${quoteDay}  ·  ${quoteSource}${isMoney ? "  ·  七日年化" : ""}` : "等待可用最新净值"}</p>
           </section>
           <section className="quote-card">
-            <span className="quote-label">盘中估算</span>
+            <span className="quote-label">
+              盘中估算
+              {estimateStatus && (
+                <em className="quote-badge" title={estimateStatus.hint}>{estimateStatus.label}</em>
+              )}
+            </span>
             <div className="quote-line">
-              <strong>{estimate?.value != null ? estimate.value.toFixed(4) : "—"}</strong>
-              <em className={changeTone(estimate?.percent)}>{formatPercent(estimate?.percent)}</em>
+              <strong>{estimateValue != null ? estimateValue.toFixed(4) : "—"}</strong>
+              <em className={changeTone(estimatePercent)}>{formatPercent(estimatePercent)}</em>
             </div>
             <p>
               {isMoney
                 ? "此类基金按万份收益展示"
-                : estimate
-                  ? `${formatChinaDateTime(estimate.timestamp)}  ·  新浪财经`
+                : estimateValue != null
+                  ? `${estimateTimeText}  ·  新浪财经`
                   : "数据源暂未提供估算"}
             </p>
           </section>
         </div>
+
+        <section className="position-panel">
+          <header className="position-head">
+            <div>
+              <h3>本地持仓</h3>
+              <p className="hint">只保存在这台 {platformName}，可随时修改份额和单位成本</p>
+            </div>
+            <div className="position-actions">
+              {saved && <span className="saved-note">已保存</span>}
+              {!editing && (
+                <button className="primary small" onClick={() => {
+                  setShares(row?.shares != null ? String(row.shares) : "");
+                  setCost(row?.cost != null ? String(row.cost) : "");
+                  setEditing(true);
+                  setSaved(false);
+                }}>✎ 编辑持仓</button>
+              )}
+            </div>
+          </header>
+          {editing ? (
+            <>
+              <div className="position-editor">
+                <label className="position-field">
+                  <span>持有份额</span>
+                  <div><input autoFocus value={shares} onChange={(event) => setShares(event.target.value)} placeholder="例如 10,000.00" /><em>份</em></div>
+                  <small>{sharesEmpty ? "留空保存会清除持仓" : "当前份额"}</small>
+                </label>
+                {!isMoney && (
+                  <label className="position-field">
+                    <span>单位成本</span>
+                    <div><input value={cost} onChange={(event) => setCost(event.target.value)} placeholder="例如 1.0144" /><em>元</em></div>
+                    <small>{costEmpty ? "用于计算持有收益" : "当前单位成本"}</small>
+                  </label>
+                )}
+                <div className="position-nav">
+                  <span>当前最新净值</span>
+                  <strong>{quoteValue != null ? quoteValue.toFixed(4) : "—"}</strong>
+                  <small>{quoteDay ?? "等待净值"}</small>
+                </div>
+              </div>
+              <div className="position-editor-foot">
+                <div>
+                  {positionValidation ? (
+                    <span className="down">⚠ {positionValidation}</span>
+                  ) : previewValue != null ? (
+                    <>
+                      <span className="muted">＝ 持仓金额约 ¥{formatMoney(previewValue)}</span>
+                      {previewProfit != null && <span className={changeTone(previewProfit)}>持有收益约 {signedMoney(previewProfit)}</span>}
+                    </>
+                  ) : (
+                    <span className="muted">ⓘ {isMoney ? "按持有份额计算金额" : "填写份额后可预览持仓金额和收益"}</span>
+                  )}
+                </div>
+                <div className="position-actions">
+                  <button className="ghost small" onClick={() => { setEditing(false); setShares(row?.shares != null ? String(row.shares) : ""); setCost(row?.cost != null ? String(row.cost) : ""); }}>取消</button>
+                  <button className="primary small" disabled={busy || !canSave} onClick={() => void saveHolding()}>保存持仓</button>
+                </div>
+              </div>
+            </>
+          ) : row?.shares != null && row.shares > 0 ? (
+            <div className="position-stats">
+              <PositionStat label="持有份额" value={formatMoney(row.shares, 2)} suffix="份" />
+              {!isMoney && <PositionStat label="单位成本" value={row.cost != null ? row.cost.toFixed(4) : "—"} suffix="元" />}
+              <PositionStat label="持有金额" value={row.value != null ? `¥${formatMoney(row.value)}` : "—"} />
+              <PositionStat label="持有收益" value={signedMoney(row.profit)} color={changeTone(row.profit)} />
+              {row.dayProfit != null && (
+                <PositionStat label="当日收益" value={signedMoney(row.dayProfit)} color={changeTone(row.dayProfit)} />
+              )}
+              <div className="position-latest">最近净值 {quoteDay ?? "—"}</div>
+            </div>
+          ) : (
+            <div className="position-empty">
+              <span>尚未填写持有份额</span>
+              <span className="hint">最近净值 {quoteDay ?? "—"}</span>
+            </div>
+          )}
+          {!isMoney && (editing || (row?.shares ?? 0) > 0) && (
+            <p className="position-precision-note">
+              <strong>持有收益差异提示</strong>
+              <span>单位成本只显示 4 位小数。即使两边显示的成本价相同，实际计算时保留的小数位数不同，持有收益也可能有差异。</span>
+            </p>
+          )}
+        </section>
 
         <div className="detail-tabs swift-tabs" aria-label="基金详情">
           {availableTabs.map((item) => (
@@ -527,7 +719,7 @@ export default function FundDetail({
                 }
                 setTab(item);
               }}
-              onPointerDown={(event) => beginTabDrag(event, item)}
+              onPointerDown={(event) => { if (item !== "holdings") beginTabDrag(event, item); }}
               onPointerMove={updateTabDrag}
               onPointerUp={finishTabDrag}
               onPointerCancel={cancelTabDrag}
@@ -580,7 +772,7 @@ export default function FundDetail({
                         </span>
                       </div>
                       {targetLoading && <p className="hint">正在读取目标 ETF 持仓…</p>}
-                      {targetDetail && disclosureTable(targetDetail, {})}
+                      {targetDetail && disclosureTable(targetDetail, {}, false)}
                     </div>
                   )}
                 </div>
@@ -814,88 +1006,7 @@ export default function FundDetail({
           )}
         </div>
 
-        <section className="position-panel">
-          <header className="position-head">
-            <div>
-              <h3>本地持仓</h3>
-              <p className="hint">只保存在这台 {platformName}，可随时修改份额和单位成本</p>
-            </div>
-            <div className="position-actions">
-              {saved && <span className="saved-note">已保存</span>}
-              {!editing && (
-                <button className="primary small" onClick={() => {
-                  setShares(row?.shares != null ? String(row.shares) : "");
-                  setCost(row?.cost != null ? String(row.cost) : "");
-                  setEditing(true);
-                  setSaved(false);
-                }}>✎ 编辑持仓</button>
-              )}
-            </div>
-          </header>
-          {editing ? (
-            <>
-              <div className="position-editor">
-                <label className="position-field">
-                  <span>持有份额</span>
-                  <div><input autoFocus value={shares} onChange={(event) => setShares(event.target.value)} placeholder="例如 10,000.00" /><em>份</em></div>
-                  <small>{sharesEmpty ? "留空保存会清除持仓" : "当前份额"}</small>
-                </label>
-                {!isMoney && (
-                  <label className="position-field">
-                    <span>单位成本</span>
-                    <div><input value={cost} onChange={(event) => setCost(event.target.value)} placeholder="例如 1.0144" /><em>元</em></div>
-                    <small>{costEmpty ? "用于计算持有收益" : "当前单位成本"}</small>
-                  </label>
-                )}
-                <div className="position-nav">
-                  <span>当前最新净值</span>
-                  <strong>{nav?.value != null ? nav.value.toFixed(4) : "—"}</strong>
-                  <small>{nav?.day ?? "等待净值"}</small>
-                </div>
-              </div>
-              <div className="position-editor-foot">
-                <div>
-                  {positionValidation ? (
-                    <span className="down">⚠ {positionValidation}</span>
-                  ) : previewValue != null ? (
-                    <>
-                      <span className="muted">＝ 持仓金额约 ¥{formatMoney(previewValue)}</span>
-                      {previewProfit != null && <span className={changeTone(previewProfit)}>持有收益约 {signedMoney(previewProfit)}</span>}
-                    </>
-                  ) : (
-                    <span className="muted">ⓘ {isMoney ? "按持有份额计算金额" : "填写份额后可预览持仓金额和收益"}</span>
-                  )}
-                </div>
-                <div className="position-actions">
-                  <button className="ghost small" onClick={() => { setEditing(false); setShares(row?.shares != null ? String(row.shares) : ""); setCost(row?.cost != null ? String(row.cost) : ""); }}>取消</button>
-                  <button className="primary small" disabled={busy || !canSave} onClick={() => void saveHolding()}>保存持仓</button>
-                </div>
-              </div>
-            </>
-          ) : row?.shares != null && row.shares > 0 ? (
-            <div className="position-stats">
-              <PositionStat label="持有份额" value={formatMoney(row.shares, 2)} suffix="份" />
-              {!isMoney && <PositionStat label="单位成本" value={row.cost != null ? row.cost.toFixed(4) : "—"} suffix="元" />}
-              <PositionStat label="持有金额" value={row.value != null ? `¥${formatMoney(row.value)}` : "—"} />
-              <PositionStat label="持有收益" value={signedMoney(row.profit)} color={changeTone(row.profit)} />
-              {row.dayProfit != null && (
-                <PositionStat label="盘中估算日收益" value={signedMoney(row.dayProfit)} color={changeTone(row.dayProfit)} />
-              )}
-              <div className="position-latest">最近净值 {nav?.day ?? "—"}</div>
-            </div>
-          ) : (
-            <div className="position-empty">
-              <span>尚未填写持有份额</span>
-              <span className="hint">最近净值 {nav?.day ?? "—"}</span>
-            </div>
-          )}
-          {!isMoney && (editing || (row?.shares ?? 0) > 0) && (
-            <p className="position-precision-note">
-              <strong>持有收益差异提示</strong>
-              <span>单位成本只显示 4 位小数。即使两边显示的成本价相同，实际计算时保留的小数位数不同，持有收益也可能有差异。</span>
-            </p>
-          )}
-        </section>
+
 
       {selectedStock && <StockDetail name={selectedStock.name} code={selectedStock.code}
         symbol={stockQuoteSymbol(selectedStock)} onClose={() => setSelectedStock(null)} />}

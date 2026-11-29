@@ -5,7 +5,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import {
   api,
   BoardView,
+  chinaTodayText,
   COLUMN_TITLES,
+  formatDataStamp,
+  formatError,
+  formatFetchStamp,
+  formatFetchTime,
   formatMoney,
   formatPercent,
   formatSigned,
@@ -19,7 +24,7 @@ import MarketCenter from "./MarketCenter";
 import FuturesView from "./Futures";
 import HoldingsDataImport from "./HoldingsDataImport";
 import UsageGuide from "./UsageGuide";
-import UpdatePanel, { useAppUpdater } from "./UpdatePanel";
+import UpdatePanel, { ProjectLinks, useAppUpdater } from "./UpdatePanel";
 import alipayQr from "./assets/support-alipay.jpg";
 import wechatQr from "./assets/support-wechat.jpg";
 import communityWechatQr from "./assets/community-wechat.png";
@@ -123,19 +128,10 @@ function formatYuan(value?: number, signed = false) {
   return amount === "—" ? amount : amount.replace(/^([+−-]?)/, "$1¥");
 }
 
-function chinaToday() {
-  return new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit"
-  }).format(new Date());
-}
-
 function estimateClock(row: FundRow): string {
   const time = row.estimateTime?.slice(0, 5);
   if (!time) return "—";
-  if (row.estimateMarketDay && row.estimateMarketDay !== chinaToday()) {
+  if (row.estimateMarketDay && row.estimateMarketDay !== chinaTodayText()) {
     return `${row.estimateMarketDay.slice(5)} ${time}`;
   }
   return time;
@@ -146,10 +142,11 @@ function ChangeText({ value, digits = 2 }: { value?: number; digits?: number }) 
 }
 
 function IndexStrip({
-  indices, checkedAt, refreshing, onRefresh, onSelect, selectedIndex
+  indices, checkedAt, refreshing, failed, onRefresh, onSelect, selectedIndex
 }: {
   indices: IndexQuote[];
   checkedAt: string;
+  failed: boolean;
   refreshing: boolean;
   onRefresh: () => void;
   onSelect: (code: string) => void;
@@ -160,6 +157,7 @@ function IndexStrip({
       <header className="index-heading">
         <h2><Icon name="trend" />市场指数</h2>
         {checkedAt && <time>获取于 {checkedAt}</time>}
+        {failed && <span className="index-refresh-status" role="status">{indices.length ? "刷新失败 · 显示上次行情" : "刷新失败"}</span>}
         <button className="icon" aria-label="刷新市场指数" title="刷新市场指数" disabled={refreshing} onClick={onRefresh}>
           <Icon name="refresh" />
         </button>
@@ -173,7 +171,7 @@ function IndexStrip({
             <span className="index-change">
               <b>{formatPercent(quote.rate)}</b><span>{formatSigned(quote.change)}</span>
             </span>
-            <time>{quote.timestamp.slice(5, 16)}{quote.index.startsWith("us") ? " 美东" : ""}</time>
+            <time title={quote.timestamp}>{formatDataStamp(quote.timestamp)}{quote.index.startsWith("us") ? " 美东" : ""}</time>
           </button>
         ))}
       </div>
@@ -184,17 +182,28 @@ function IndexStrip({
 function SummaryCards({ board }: { board: BoardView }) {
   const { summary } = board;
   const closure = summary.estimateHealth.marketClosure;
-  const dayLabel = closure ? "最近交易日收益" : "当日收益";
-  const missingDay = Math.max(0, summary.holdingCount - summary.publishedCount);
+  const mixedDays = Boolean(closure && summary.coveredCount > 1 && !summary.dayProfitDay);
+  const dayLabel = closure ? mixedDays ? "各基金最近披露日收益" : "最近交易日收益" : "当日收益";
+  const covered = summary.coveredCount;
+  const notIncluded = Math.max(0, summary.holdingCount - covered);
+  const coverageText = summary.holdingCount > 0 ? `覆盖 ${covered}/${summary.holdingCount} 只` : "";
   const dayDetail = closure
     ? summary.publishedCount > 0
-      ? summary.dayProfitDay
-        ? `使用最新净值 ${summary.publishedCount} 只 · 截至 ${summary.dayProfitDay.slice(5)}${missingDay ? ` · ${missingDay} 只暂无` : ""}`
-        : `使用最新净值 ${summary.publishedCount} 只 · 各基金最近披露日${missingDay ? ` · ${missingDay} 只暂无` : ""}`
+      ? [
+          coverageText,
+          `使用最新净值 ${summary.publishedCount} 只`,
+          summary.dayProfitDay ? summary.dayProfitDay : "含不同披露日期",
+          notIncluded > 0 ? `${notIncluded} 只暂无` : ""
+        ].filter(Boolean).join(" · ")
       : "休市 · 暂无最近披露"
-    : `最新净值 ${summary.publishedCount} 只 · 盘中估算 ${summary.estimatedCount} 只`;
+    : [
+        coverageText,
+        `最新净值 ${summary.publishedCount} 只`,
+        `盘中估算 ${summary.estimatedCount} 只`,
+        notIncluded > 0 ? `${notIncluded} 只未计入` : ""
+      ].filter(Boolean).join(" · ");
   return (
-    <section aria-label="全部持仓汇总">
+    <section className="portfolio-summary" aria-label="全部持仓汇总">
       <h2 className="summary-heading">全部持仓汇总</h2>
       <div className="summary">
         <div className="summary-card primary">
@@ -208,7 +217,7 @@ function SummaryCards({ board }: { board: BoardView }) {
           <span><Icon name="macd" />{dayLabel}</span>
           <strong className={tone(summary.dayProfit)}>
             {formatYuan(summary.dayProfit, true)}
-            <Icon name="info" />
+
           </strong>
           <em title={summary.exclusions.map((item) => `${item.reason} ${item.count}`).join(" · ") || undefined}>
             {dayDetail}
@@ -217,9 +226,41 @@ function SummaryCards({ board }: { board: BoardView }) {
         <div className="summary-card">
           <span><Icon name="trend" />持有收益</span>
           <strong className={tone(summary.profit)}>{formatYuan(summary.profit, true)}</strong>
-          <em>已填写成本的持仓</em>
+          <em>覆盖 {summary.profitCount ?? 0}/{summary.holdingCount} 只</em>
+        </div>
+        <div className="summary-card">
+          <span><Icon name="money" />总成本</span>
+          <strong>{formatYuan(summary.totalCost)}</strong>
+          <em>覆盖 {summary.costCount ?? 0}/{summary.holdingCount} 只</em>
+        </div>
+        <div className="summary-card">
+          <span><Icon name="trend" />持有收益率</span>
+          <strong className={tone(summary.profitRate)}>{formatPercent(summary.profitRate)}</strong>
+          <em>覆盖 {summary.profitCount ?? 0}/{summary.holdingCount} 只</em>
         </div>
       </div>
+      {summary.holdingCount > 0 && (
+        <details className="summary-detail">
+          <summary>
+            当日收益口径：计入 {covered}/{summary.holdingCount} 只
+            {notIncluded > 0 ? `，${notIncluded} 只未计入` : ""}
+          </summary>
+          <div className="summary-detail-body">
+            <ul>
+              {summary.exclusions.map((item) => (
+                <li key={item.reason}>
+                  <span>{item.reason}</span>
+                  <b>{item.count} 只</b>
+                </li>
+              ))}
+            </ul>
+            {mixedDays && <ul>{board.rows.filter((row) => row.dayProfitDay).map((row) => (
+              <li key={row.code}><span>{row.name}</span><b>{row.dayProfitDay}</b></li>
+            ))}</ul>}
+            <p>已披露净值优先于盘中估算；未计入的基金在日收益列显示「—」，悬停可查看原因。</p>
+          </div>
+        </details>
+      )}
     </section>
   );
 }
@@ -332,7 +373,7 @@ function AddFundModal({
         .catch((reason) => {
           if (request === searchId.current) {
             setResults([]);
-            setError(String(reason));
+            setError(formatError(reason));
           }
         })
         .finally(() => {
@@ -363,7 +404,7 @@ function AddFundModal({
       onAdded(view, { code, name: fund?.name || code });
       onClose();
     } catch (reason) {
-      setError(String(reason));
+      setError(formatError(reason));
     }
   };
 
@@ -468,7 +509,7 @@ function ColumnPicker({
     try {
       onChange(await api.saveVisibleColumns(columns));
     } catch (reason) {
-      onError(String(reason));
+      onError(formatError(reason));
     } finally {
       setBusy(false);
     }
@@ -521,15 +562,19 @@ function Cell({ row, column }: { row: FundRow; column: string }) {
       return <span className="code">{row.code}</span>;
     case "estimateRate":
       return <ChangeText value={row.estimateRate} />;
-    case "dayProfit":
+    case "dayProfit": {
+      const excluded = row.dayProfit == null && Boolean(row.exclusion);
       return (
         <span
           className={`num ${tone(row.dayProfit)}`}
-          title={row.dayProfitDay ? `${row.dayProfitDay} 收益` : undefined}
+          title={excluded ? `未计入当日收益：${row.exclusion}` : row.dayProfitDay ? `${row.dayProfitDay} 收益` : undefined}
+          aria-label={excluded ? `未计入当日收益：${row.exclusion}` : undefined}
         >
           {formatYuan(row.dayProfit, true)}
+          {excluded && <i className="cell-flag" aria-hidden="true">?</i>}
         </span>
       );
+    }
     case "value":
       return <span className="num">{formatYuan(row.value)}</span>;
     case "profit":
@@ -620,6 +665,7 @@ function FundTable({
   const [dragCode, setDragCode] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{ code: string; after: boolean } | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; row: FundRow } | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -630,6 +676,18 @@ function FundTable({
       window.removeEventListener("pointerdown", close);
       window.removeEventListener("blur", close);
     };
+  }, [contextMenu]);
+
+  useLayoutEffect(() => {
+    if (!contextMenu || !contextMenuRef.current) return;
+    const rect = contextMenuRef.current.getBoundingClientRect();
+    const x = Math.max(8, Math.min(contextMenu.x, window.innerWidth - rect.width - 8));
+    const y = Math.max(8, Math.min(contextMenu.y, window.innerHeight - rect.height - 8));
+    if (x !== contextMenu.x || y !== contextMenu.y) {
+      setContextMenu({ ...contextMenu, x, y });
+    } else {
+      contextMenuRef.current.querySelector("button")?.focus();
+    }
   }, [contextMenu]);
 
   const reorder = async (target: string) => {
@@ -667,12 +725,6 @@ function FundTable({
           </label>
         </div>
         <div className="section-actions">
-          {sort && (
-            <button className="ghost small" onClick={() => onSort(sort.key)}>
-              排序：{SORTABLE.find((item) => item.key === sort.key)?.label}
-              {sort.direction > 0 ? " ↑" : " ↓"}
-            </button>
-          )}
           <ColumnPicker board={board} onChange={onChanged} onError={onError} />
           <select
             aria-label="基金排序"
@@ -697,9 +749,10 @@ function FundTable({
                   key={column}
                   draggable
                   className={["name", "code"].includes(column) ? "left" : "right"}
+                  title={SORTABLE.some((item) => item.key === column) ? "点击排序，再次点击切换方向" : undefined}
                   onDragStart={() => setDragColumn(column)}
                   onDragOver={(event) => event.preventDefault()}
-                  onDrop={() => void reorder(column).catch((reason) => onError(String(reason)))}
+                  onDrop={() => void reorder(column).catch((reason) => onError(formatError(reason)))}
                   onClick={() => {
                     const sortable = SORTABLE.find((item) => item.key === column);
                     if (sortable) onSort(sortable.key);
@@ -736,7 +789,7 @@ function FundTable({
                 }}
                 onDrop={(event) => {
                   event.preventDefault();
-                  void move(row.code).catch((reason) => onError(String(reason)));
+                  void move(row.code).catch((reason) => onError(formatError(reason)));
                 }}
                 onDragEnd={() => {
                   setDragCode(null);
@@ -761,7 +814,21 @@ function FundTable({
                     <ObservationCell row={row} group={group} />
                   </td>
                 )}
-                <td className="disclosure-col">›</td>
+                <td className="disclosure-col">
+                  <button className="row-action" aria-label={`查看 ${row.name} 详情`} onClick={(event) => {
+                    event.stopPropagation();
+                    onSelect(row.code);
+                  }}>›</button>
+                  <button id={`row-actions-${row.code}`} className="row-action" aria-label={`${row.name} 的更多操作`} aria-expanded={contextMenu?.row.code === row.code} onClick={(event) => {
+                    event.stopPropagation();
+                    if (contextMenu?.row.code === row.code) {
+                      setContextMenu(null);
+                      return;
+                    }
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    setContextMenu({ x: rect.left, y: rect.bottom, row });
+                  }}>⋯</button>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -772,6 +839,13 @@ function FundTable({
         <div
           className="row-context-menu"
           role="menu"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              setContextMenu(null);
+              document.getElementById(`row-actions-${contextMenu.row.code}`)?.focus();
+            }
+          }}
+          ref={contextMenuRef}
           style={{ left: contextMenu.x, top: contextMenu.y }}
           onPointerDown={(event) => event.stopPropagation()}
         >
@@ -793,6 +867,7 @@ function FundTable({
                 onClick={() => {
                   toggleGroup(contextMenu.row, item.id);
                   setContextMenu(null);
+                  document.getElementById(`row-actions-${contextMenu.row.code}`)?.focus();
                 }}
               >
                 <span>{item.label}</span>
@@ -829,7 +904,7 @@ const SETTINGS_TABS: {
   { id: "appearance", label: "外观主题", hint: "界面配色", icon: "theme" },
   { id: "refresh", label: "刷新间隔", hint: "自动检查", icon: "timer" },
   { id: "menuBar", label: "菜单栏", hint: "上证与收益", icon: "menuBar" },
-  { id: "transfer", label: "批量导入持仓", hint: "AI 模板与文本", icon: "transfer" },
+  { id: "transfer", label: "导入导出持仓", hint: "批量导入与备份", icon: "transfer" },
   { id: "community", label: "加入社群", hint: "微信与使用反馈", icon: "chat" },
   { id: "support", label: "支持开发", hint: "赞赏与鼓励", icon: "heart" },
   { id: "about", label: "关于", hint: "版本与更新", icon: "info" },
@@ -908,7 +983,7 @@ function SettingsDialog({
       onChange(view);
       setError("");
     } catch (reason) {
-      setError(String(reason));
+      setError(formatError(reason));
     } finally {
       setSaving(false);
     }
@@ -920,7 +995,7 @@ function SettingsDialog({
       onChange(view);
       setError("");
     } catch (reason) {
-      setError(String(reason));
+      setError(formatError(reason));
     } finally {
       setSaving(false);
     }
@@ -1017,7 +1092,7 @@ function SettingsDialog({
                 <h3><span className="settings-icon"><Icon name="menuBar" /></span>菜单栏信息</h3>
                 <p>
                   macOS 菜单栏显示上证行情和当日持仓收益；Windows 显示在托盘提示中。
-                  关闭后菜单栏不再显示该入口，应用图标仍保留在 Dock。
+                  关闭主窗口不会退出应用，可从菜单栏、托盘或 Dock 重新打开；关闭后菜单栏不再显示该入口，应用图标仍保留在 Dock。
                 </p>
                 <label className="settings-toggle">
                   <span>
@@ -1059,12 +1134,8 @@ function SettingsDialog({
             )}
             {tab === "community" && <CommunitySettings />}
             {tab === "transfer" && (
-              <section className="settings-card" aria-labelledby="holdings-import-title">
-                <h3 id="holdings-import-title" tabIndex={-1} ref={importHeadingRef}>
-                  <span className="settings-icon"><Icon name="transfer" /></span>批量导入持仓
-                </h3>
-                <HoldingsDataImport board={board} onChange={onChange} />
-              </section>
+              <HoldingsDataImport board={board} onChange={onChange} importHeadingRef={importHeadingRef}
+                icon={<Icon name="transfer" />} />
             )}
             {tab === "support" && (
               <section className="settings-card settings-support">
@@ -1097,7 +1168,10 @@ function SettingsDialog({
               </section>
             )}
             {tab === "about" && (
-              <UpdatePanel updater={updater} />
+              <>
+                <ProjectLinks />
+                <UpdatePanel updater={updater} />
+              </>
             )}
             {tab === "disclaimer" && (
               <section className="settings-card settings-disclaimer">
@@ -1119,11 +1193,13 @@ function SettingsDialog({
 
 export default function App() {
   const updater = useAppUpdater();
-  const updateReminderRef = useRef<HTMLButtonElement>(null);
   const [board, setBoard] = useState<BoardView | null>(null);
+  const [booting, setBooting] = useState(true);
+  const [bootAttempt, setBootAttempt] = useState(0);
   const [indices, setIndices] = useState<IndexQuote[]>([]);
   const [indicesCheckedAt, setIndicesCheckedAt] = useState("");
   const [indicesRefreshing, setIndicesRefreshing] = useState(false);
+  const [indicesFailed, setIndicesFailed] = useState(false);
   const requestingIndices = useRef(false);
   const [section, setSection] = useState<Section>("all");
   const [returnSection, setReturnSection] = useState<MarketReturnSection>("all");
@@ -1242,17 +1318,20 @@ export default function App() {
       updateBoard(view);
       setError("");
     } catch (reason) {
-      setError(String(reason));
+      setError(formatError(reason));
     } finally {
       setRefreshing(false);
     }
   }, [updateBoard]);
 
   const updateIndices = useCallback((quotes: IndexQuote[]) => {
+    if (!quotes.length) {
+      setIndicesFailed(true);
+      return;
+    }
+    setIndicesFailed(false);
     setIndices(quotes);
-    setIndicesCheckedAt(new Intl.DateTimeFormat("sv-SE", {
-      timeZone: "Asia/Shanghai", dateStyle: "short", timeStyle: "short"
-    }).format(new Date()));
+    setIndicesCheckedAt(formatFetchTime());
   }, []);
 
   const refreshIndices = useCallback(async () => {
@@ -1262,7 +1341,7 @@ export default function App() {
     try {
       updateIndices(await api.indices());
     } catch {
-      // Keep the last successful quotes and their fetch time when the provider is unavailable.
+      setIndicesFailed(true);
     } finally {
       requestingIndices.current = false;
       setIndicesRefreshing(false);
@@ -1270,14 +1349,28 @@ export default function App() {
   }, [updateIndices]);
 
   useEffect(() => {
+    let active = true;
+    setBooting(true);
+    setError("");
     api
       .bootstrap()
       .then((value) => {
-        updateBoard(value.board);
+        if (active) {
+          updateBoard(value.board);
+          setError("");
+        }
       })
-      .catch((reason) => setError(String(reason)));
+      .catch((reason) => {
+        if (active) setError(formatError(reason));
+      })
+      .finally(() => {
+        if (active) setBooting(false);
+      });
     void refreshIndices();
-  }, [updateBoard, refreshIndices]);
+    return () => {
+      active = false;
+    };
+  }, [updateBoard, refreshIndices, bootAttempt]);
 
   useEffect(() => {
     const pending = [
@@ -1312,6 +1405,10 @@ export default function App() {
       if (event.key.toLowerCase() === "f") {
         event.preventDefault();
         document.querySelector<HTMLInputElement>("#fund-search")?.focus();
+      }
+      if (event.key === ",") {
+        event.preventDefault();
+        setSettingsTab("appearance");
       }
     };
     window.addEventListener("keydown", onKey);
@@ -1401,11 +1498,29 @@ export default function App() {
     </div>
   ) : undefined;
 
+  const openUpdateSettings = (target: HTMLButtonElement) => {
+    target.focus();
+    setSettingsTab("about");
+    if (updater.phase === "idle" && !updater.update) void updater.checkNow();
+  };
+  const updateReminder = updater.record.availableVersion ? (
+    <button
+      type="button"
+      className="ghost update-reminder"
+      onClick={(event) => openUpdateSettings(event.currentTarget)}
+    >
+      <Icon name="refresh" />有新版本 {updater.record.availableVersion}
+    </button>
+  ) : null;
+
   if (!board) {
     return (
       <div className="loading-screen">
         <div className="brand-mark"><Icon name="trend" /></div>
-        <p>{error || "正在读取本机数据…"}</p>
+        <p>{error || (booting ? "正在读取本机数据…" : "暂无数据")}</p>
+        {error && !booting && (
+          <button className="primary" onClick={() => setBootAttempt((value) => value + 1)}>重试</button>
+        )}
       </div>
     );
   }
@@ -1448,12 +1563,24 @@ export default function App() {
             );
           })}
         </nav>
-        <button type="button" className="guide-entry" aria-haspopup="dialog"
-          ref={guideButtonRef} onClick={(event) => { event.currentTarget.focus(); setGuideOpen(true); }}>
-          <Icon name="guide" />
-          <span><strong>使用向导</strong><small>快速导入持仓</small></span>
-          <span className="guide-entry-arrow" aria-hidden="true" />
-        </button>
+        <div className="sidebar-footer">
+          {updater.record.availableVersion && (
+            <button
+              type="button"
+              className="sidebar-update"
+              onClick={(event) => openUpdateSettings(event.currentTarget)}
+            >
+              <Icon name="refresh" />
+              <span>有新版本 {updater.record.availableVersion}</span>
+            </button>
+          )}
+          <button type="button" className="guide-entry" aria-haspopup="dialog"
+            ref={guideButtonRef} onClick={(event) => { event.currentTarget.focus(); setGuideOpen(true); }}>
+            <Icon name="guide" />
+            <span><strong>使用向导</strong><small>快速导入持仓</small></span>
+            <span className="guide-entry-arrow" aria-hidden="true" />
+          </button>
+        </div>
       </aside>
 
       <main ref={mainRef} className={`main${showBoard && !detailCode ? " board-main" : ""}${section === "market" ? " market-main" : ""}${detailCode ? " detail-main" : ""}`}>
@@ -1462,6 +1589,8 @@ export default function App() {
             code={detailCode}
             row={detailRow}
             tabs={board.detailTabs}
+            marketClosure={marketClosure}
+            onSetGroups={(groups) => api.setGroups(detailCode, groups).then(updateBoard)}
             onTabsChanged={updateBoard}
             onClose={closeFundDetail}
             onChanged={updateBoard}
@@ -1476,20 +1605,6 @@ export default function App() {
             </p>
           </div>
           <div className="topbar-actions">
-            {showBoard && updater.record.availableVersion && board && (
-              <button
-                type="button"
-                className="ghost update-reminder"
-                ref={updateReminderRef}
-                onClick={(event) => {
-                  event.currentTarget.focus();
-                  setSettingsTab("about");
-                  if (updater.phase === "idle" && !updater.update) void updater.checkNow();
-                }}
-              >
-                <Icon name="refresh" />有新版本 {updater.record.availableVersion}
-              </button>
-            )}
             {showBoard && (
               <button className="ghost" onClick={() => void refresh()} disabled={refreshing}>
                 <Icon name="refresh" />{refreshing ? "刷新中…" : "刷新"}
@@ -1516,6 +1631,7 @@ export default function App() {
             <IndexStrip
               indices={indices}
               checkedAt={indicesCheckedAt}
+              failed={indicesFailed}
               refreshing={indicesRefreshing}
               onRefresh={() => void refreshIndices()}
               onSelect={(code) => {
@@ -1547,13 +1663,13 @@ export default function App() {
               emptyState={emptyState}
               onRemoveFund={(row) => {
                 if (!window.confirm(`将从自选中移除 ${row.name} 及本地持仓。`)) return;
-                api.removeFund(row.code).then(updateBoard).catch((reason) => setError(String(reason)));
+                api.removeFund(row.code).then(updateBoard).catch((reason) => setError(formatError(reason)));
               }}
               onSetGroups={(row, groups) => {
                 api
                   .setGroups(row.code, groups)
                   .then(updateBoard)
-                  .catch((reason) => setError(String(reason)));
+                  .catch((reason) => setError(formatError(reason)));
               }}
             />
             <footer className="table-foot">
@@ -1567,7 +1683,7 @@ export default function App() {
                   ? <><Icon name="transfer" />{closureMessage} · 显示最近可用数据</>
                   : refreshWarning
                   ? <><Icon name="wifi" />{refreshWarning} · 保留上次数据</>
-                  : <><Icon name="transfer" />最近检查 {board.updatedAt.slice(11, 16)}</>}
+                  : <><Icon name="transfer" />最近检查 {formatFetchStamp(board.updatedAt)}</>}
               </span>
               <span className="footer-refresh">每 {board.settings.refreshInterval} 秒自动检查</span>
               <span
@@ -1582,6 +1698,8 @@ export default function App() {
 
         {section === "market" && (
           <MarketCenter
+            refreshMinutes={board.settings.refreshInterval}
+            updateReminder={updateReminder}
             selectedIndex={selectedIndex}
             onSelect={selectMarketIndex}
             onBack={backFromMarket}
@@ -1591,14 +1709,14 @@ export default function App() {
             onRefreshIndices={refreshIndices}
             indicesRefreshing={indicesRefreshing}
             indexStrip={
-              <IndexStrip indices={indices} checkedAt={indicesCheckedAt}
+              <IndexStrip indices={indices} checkedAt={indicesCheckedAt} failed={indicesFailed}
                 selectedIndex={selectedIndex} onRefresh={() => void refreshIndices()}
                 refreshing={indicesRefreshing}
                 onSelect={(code) => selectMarketIndex(selectedIndex === code ? null : code)} />
             }
           />
         )}
-        {section === "futures" && <FuturesView />}
+        {section === "futures" && <FuturesView refreshMinutes={board.settings.refreshInterval} />}
           </>
         )}
       </main>
