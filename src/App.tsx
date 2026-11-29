@@ -1,7 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import Modal from "./Modal";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   api,
   BoardView,
@@ -199,6 +199,16 @@ function IndexStrip({
   );
 }
 
+function SummaryInfo({ label, detail }: { label: string; detail: string }) {
+  const tooltipId = useId();
+  return (
+    <span className="summary-info">
+      <button type="button" aria-label={`${label}说明`} aria-describedby={tooltipId}>ⓘ</button>
+      <span id={tooltipId} role="tooltip">{detail}</span>
+    </span>
+  );
+}
+
 function SummaryCards({ board }: { board: BoardView }) {
   const { summary } = board;
   const closure = summary.estimateHealth.marketClosure;
@@ -222,65 +232,43 @@ function SummaryCards({ board }: { board: BoardView }) {
         `盘中估算 ${summary.estimatedCount} 只`,
         notIncluded > 0 ? `${notIncluded} 只未计入` : ""
       ].filter(Boolean).join(" · ");
+  const profitCoverage = `覆盖 ${summary.profitCount ?? 0}/${summary.holdingCount} 只`;
+  const dayExclusions = summary.exclusions.map((item) => `${item.reason} ${item.count} 只`);
   return (
     <section className="portfolio-summary" aria-label="全部持仓汇总">
       <h2 className="summary-heading">全部持仓汇总</h2>
       <div className="summary">
         <div className="summary-card primary">
-          <span><Icon name="money" />持有金额</span>
+          <span><Icon name="money" />持有金额
+            <SummaryInfo label="持有金额" detail={summary.missingCount > 0 ? `${summary.missingCount} 只待更新` : "按最近最新净值"} />
+          </span>
           <strong>{formatYuan(summary.value)}</strong>
-          <em>
-            {summary.missingCount > 0 ? `${summary.missingCount} 只待更新` : "按最近最新净值"}
-          </em>
         </div>
         <div className="summary-card">
-          <span><Icon name="macd" />{dayLabel}</span>
-          <strong className={tone(summary.dayProfit)}>
-            {formatYuan(summary.dayProfit, true)}
-
-          </strong>
-          <em title={summary.exclusions.map((item) => `${item.reason} ${item.count}`).join(" · ") || undefined}>
-            {dayDetail}
-          </em>
+          <span><Icon name="macd" />{dayLabel}
+            <SummaryInfo label={dayLabel} detail={[dayDetail, ...dayExclusions].join(" · ")} />
+          </span>
+          <strong className={tone(summary.dayProfit)}>{formatYuan(summary.dayProfit, true)}</strong>
         </div>
         <div className="summary-card">
-          <span><Icon name="trend" />持有收益</span>
+          <span><Icon name="trend" />持有收益
+            <SummaryInfo label="持有收益" detail={profitCoverage} />
+          </span>
           <strong className={tone(summary.profit)}>{formatYuan(summary.profit, true)}</strong>
-          <em>覆盖 {summary.profitCount ?? 0}/{summary.holdingCount} 只</em>
         </div>
         <div className="summary-card">
-          <span><Icon name="money" />总成本</span>
+          <span><Icon name="money" />总成本
+            <SummaryInfo label="总成本" detail={`覆盖 ${summary.costCount ?? 0}/${summary.holdingCount} 只`} />
+          </span>
           <strong>{formatYuan(summary.totalCost)}</strong>
-          <em>覆盖 {summary.costCount ?? 0}/{summary.holdingCount} 只</em>
         </div>
         <div className="summary-card">
-          <span><Icon name="trend" />持有收益率</span>
+          <span><Icon name="trend" />持有收益率
+            <SummaryInfo label="持有收益率" detail={profitCoverage} />
+          </span>
           <strong className={tone(summary.profitRate)}>{formatPercent(summary.profitRate)}</strong>
-          <em>覆盖 {summary.profitCount ?? 0}/{summary.holdingCount} 只</em>
         </div>
       </div>
-      {summary.holdingCount > 0 && (
-        <details className="summary-detail">
-          <summary>
-            当日收益口径：计入 {covered}/{summary.holdingCount} 只
-            {notIncluded > 0 ? `，${notIncluded} 只未计入` : ""}
-          </summary>
-          <div className="summary-detail-body">
-            <ul>
-              {summary.exclusions.map((item) => (
-                <li key={item.reason}>
-                  <span>{item.reason}</span>
-                  <b>{item.count} 只</b>
-                </li>
-              ))}
-            </ul>
-            {mixedDays && <ul>{board.rows.filter((row) => row.dayProfitDay).map((row) => (
-              <li key={row.code}><span>{row.name}</span><b>{row.dayProfitDay}</b></li>
-            ))}</ul>}
-            <p>已披露净值优先于盘中估算；未计入的基金在日收益列显示「—」，悬停可查看原因。</p>
-          </div>
-        </details>
-      )}
     </section>
   );
 }
@@ -1575,16 +1563,6 @@ export default function App() {
     setSettingsTab("about");
     if (updater.phase === "idle" && !updater.update) void updater.checkNow();
   };
-  const updateReminder = updater.record.availableVersion ? (
-    <button
-      type="button"
-      className="ghost update-reminder"
-      onClick={(event) => openUpdateSettings(event.currentTarget)}
-    >
-      <Icon name="refresh" />有新版本 {updater.record.availableVersion}
-    </button>
-  ) : null;
-
   if (!board) {
     return (
       <div className="loading-screen">
@@ -1598,7 +1576,7 @@ export default function App() {
   }
 
   return (
-    <div className={`app${section === "market" && !detailCode ? " sheet-mode" : ""}`}>
+    <div className="app">
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-mark"><Icon name="trend" /></span>
@@ -1655,7 +1633,7 @@ export default function App() {
         </div>
       </aside>
 
-      <main ref={mainRef} className={`main${showBoard && !detailCode ? " board-main" : ""}${section === "market" ? " market-main" : ""}${detailCode ? " detail-main" : ""}`}>
+      <main ref={mainRef} className={`main${showBoard && !detailCode ? " board-main" : ""}${detailCode ? " detail-main" : ""}`}>
         {detailCode ? (
           <FundDetail
             code={detailCode}
@@ -1771,7 +1749,6 @@ export default function App() {
         {section === "market" && (
           <MarketCenter
             refreshMinutes={board.settings.refreshInterval}
-            updateReminder={updateReminder}
             selectedIndex={selectedIndex}
             onSelect={selectMarketIndex}
             onBack={backFromMarket}
