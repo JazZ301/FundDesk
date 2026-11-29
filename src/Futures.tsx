@@ -460,7 +460,7 @@ function AddFuturesModal({
 
   return (
     <Modal className="add-modal" title="添加期货" initialFocus=".search" onClose={onClose}>
-      <p className="hint">内置品种固定展示；新增品种会追加在列表末尾，可单独移除。</p>
+      <p className="hint">内置品种固定展示；可拖动列表左侧 ≡ 或按 Alt+↑/↓ 调整顺序，新增品种会追加在末尾，可单独移除。</p>
       <input
         className="search"
         placeholder="搜索期货名称、代码或拼音"
@@ -514,6 +514,9 @@ export default function FuturesView({ refreshMinutes }: { refreshMinutes: number
   const [selected, setSelected] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [refreshAt, setRefreshAt] = useState(0);
+  const [dragSymbol, setDragSymbol] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ symbol: string; after: boolean } | null>(null);
+  const [savedOrder, setSavedOrder] = useState<string[] | null>(null);
   const quoteRequest = useRef(false);
 
   const load = useCallback((refresh = false) => {
@@ -547,12 +550,18 @@ export default function FuturesView({ refreshMinutes }: { refreshMinutes: number
     [quotes]
   );
   const ordered = useMemo(() => {
-    const custom = quotes
-      .map((quote) => quote.instrument)
-      .filter((symbol) => !FUTURES_ORDER.includes(symbol));
-    const symbols = [...FUTURES_ORDER, ...custom];
+    const present = quotes.map((quote) => quote.instrument);
+    const missing = FUTURES_ORDER.filter((symbol) => !present.includes(symbol));
+    let listed = present;
+    if (savedOrder) {
+      const rank = new Map(savedOrder.map((symbol, index) => [symbol, index]));
+      listed = [...present].sort(
+        (left, right) => (rank.get(left) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right) ?? Number.MAX_SAFE_INTEGER)
+      );
+    }
+    const symbols = [...listed, ...missing];
     if (order === "default") return symbols;
-    return symbols.sort((left, right) => {
+    return [...symbols].sort((left, right) => {
       const a = quoteRate(bySymbol.get(left));
       const b = quoteRate(bySymbol.get(right));
       if (a == null && b == null) return 0;
@@ -560,7 +569,42 @@ export default function FuturesView({ refreshMinutes }: { refreshMinutes: number
       if (b == null) return -1;
       return order === "desc" ? b - a : a - b;
     });
-  }, [order, bySymbol]);
+  }, [order, quotes, savedOrder, bySymbol]);
+
+  const persistOrder = (next: string[]) => {
+    setSavedOrder(next);
+    api
+      .reorderFutures(next)
+      .catch((reason) => {
+        setSavedOrder(null);
+        setError(formatError(reason));
+        load();
+      });
+  };
+
+  const move = (target: string) => {
+    if (order !== "default" || !dragSymbol || !dropTarget || dragSymbol === target) return;
+    const source = dragSymbol;
+    const after = dropTarget.after;
+    setDragSymbol(null);
+    setDropTarget(null);
+    const next = ordered.filter((symbol) => symbol !== source);
+    const index = next.indexOf(target);
+    if (index < 0) return;
+    next.splice(after ? index + 1 : index, 0, source);
+    persistOrder(next);
+  };
+
+  const moveBy = (symbol: string, offset: number) => {
+    if (order !== "default") return;
+    const index = ordered.indexOf(symbol);
+    const target = index + offset;
+    if (index < 0 || target < 0 || target >= ordered.length) return;
+    const next = [...ordered];
+    next.splice(index, 1);
+    next.splice(target, 0, symbol);
+    persistOrder(next);
+  };
 
   if (selected) {
     return (
@@ -598,6 +642,7 @@ export default function FuturesView({ refreshMinutes }: { refreshMinutes: number
       <div className="panel futures-table-panel">
         <div className="futures-panel-head">
           <h3>外盘行情</h3>
+          {order === "default" && <em className="futures-order-hint">拖动 ≡ 或 Alt+↑/↓ 调整顺序</em>}
           {loadedAt && <span>获取于 {loadedAt}</span>}
           <div className="section-actions">
             <button className="ghost small" onClick={() => load(true)} disabled={loading}>
@@ -606,6 +651,7 @@ export default function FuturesView({ refreshMinutes }: { refreshMinutes: number
           </div>
         </div>
         <div className="futures-header">
+          <span aria-hidden />
           <span>品种</span>
           <span title="北京时间，显示数据源已返回的完整分时">分时走势 · 北京时间</span>
           <span className="right">最新价</span>
@@ -620,18 +666,50 @@ export default function FuturesView({ refreshMinutes }: { refreshMinutes: number
             const rate = quoteRate(quote);
             return (
               <div
-                className="futures-row"
+                className={[
+                  "futures-row",
+                  dragSymbol === symbol ? "dragging" : "",
+                  dropTarget?.symbol === symbol ? (dropTarget.after ? "drop-after" : "drop-before") : ""
+                ].join(" ")}
                 role="button"
                 tabIndex={0}
                 key={symbol}
+                draggable={order === "default"}
+                onDragStart={(event) => {
+                  if (order !== "default") return;
+                  setDragSymbol(symbol);
+                  event.dataTransfer.effectAllowed = "move";
+                }}
+                onDragOver={(event) => {
+                  if (order !== "default" || !dragSymbol || dragSymbol === symbol) return;
+                  event.preventDefault();
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  setDropTarget({ symbol, after: event.clientY > rect.top + rect.height / 2 });
+                }}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  move(symbol);
+                }}
+                onDragEnd={() => {
+                  setDragSymbol(null);
+                  setDropTarget(null);
+                }}
                 onClick={() => setSelected(symbol)}
                 onKeyDown={(event) => {
+                  if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+                    event.preventDefault();
+                    moveBy(symbol, event.key === "ArrowUp" ? -1 : 1);
+                    return;
+                  }
                   if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) {
                     event.preventDefault();
                     setSelected(symbol);
                   }
                 }}
               >
+                <span className="futures-drag-col">
+                  {order === "default" && <span className="drag-handle" title="拖动调整顺序" aria-hidden>≡</span>}
+                </span>
                 <span className="futures-name">
                   <strong>{quote?.title ?? futuresTitle(symbol)}</strong>
                   <em>

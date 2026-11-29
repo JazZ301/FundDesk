@@ -407,6 +407,7 @@ export const api = {
   addFutures: (symbol: string, title: string) =>
     invoke<FuturesQuote[]>("add_futures", { symbol, title }),
   removeFutures: (symbol: string) => invoke<FuturesQuote[]>("remove_futures", { symbol }),
+  reorderFutures: (order: string[]) => invoke<void>("reorder_futures", { order }),
   futuresIntraday: (symbol: string) => invoke<FuturesIntraday>("futures_intraday", { symbol }),
   futuresDetail: (symbol: string) => invoke<FuturesDetail>("futures_detail", { symbol })
 };

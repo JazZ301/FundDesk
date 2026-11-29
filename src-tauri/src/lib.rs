@@ -489,6 +489,12 @@ async fn remove_futures(app: AppHandle, symbol: String) -> Result<Vec<FuturesQuo
 }
 
 #[tauri::command]
+fn reorder_futures(app: AppHandle, order: Vec<String>) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    service::reorder_futures(&state, order)
+}
+
+#[tauri::command]
 async fn futures_intraday(app: AppHandle, symbol: String) -> Result<FuturesIntraday, String> {
     let state = app.state::<AppState>();
     service::futures_intraday(&state, &symbol).await
@@ -883,6 +889,7 @@ pub fn run() {
             futures_quotes,
             add_futures,
             remove_futures,
+            reorder_futures,
             futures_intraday,
             futures_detail
         ])
