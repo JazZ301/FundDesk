@@ -1,6 +1,14 @@
 # FundDesk（基金看板）交接
 
 
+## 2026-11-30 v1.0.10 正式发布
+
+- 发布提交 `9c840a3` 和标签 `v1.0.10` 已推送，GitHub Actions 发布工作流 `46282975109` 成功，北京时间 00:21 发布，GitHub Latest 指向 v1.0.10。
+- `pnpm build`、`cargo fmt --all --check`、`cargo test --workspace --locked` 通过（96 项通过，3 项忽略）。从正式发布下载 9 个资产，核对 8 项 SHA-256 与 3 份更新清单。使用内置公钥验证 Windows 安装器和 macOS 更新归档的两份 minisign 签名，归档内版本与签名版本均为 1.0.10。
+- 正式 macOS DMG 已覆盖安装到 `/Applications/基金看板.app`，通过镜像校验、ad-hoc 签名及 x86_64/arm64 架构检查。用独立数据验证 Option+↓ 换位、重启恢复和「已是最新版本」，验收后恢复常规实例。macOS 鼠标拖动仍未实机验收。
+- 正式 Windows NSIS 已在 Parallels Windows 10 ARM 的 x64 仿真中覆盖安装。安装器产品版本为 1.0.10，Authenticode 状态为 `NotSigned`，安装后的程序 PE machine 为 `0x8664`。用独立数据验证 Alt+↓ 换位、重启恢复、鼠标拖动换位和「已是最新版本」，验收后恢复常规实例。截图在 `qa/v1.0.10-release/`。
+- macOS DMG SHA-256 为 `a2cc2de7293b98940395cd726d7ed6574f1b9485ce64a9a141d2198c5e90b1d0`，Windows NSIS SHA-256 为 `f8f1070b5a360ee3485f6615545eeb88904df68c91da6d222ddc1858c2a743ac`，macOS 更新归档 SHA-256 为 `a62c0636236cf9eadbc803c71201c69a912f3e3495e2a51344e8465c0797ab73`。
+
 ## 2026-11-30 期货拖动排序
 
 - 期货列表在「默认顺序」下支持拖动左侧 ≡ 调整顺序；聚焦某一行后按 Alt+↑/↓（macOS 为 Option+↑/↓）可逐行移动。切换到按涨跌幅排序时两种调整方式都停用。新增自选仍追加在末尾。
