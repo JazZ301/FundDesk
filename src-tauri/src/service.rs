@@ -39,6 +39,7 @@ pub struct AppState {
     pub board: Mutex<Board>,
     pub catalog: Mutex<Option<Vec<Fund>>>,
     pub custom_futures: Mutex<Vec<CustomFutures>>,
+    pub futures_order: Mutex<Vec<String>>,
     pub shanghai_quote: Mutex<Option<IndexQuote>>,
     pub refreshing: AtomicBool,
 }
@@ -55,6 +56,7 @@ impl AppState {
         let storage = BoardStorage::from_env();
         let board = storage.open().board;
         let custom_futures = load_custom_futures(&storage);
+        let futures_order = load_futures_order(&storage);
         let cache = ResearchCache::new(storage.directory());
         let sources = Sources::from_json(include_str!("../resources/data-sources.json"))
             .expect("内置数据源配置无效");
@@ -66,6 +68,7 @@ impl AppState {
             board: Mutex::new(board),
             catalog: Mutex::new(None),
             custom_futures: Mutex::new(custom_futures),
+            futures_order: Mutex::new(futures_order),
             shanghai_quote: Mutex::new(None),
             refreshing: AtomicBool::new(false),
         }
@@ -91,6 +94,58 @@ fn save_custom_futures(storage: &BoardStorage, items: &[CustomFutures]) {
             let _ = std::fs::rename(temp, path);
         }
     }
+}
+
+fn futures_order_path(storage: &BoardStorage) -> std::path::PathBuf {
+    storage.directory().join("futures-order.json")
+}
+
+fn load_futures_order(storage: &BoardStorage) -> Vec<String> {
+    std::fs::read(futures_order_path(storage))
+        .ok()
+        .and_then(|data| serde_json::from_slice::<Vec<String>>(&data).ok())
+        .map(normalize_futures_symbols)
+        .unwrap_or_default()
+}
+
+fn save_futures_order(storage: &BoardStorage, order: &[String]) {
+    if let Ok(data) = serde_json::to_vec_pretty(order) {
+        let path = futures_order_path(storage);
+        let temp = path.with_extension("json.tmp");
+        if std::fs::write(&temp, data).is_ok() {
+            let _ = std::fs::rename(temp, path);
+        }
+    }
+}
+
+fn normalize_futures_symbols(symbols: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    symbols
+        .into_iter()
+        .map(|symbol| symbol.trim().to_ascii_uppercase())
+        .filter(|symbol| {
+            !symbol.is_empty()
+                && symbol.len() <= 12
+                && symbol.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        })
+        .filter(|symbol| seen.insert(symbol.clone()))
+        .collect()
+}
+
+fn apply_futures_order(views: &mut [FuturesQuoteView], order: &[String]) {
+    if order.is_empty() {
+        return;
+    }
+    let rank = order
+        .iter()
+        .enumerate()
+        .map(|(index, symbol)| (symbol.as_str(), index))
+        .collect::<HashMap<_, _>>();
+    views.sort_by_key(|view| {
+        rank.get(view.instrument.as_str())
+            .copied()
+            .unwrap_or(usize::MAX)
+    });
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1348,6 +1403,7 @@ fn custom_futures_view(quote: CustomFuturesQuote, title: &str) -> FuturesQuoteVi
 
 pub async fn futures_quotes(state: &AppState) -> Result<Vec<FuturesQuoteView>, String> {
     let custom_items = state.custom_futures.lock().unwrap().clone();
+    let order = state.futures_order.lock().unwrap().clone();
     let builtin = state.market.futures_quotes().await;
     let symbols = custom_items
         .iter()
@@ -1387,7 +1443,33 @@ pub async fn futures_quotes(state: &AppState) -> Result<Vec<FuturesQuoteView>, S
             .map(|error| error.to_string())
             .unwrap_or_else(|| "暂无期货报价".to_string()));
     }
+    apply_futures_order(&mut views, &order);
     Ok(views)
+}
+
+pub fn reorder_futures(state: &AppState, order: Vec<String>) -> Result<(), String> {
+    let mut known = state
+        .custom_futures
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|item| item.symbol.clone())
+        .collect::<HashSet<_>>();
+    known.extend(
+        FuturesInstrument::ALL
+            .iter()
+            .map(|instrument| instrument.raw().to_string()),
+    );
+    let order = normalize_futures_symbols(order)
+        .into_iter()
+        .filter(|symbol| known.contains(symbol))
+        .collect::<Vec<_>>();
+    if order.is_empty() {
+        return Err("期货排序中没有可调整的品种".to_string());
+    }
+    save_futures_order(&state.storage, &order);
+    *state.futures_order.lock().unwrap() = order;
+    Ok(())
 }
 
 pub async fn futures_intraday(state: &AppState, raw: &str) -> Result<FuturesIntraday, String> {
@@ -1479,6 +1561,14 @@ pub async fn remove_futures(
             return Err("未找到该自选期货".to_string());
         }
         save_custom_futures(&state.storage, &items);
+    }
+    {
+        let mut order = state.futures_order.lock().unwrap();
+        let before = order.len();
+        order.retain(|item| item != symbol);
+        if order.len() != before {
+            save_futures_order(&state.storage, &order);
+        }
     }
     futures_quotes(state).await
 }
@@ -1621,4 +1711,67 @@ pub fn try_begin_refresh(state: &AppState) -> bool {
 
 pub fn clear_refresh_flag(state: &AppState) {
     state.refreshing.store(false, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quote_view(symbol: &str) -> FuturesQuoteView {
+        FuturesQuoteView {
+            instrument: symbol.to_string(),
+            title: symbol.to_string(),
+            kind: "CFD".to_string(),
+            builtin: true,
+            price: 1.0,
+            reference: None,
+            time: 0.0,
+            open: None,
+            high: None,
+            low: None,
+            open_interest: None,
+        }
+    }
+
+    #[test]
+    fn sorts_futures_views_by_saved_order() {
+        let mut views = vec![
+            quote_view("VX"),
+            quote_view("CL"),
+            quote_view("GC"),
+            quote_view("NID"),
+        ];
+        apply_futures_order(
+            &mut views,
+            &["GC".to_string(), "VX".to_string(), "NID".to_string()],
+        );
+        let symbols = views
+            .iter()
+            .map(|view| view.instrument.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(symbols, ["GC", "VX", "NID", "CL"]);
+    }
+
+    #[test]
+    fn keeps_natural_order_without_saved_order() {
+        let mut views = vec![quote_view("VX"), quote_view("CL")];
+        apply_futures_order(&mut views, &[]);
+        let symbols = views
+            .iter()
+            .map(|view| view.instrument.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(symbols, ["VX", "CL"]);
+    }
+
+    #[test]
+    fn normalizes_futures_symbols() {
+        let order = normalize_futures_symbols(vec![
+            " cl ".to_string(),
+            "CL".to_string(),
+            "".to_string(),
+            "bad symbol".to_string(),
+            "NID".to_string(),
+        ]);
+        assert_eq!(order, ["CL", "NID"]);
+    }
 }

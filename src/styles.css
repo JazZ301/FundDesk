@@ -1458,7 +1458,7 @@ select {
 .futures-header,
 .futures-row {
   display: grid;
-  grid-template-columns: minmax(140px, 1fr) minmax(155px, 2fr) 72px 68px 72px 112px;
+  grid-template-columns: 16px minmax(140px, 1fr) minmax(155px, 2fr) 72px 68px 72px 112px;
   align-items: center;
   gap: 9px;
   padding: 0 11px;
@@ -1494,6 +1494,43 @@ select {
 
 .futures-row:hover {
   background: color-mix(in srgb, var(--brand) 5%, var(--panel));
+}
+
+.futures-drag-col {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  opacity: 0.5;
+}
+
+.futures-row.dragging {
+  opacity: 0.45;
+}
+
+.futures-row.drop-before::before,
+.futures-row.drop-after::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--brand);
+  pointer-events: none;
+}
+
+.futures-row.drop-before::before {
+  top: 0;
+}
+
+.futures-row.drop-after::before {
+  bottom: 0;
+}
+
+.futures-order-hint {
+  color: var(--muted);
+  font-size: 10px;
+  font-style: normal;
 }
 
 .futures-name {
@@ -2213,13 +2250,13 @@ select {
 
   .futures-header,
   .futures-row {
-    grid-template-columns: minmax(120px, 1fr) minmax(96px, 1.7fr) 68px 66px;
+    grid-template-columns: 16px minmax(120px, 1fr) minmax(96px, 1.7fr) 68px 66px;
   }
 
-  .futures-header > span:nth-child(4),
-  .futures-header > span:nth-child(6),
-  .futures-row > span:nth-child(4),
-  .futures-row > span:nth-child(6) {
+  .futures-header > span:nth-child(5),
+  .futures-header > span:nth-child(7),
+  .futures-row > span:nth-child(5),
+  .futures-row > span:nth-child(7) {
     display: none;
   }
 

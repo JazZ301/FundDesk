@@ -1,6 +1,17 @@
 # FundDesk（基金看板）交接
 
 
+## 2026-11-30 期货拖动排序
+
+- 期货列表在「默认顺序」下支持拖动左侧 ≡ 调整顺序；聚焦某一行后按 Alt+↑/↓（macOS 为 Option+↑/↓）可逐行移动。切换到按涨跌幅排序时两种调整方式都停用。新增自选仍追加在末尾。
+- 顺序保存到数据目录的 `futures-order.json`（大写代码数组，读取和写入都会去重、过滤非法代码）。新增后端命令 `reorder_futures`，只接受内置或当前自选品种；`futures_quotes` 按保存顺序返回内置和自选品种，未在顺序表中的品种排在末尾。移除自选期货时同步清理对应顺序记录。
+- 主窗口增加 `"dragDropEnabled": false`。Tauri 默认开启原生文件拖放，Windows WebView2 会拦截 HTML5 拖动；应用没有使用原生文件拖放，关闭后期货列表以及原有基金列/行排序的拖动都能正常触发。
+- `pnpm build`、`cargo fmt --all --check`、`cargo test --workspace` 通过（96 项通过，3 项沿用原忽略配置）。
+- Chromium 模拟数据验证拖动：VIX 拖到纽约黄金前，`reorder_futures` 收到完整展示顺序；980/900 px 下新增拖动列无横向溢出，窄屏继续隐藏涨跌额和报价时间。截图在 `qa/2026-11-30-futures-order/browser-980.png`、`browser-900.png`。
+- macOS 通用 DMG 通过镜像、ad-hoc 签名和 x86_64/arm64 校验，覆盖安装到 `/Applications/基金看板.app`。用隔离数据实测 Alt+↓ 将 YM 移到 ES 之后，`futures-order.json` 立即更新为 `ES,YM,…`，重启安装版后顺序保持。DMG SHA-256 为 `4724502eef97f314a56e51e193c8b5a52b4e68a2b2f9f273ee21408c53de85fc`。
+- Windows x64 NSIS 已在 Parallels Windows 10 ARM 的 x64 仿真中覆盖安装，产品版本 1.0.9、PE machine `0x8664`、安装器 `NotSigned`。隔离数据验证持久化顺序加载、Alt+↓ 换位和重启恢复；随后用真实鼠标按下并分步拖动，把 ES 与 YM 互换，`futures-order.json` 更新为 `YM,ES,…`，确认 WebView2 中拖动本身可用。日志和截图在 `qa/2026-11-30-futures-order/`。NSIS SHA-256 为 `3295b46c1fc13f8d710f4b07d804e85d00e8e0b882210d3d4783c74074f8c205`。
+- 未覆盖：macOS 安装版的拖动由 WKWebView 原生拖动会话承载，当前自动鼠标合成无法触发，因此 macOS 实机使用键盘路径和顺序持久化验证；HTML5 拖动行为已在 Chromium 验证，Windows 安装版已验证真实拖动。
+
 ## 2026-11-29 v1.0.9 正式发布
 
 - 发布提交 `77c45bc` 和标签 `v1.0.9` 已推送。GitHub Actions `46277236104` 全部成功，北京时间 23:19 发布，GitHub Latest 指向 v1.0.9；`main` 的构建工作流 `46277236123` 也成功。
