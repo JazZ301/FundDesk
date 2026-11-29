@@ -1,5 +1,13 @@
 # FundDesk（基金看板）交接
 
+## v1.0.6 发布与验收
+
+- 发布提交 `495b304` 已推送 `origin/main`，标签 `v1.0.6` 指向该提交。版本号同步至前端、Tauri、Cargo 与锁文件。发布说明见 `release-notes/v1.0.6.md`。
+- [GitHub Actions 发布运行](https://github.com/JazZ301/FundDesk/actions/runs/46232172267) 的核心测试、macOS universal、Windows x64 与发布任务通过，[v1.0.6](https://github.com/JazZ301/FundDesk/releases/tag/v1.0.6) 已设为最新版。本地 `pnpm build`、`cargo test --workspace --locked` 及 `git diff --check` 通过。
+- 已下载核对 9 个发布资产。清单中 8 项 SHA-256 校验通过，三个更新清单均声明 1.0.6，macOS 和 Windows updater 签名使用应用配置中的公钥实测通过。macOS DMG SHA-256 为 `291c42549be32165635d33bb46a7d3ae24e43139ad88cc772342f5800ec480a0`，Windows NSIS SHA-256 为 `a070c83516a83e5d2252102d373728ee921bebf32326c5d5177e151074df6c8e`。
+- macOS 官方 DMG 已通过镜像校验，从镜像覆盖安装至 `/Applications/基金看板.app`，双架构与代码签名校验通过。用空目录实测 1.0.6 启动自动显示指数、设置无数据源入口、可联网搜索 007339，手动检查更新显示「已是最新版本」。验收结束后重开正式数据实例。
+- Windows 官方 x64 NSIS 包在 Parallels Windows 10 ARM64 的 x64 仿真中覆盖安装。安装版版本为 1.0.6，可执行文件 SHA-256 为 `d9e8664cf1b7c327211adf6fe619daf54668ded1ef1ed239e140a64bd0001a6f`。空目录实测设置无配置入口，联网搜索正常，加入损坏的旧配置后重启仍可查询基金。验收后恢复正式实例。本次通过公开安装包测试覆盖安装。
+
 ## 2026-11-29 内置行情接口
 
 - 设置移除「数据源」分类、配置弹窗和首页配置提示。桌面端移除读取、保存、清空与恢复数据源的 Tauri 命令，保留行情来源标注和批量导入持仓。
