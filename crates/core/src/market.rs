@@ -5,7 +5,7 @@ use crate::provider::MarketClient;
 use crate::provider::ProviderError;
 use crate::sources::Sources;
 use crate::swift::SwiftDate;
-use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Datelike, Months, NaiveDate, TimeZone, Timelike, Utc};
 use chrono_tz::Asia::Shanghai;
 use encoding_rs::GBK;
 use futures::future::join_all;
@@ -312,6 +312,22 @@ pub struct StockQuote {
     #[serde(with = "crate::swift::decimal")]
     pub rate: Decimal,
     pub time: SwiftDate,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StockHistory {
+    pub adjusted: bool,
+    pub prices: Vec<Nav>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StockHistoryRange {
+    #[default]
+    Recent,
+    FiveYears,
+    All,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -904,6 +920,47 @@ pub fn decode_tencent_daily(value: &Value, symbol: &str) -> Result<Vec<Nav>, Pro
         .or_else(|| node.get("hfqday"))
         .and_then(Value::as_array)
         .ok_or(ProviderError::Missing("腾讯指数日线"))?;
+    let result = decode_tencent_closes(rows, "腾讯指数", false);
+    if result.is_empty() {
+        return Err(ProviderError::Missing("腾讯指数日线"));
+    }
+    Ok(result)
+}
+
+fn decode_tencent_stock_history(
+    value: &Value,
+    symbol: &str,
+) -> Result<Option<StockHistory>, ProviderError> {
+    if value["code"].as_i64() != Some(0) {
+        return Err(ProviderError::Parse("腾讯个股日线请求未成功".into()));
+    }
+    let mut empty = false;
+    for (key, adjusted) in [("qfqday", true), ("day", false)] {
+        if let Some(rows) = value["data"][symbol][key].as_array() {
+            if rows.is_empty() {
+                empty = true;
+                continue;
+            }
+            let mut prices = decode_tencent_closes(rows, "腾讯行情", adjusted);
+            if prices.is_empty() {
+                return Err(ProviderError::Parse("腾讯个股日线日期或价格无效".into()));
+            }
+            prices.dedup_by(|left, right| left.day == right.day);
+            return Ok(Some(StockHistory { adjusted, prices }));
+        }
+    }
+    if empty {
+        return Ok(None);
+    }
+    Err(ProviderError::Missing("个股日线"))
+}
+
+fn stock_history_date(day: &str) -> Result<NaiveDate, ProviderError> {
+    NaiveDate::parse_from_str(day, "%Y-%m-%d")
+        .map_err(|error| ProviderError::Parse(error.to_string()))
+}
+
+fn decode_tencent_closes(rows: &[Value], source: &str, adjusted: bool) -> Vec<Nav> {
     let mut result = Vec::new();
     for row in rows {
         let Some(cells) = row.as_array() else {
@@ -918,7 +975,7 @@ pub fn decode_tencent_daily(value: &Value, symbol: &str) -> Result<Vec<Nav>, Pro
         let Some(value) = cells
             .get(2)
             .and_then(number)
-            .filter(|value| *value > Decimal::ZERO)
+            .filter(|value| adjusted || *value > Decimal::ZERO)
         else {
             continue;
         };
@@ -928,14 +985,103 @@ pub fn decode_tencent_daily(value: &Value, symbol: &str) -> Result<Vec<Nav>, Pro
             rate: None,
             annualized_rate: None,
             cumulative_value: None,
-            source: "腾讯指数".to_string(),
+            source: source.to_string(),
         });
     }
     result.sort_by(|left, right| left.day.cmp(&right.day));
-    if result.is_empty() {
-        return Err(ProviderError::Missing("腾讯指数日线"));
-    }
-    Ok(result)
+    result
+}
+
+#[cfg(test)]
+#[test]
+fn stock_history_prefers_adjusted_prices_and_falls_back_to_unadjusted_prices() {
+    let payload = serde_json::json!({
+        "code": 0,
+        "data": {
+            "sh600150": {
+                "qfqday": [
+                    ["2026-11-27", "34.60", "35.29"],
+                    ["2026-11-26", "35.20", "35.01"],
+                    ["invalid", "36.00", "37.00"]
+                ],
+                "day": [["2026-11-27", "30.00", "31.00"]]
+            },
+            "sh688825": {
+                "qfqday": [],
+                "day": [["2026-11-27", "32.89", "36.93"]]
+            },
+            "hk00700": {"day": []}
+        }
+    });
+    let adjusted = decode_tencent_stock_history(&payload, "sh600150")
+        .unwrap()
+        .unwrap();
+    assert!(adjusted.adjusted);
+    assert_eq!(adjusted.prices.len(), 2);
+    assert_eq!(adjusted.prices[0].day, "2026-11-26");
+    assert_eq!(adjusted.prices[1].value, Decimal::new(3529, 2));
+    let unadjusted = decode_tencent_stock_history(&payload, "sh688825")
+        .unwrap()
+        .unwrap();
+    assert!(!unadjusted.adjusted);
+    assert_eq!(unadjusted.prices[0].value, Decimal::new(3693, 2));
+    assert!(decode_tencent_stock_history(&payload, "sz002179").is_err());
+    assert!(decode_tencent_stock_history(&payload, "hk00700")
+        .unwrap()
+        .is_none());
+    assert!(decode_tencent_stock_history(&serde_json::json!({"code": 1}), "hk00700").is_err());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn all_stock_history_follows_cursor_past_a_short_page() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut sources = Sources::default();
+    sources.tencent.ifzq = format!("http://{}", listener.local_addr().unwrap());
+    let client = MarketClient::with_sources(sources).unwrap();
+    let server = std::thread::spawn(move || {
+        for (end, rows) in [
+            ("", r#"[["2024-03-18","30","31"],["2026-11-27","34","35"]]"#),
+            ("2024-03-17", r#"[["1998-05-20","-1.30","-1.09"]]"#),
+            ("1998-05-19", "[]"),
+        ] {
+            let (mut connection, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&connection);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.contains(&format!("param=sh600150%2Cday%2C%2C{end}%2C640%2Cqfq")));
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let body = format!(r#"{{"code":0,"data":{{"sh600150":{{"qfqday":{rows}}}}}}}"#);
+            write!(
+                connection,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let history = client
+        .stock_history("sh600150", StockHistoryRange::All)
+        .await
+        .unwrap();
+    server.join().unwrap();
+    assert_eq!(
+        history
+            .prices
+            .iter()
+            .map(|price| price.day.as_str())
+            .collect::<Vec<_>>(),
+        ["1998-05-20", "2024-03-18", "2026-11-27"]
+    );
+    assert_eq!(history.prices[0].value, Decimal::new(-109, 2));
 }
 
 pub fn decode_history_script(
@@ -2107,6 +2253,149 @@ impl MarketClient {
         decode_tencent_index_trend(&value, index)
     }
 
+    pub async fn stock_history(
+        &self,
+        symbol: &str,
+        range: StockHistoryRange,
+    ) -> Result<StockHistory, ProviderError> {
+        if !valid_quote_symbol(symbol) {
+            return Err(ProviderError::Missing("可识别的股票市场和代码"));
+        }
+        let sources = self.sources();
+        match self.tencent_stock_history(symbol, range, &sources).await {
+            Ok(history) => Ok(history),
+            Err(error) => match yahoo_stock_symbol(symbol) {
+                Some(yahoo_symbol) if !sources.yahoo.query1.trim().is_empty() => {
+                    self.yahoo_stock_history(&yahoo_symbol, range, &sources)
+                        .await
+                }
+                _ => Err(error),
+            },
+        }
+    }
+
+    async fn tencent_stock_history(
+        &self,
+        symbol: &str,
+        range: StockHistoryRange,
+        sources: &Sources,
+    ) -> Result<StockHistory, ProviderError> {
+        const PATH: &str = "/appstock/app/fqkline/get";
+        let mut url = self.endpoint(&sources.tencent.ifzq, "tencent.ifzq", PATH)?;
+        let referer =
+            (!sources.tencent.portal.trim().is_empty()).then_some(sources.tencent.portal.as_str());
+        let limit = if matches!(range, StockHistoryRange::Recent) {
+            300
+        } else {
+            640
+        };
+        let latest = match self
+            .stock_history_page(&url, symbol, "", limit, referer)
+            .await
+        {
+            Err(_) if sources.tencent.ifzq.trim_end_matches('/') == "https://web.ifzq.gtimg.cn" => {
+                url = self.endpoint("https://ifzq.gtimg.cn", "tencent.ifzq", PATH)?;
+                self.stock_history_page(&url, symbol, "", limit, referer)
+                    .await?
+            }
+            result => result?,
+        }
+        .ok_or(ProviderError::Missing("个股日线"))?;
+        if matches!(range, StockHistoryRange::Recent) {
+            return Ok(latest);
+        }
+
+        let adjusted = latest.adjusted;
+        let mut earliest = stock_history_date(&latest.prices[0].day)?;
+        let cutoff = match range {
+            StockHistoryRange::FiveYears => stock_history_date(&latest.prices.last().unwrap().day)?
+                .checked_sub_months(Months::new(60)),
+            _ => None,
+        };
+        let mut chunks = vec![latest.prices];
+        while cutoff.is_none_or(|day| earliest > day) {
+            let end = earliest
+                .pred_opt()
+                .ok_or_else(|| ProviderError::Parse("个股日线日期超出范围".into()))?;
+            let Some(page) = self
+                .stock_history_page(&url, symbol, &end.to_string(), limit, referer)
+                .await?
+            else {
+                break;
+            };
+            if stock_history_date(&page.prices.last().unwrap().day)? > end {
+                return Err(ProviderError::Parse("腾讯个股日线超出请求日期".into()));
+            }
+            if page.adjusted != adjusted {
+                return Err(ProviderError::Parse("腾讯个股日线复权口径不一致".into()));
+            }
+            earliest = stock_history_date(&page.prices[0].day)?;
+            chunks.push(page.prices);
+        }
+        Ok(StockHistory {
+            adjusted,
+            prices: chunks.into_iter().rev().flatten().collect(),
+        })
+    }
+
+    async fn stock_history_page(
+        &self,
+        url: &str,
+        symbol: &str,
+        end: &str,
+        limit: usize,
+        referer: Option<&str>,
+    ) -> Result<Option<StockHistory>, ProviderError> {
+        let data = self
+            .fetch(
+                url,
+                &[("param", &format!("{symbol},day,,{end},{limit},qfq"))],
+                referer,
+            )
+            .await?;
+        let value = serde_json::from_slice(&data)
+            .map_err(|error| ProviderError::Parse(error.to_string()))?;
+        decode_tencent_stock_history(&value, symbol)
+    }
+
+    async fn yahoo_stock_history(
+        &self,
+        symbol: &str,
+        range: StockHistoryRange,
+        sources: &Sources,
+    ) -> Result<StockHistory, ProviderError> {
+        let url = self.endpoint(
+            &sources.yahoo.query1,
+            "yahoo.query1",
+            &format!("/v8/finance/chart/{symbol}"),
+        )?;
+        let now = Utc::now();
+        let start = match range {
+            StockHistoryRange::Recent => now.checked_sub_months(Months::new(13)),
+            StockHistoryRange::FiveYears => now.checked_sub_months(Months::new(61)),
+            StockHistoryRange::All => None,
+        };
+        // Explicit bounds keep Yahoo from returning monthly bars for its "max" range.
+        let period1 = start
+            .map_or(-2_208_988_800, |date| date.timestamp())
+            .to_string();
+        let period2 = (now.timestamp() + 86_400).to_string();
+        let data = self
+            .fetch(
+                &url,
+                &[
+                    ("period1", &period1),
+                    ("period2", &period2),
+                    ("interval", "1d"),
+                ],
+                None,
+            )
+            .await?;
+        let value: Value = serde_json::from_slice(&data)
+            .map_err(|error| ProviderError::Parse(error.to_string()))?;
+        decode_yahoo_stock_history(&value, symbol)
+    }
+
     pub async fn stock_quotes(
         &self,
         symbols: &HashSet<String>,
@@ -2734,6 +3023,93 @@ pub fn decode_tencent_index_trend(
         previous_close,
         volumes: (!volumes.is_empty()).then_some(volumes),
     })
+}
+
+fn yahoo_stock_symbol(symbol: &str) -> Option<String> {
+    if let Some(code) = symbol.strip_prefix("sh") {
+        return Some(format!("{code}.SS"));
+    }
+    if let Some(code) = symbol.strip_prefix("sz") {
+        return Some(format!("{code}.SZ"));
+    }
+    if let Some(code) = symbol.strip_prefix("hk") {
+        return Some(format!("{:0>4}.HK", code.trim_start_matches('0')));
+    }
+    symbol.strip_prefix("us").map(|code| code.replace('.', "-"))
+}
+
+fn decode_yahoo_stock_history(value: &Value, symbol: &str) -> Result<StockHistory, ProviderError> {
+    let result = &value["chart"]["result"][0];
+    let meta = &result["meta"];
+    if meta["symbol"].as_str() != Some(symbol) || meta["dataGranularity"].as_str() != Some("1d") {
+        return Err(ProviderError::Missing("Yahoo 个股日线"));
+    }
+    let timezone = meta["exchangeTimezoneName"]
+        .as_str()
+        .and_then(|name| name.parse::<chrono_tz::Tz>().ok())
+        .ok_or(ProviderError::Missing("Yahoo 交易所时区"))?;
+    let times = result["timestamp"]
+        .as_array()
+        .ok_or(ProviderError::Missing("Yahoo timestamp"))?;
+    let closes = result["indicators"]["quote"][0]["close"]
+        .as_array()
+        .ok_or(ProviderError::Missing("Yahoo close"))?;
+    let mut prices = BTreeMap::new();
+    for (time, close) in times.iter().zip(closes) {
+        let Some(instant) = time
+            .as_i64()
+            .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0))
+        else {
+            continue;
+        };
+        let Some(value) = number(close).filter(|price| *price > Decimal::ZERO) else {
+            continue;
+        };
+        let day = instant.with_timezone(&timezone).date_naive();
+        prices.insert(
+            day,
+            Nav {
+                day: day.to_string(),
+                value,
+                rate: None,
+                annualized_rate: None,
+                cumulative_value: None,
+                source: "Yahoo Finance".to_string(),
+            },
+        );
+    }
+    if prices.is_empty() {
+        return Err(ProviderError::Missing("Yahoo 个股日线"));
+    }
+    Ok(StockHistory {
+        adjusted: false,
+        prices: prices.into_values().collect(),
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn yahoo_stock_history_uses_exchange_dates_and_rejects_monthly_bars() {
+    let mut payload = serde_json::json!({"chart": {"result": [{
+        "meta": {
+            "symbol": "688825.SS",
+            "dataGranularity": "1d",
+            "exchangeTimezoneName": "Asia/Shanghai"
+        },
+        "timestamp": [0, -3600, 86400],
+        "indicators": {"quote": [{"close": [49.0, 50.0, null]}]}
+    }]}});
+    let history = decode_yahoo_stock_history(&payload, "688825.SS").unwrap();
+    assert_eq!(history.prices.len(), 1);
+    assert_eq!(history.prices[0].day, "1970-01-01");
+    assert_eq!(history.prices[0].value, Decimal::new(50, 0));
+    assert_eq!(history.prices[0].source, "Yahoo Finance");
+    assert!(!history.adjusted);
+    assert!(decode_yahoo_stock_history(&payload, "600150.SS").is_err());
+    payload["chart"]["result"][0]["meta"]["dataGranularity"] = serde_json::json!("1mo");
+    assert!(decode_yahoo_stock_history(&payload, "688825.SS").is_err());
+    assert_eq!(yahoo_stock_symbol("hk00700").as_deref(), Some("0700.HK"));
+    assert_eq!(yahoo_stock_symbol("usBRK.B").as_deref(), Some("BRK-B"));
 }
 
 pub fn decode_yahoo_index_trend(

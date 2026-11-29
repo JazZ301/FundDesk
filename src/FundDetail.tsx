@@ -10,12 +10,14 @@ import {
   formatSigned,
   FundDetail as FundDetailData,
   FundDisclosure,
+  DisclosureHolding,
   FundRow,
   Nav,
   swiftDate
 } from "./api";
 import { MacdObservation } from "./MacdObservation";
 import { RedObservation } from "./RedObservation";
+import StockDetail from "./StockDetail";
 import { EstimateIntradayChart, LineChart } from "./chart";
 
 const PERIODS = ["近1月", "近3月", "近6月", "近1年", "近3年", "近5年", "成立以来"];
@@ -163,6 +165,7 @@ export default function FundDetail({
   const [targetDetail, setTargetDetail] = useState<FundDisclosure | null>(null);
   const [targetLoading, setTargetLoading] = useState(false);
   const [refreshingDisclosure, setRefreshingDisclosure] = useState(false);
+  const [selectedStock, setSelectedStock] = useState<DisclosureHolding | null>(null);
   const dragState = useRef<{
     item: string;
     pointerId: number;
@@ -177,6 +180,7 @@ export default function FundDetail({
     setDetail(null);
     setError("");
     setShowTarget(false);
+    setSelectedStock(null);
     setTargetDetail(null);
     api
       .fundDetail(code)
@@ -441,8 +445,13 @@ export default function FundDetail({
           const symbol = stockQuoteSymbol(holding);
           const quote = symbol ? quotes[symbol] : undefined;
           return (
-            <div className={`disclosure-row${showsQuotes ? "" : " no-quote"}`} key={`${holding.type}-${holding.code}`}>
-              <span>{holding.name}</span>
+            <div className={`disclosure-row${showsQuotes ? "" : " no-quote"}`} key={`${holding.type}-${holding.stockMarket ?? ""}-${holding.code}`}>
+              {holding.type === "股票" ? (
+                <button type="button" className="disclosure-stock" aria-haspopup="dialog"
+                  title={`查看${holding.name}走势`} onClick={() => setSelectedStock(holding)}>
+                  {holding.name}
+                </button>
+              ) : <span>{holding.name}</span>}
               <span>{holding.code}</span>
               <span>{holding.type}</span>
               {showsQuotes && (
@@ -888,6 +897,8 @@ export default function FundDetail({
           )}
         </section>
 
+      {selectedStock && <StockDetail name={selectedStock.name} code={selectedStock.code}
+        symbol={stockQuoteSymbol(selectedStock)} onClose={() => setSelectedStock(null)} />}
     </div>
   );
 }
