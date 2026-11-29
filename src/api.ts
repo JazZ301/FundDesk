@@ -376,7 +376,10 @@ export const api = {
   bootstrap: () => invoke<Bootstrap>("bootstrap"),
   refreshBoard: () => invoke<BoardView>("refresh_board"),
   indices: () => invoke<IndexQuote[]>("indices"),
+  asianIndices: () => invoke<IndexQuote[]>("asian_indices"),
   indexTrend: (index: string) => invoke<IndexTrend>("index_trend", { index }),
+  indexHistory: (index: string, months: number, force: boolean) =>
+    invoke<Nav[]>("index_history", { index, months, force }),
   searchFunds: (keyword: string) => invoke<{ code: string; name: string; kind: string }[]>("search_funds", { keyword }),
   addFund: (code: string, group: string | null = null) =>
     invoke<BoardView>("add_fund", { code, group }),
@@ -470,7 +473,9 @@ export const INDEX_TITLES: Record<string, string> = {
   sz399006: "创业板指",
   hkHSI: "恒生指数",
   usINX: "标普500",
-  usIXIC: "纳斯达克综合"
+  usIXIC: "纳斯达克综合",
+  jpN225: "日经225",
+  krKS11: "韩国综合指数"
 };
 
 export function indexTitle(code: string): string {

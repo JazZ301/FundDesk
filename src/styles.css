@@ -641,10 +641,6 @@ select {
   line-height: 1.5;
 }
 
-.brand-text {
-  color: var(--brand-strong);
-}
-
 .group-summary {
   margin-bottom: 0;
 }
@@ -681,6 +677,15 @@ select {
   min-height: 52px;
   overflow-x: auto;
   padding-bottom: 1px;
+}
+
+.index-strip.market-index-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+}
+
+.market-index-grid .index-card .index-name {
+  white-space: normal;
 }
 
 .index-strip.placeholder {
@@ -3490,6 +3495,14 @@ select {
   line-height: 1.65;
 }
 
+.community-channels {
+  max-width: 192px;
+}
+
+.community-details {
+  flex: 1 1 180px;
+}
+
 .community-contact {
   display: flex;
   flex-wrap: wrap;
@@ -3784,13 +3797,6 @@ select {
   border-radius: 8px;
   background: #fff;
   box-shadow: 0 0 0 1px var(--line-soft);
-}
-
-.support-qr-card small {
-  color: var(--muted);
-  font-size: 10px;
-  line-height: 1.4;
-  text-align: center;
 }
 
 .support-note {

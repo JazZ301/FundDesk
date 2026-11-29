@@ -28,6 +28,9 @@
   "yahoo": {
     "query1": ""
   },
+  "naver": {
+    "stock": ""
+  },
   "http": {
     "userAgent": "FundDeskDesktop/1.0"
   }

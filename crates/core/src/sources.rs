@@ -14,6 +14,7 @@ pub struct Sources {
     pub sina: SinaSources,
     pub tencent: TencentSources,
     pub yahoo: YahooSources,
+    pub naver: NaverSources,
     pub http: HttpSources,
 }
 
@@ -26,6 +27,7 @@ impl Default for Sources {
             sina: SinaSources::default(),
             tencent: TencentSources::default(),
             yahoo: YahooSources::default(),
+            naver: NaverSources::default(),
             http: HttpSources::default(),
         }
     }
@@ -68,6 +70,12 @@ pub struct TencentSources {
 #[serde(rename_all = "camelCase", default)]
 pub struct YahooSources {
     pub query1: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NaverSources {
+    pub stock: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -188,7 +196,9 @@ impl Sources {
     pub fn missing_required(&self) -> Vec<String> {
         self.urls()
             .into_iter()
-            .filter(|(name, value)| !matches!(*name, "yahoo.query1") && value.is_empty())
+            .filter(|(name, value)| {
+                !matches!(*name, "yahoo.query1" | "naver.stock") && value.is_empty()
+            })
             .map(|(name, _)| name.to_string())
             .collect()
     }
@@ -222,6 +232,7 @@ impl Sources {
             ("tencent.ifzq", &self.tencent.ifzq),
             ("tencent.portal", &self.tencent.portal),
             ("yahoo.query1", &self.yahoo.query1),
+            ("naver.stock", &self.naver.stock),
         ]
     }
 
@@ -246,6 +257,7 @@ impl Sources {
             &mut self.tencent.ifzq,
             &mut self.tencent.portal,
             &mut self.yahoo.query1,
+            &mut self.naver.stock,
         ]
     }
 }
