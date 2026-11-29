@@ -334,6 +334,20 @@ async fn fund_detail(app: AppHandle, code: String) -> Result<FundDetailView, Str
 }
 
 #[tauri::command]
+async fn stock_history(
+    app: AppHandle,
+    symbol: String,
+    range: Option<funddesk_core::market::StockHistoryRange>,
+) -> Result<funddesk_core::market::StockHistory, String> {
+    let state = app.state::<AppState>();
+    state
+        .market
+        .stock_history(&symbol, range.unwrap_or_default())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn fund_disclosure(
     app: AppHandle,
     code: String,
@@ -702,6 +716,7 @@ pub fn run() {
             set_groups,
             move_detail_tab,
             fund_detail,
+            stock_history,
             fund_disclosure,
             market_center,
             futures_quotes,
