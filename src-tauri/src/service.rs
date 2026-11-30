@@ -1030,8 +1030,16 @@ async fn load_auto_observation(
     Some(observation)
 }
 
-fn store_observation(state: &AppState, code: &str, observation: FundObservation) -> bool {
+fn store_observation(state: &AppState, holding: &Holding, observation: FundObservation) -> bool {
     let mut board = state.board.lock().unwrap();
+    let code = holding.id();
+    if !board
+        .holdings
+        .iter()
+        .any(|current| current.id() == code && current.group_values() == holding.group_values())
+    {
+        return false;
+    }
     let observations = board.observations.get_or_insert_with(HashMap::new);
     if observations.get(code) == Some(&observation) {
         return false;
@@ -1068,7 +1076,7 @@ pub async fn refresh_observations(state: &AppState) -> bool {
         else {
             continue;
         };
-        changed |= store_observation(state, holding.id(), observation);
+        changed |= store_observation(state, &holding, observation);
     }
     changed
 }
@@ -1206,7 +1214,7 @@ pub async fn fund_detail(state: &AppState, code: &str) -> Result<FundDetailView,
         let _ = state
             .cache
             .write(&observation_cache_key(&holding), &observation);
-        store_observation(state, code, observation.clone());
+        store_observation(state, &holding, observation.clone());
         Some(observation)
     } else {
         board
@@ -1788,6 +1796,62 @@ mod tests {
             low: None,
             open_interest: None,
         }
+    }
+
+    #[test]
+    fn observation_write_rejects_removed_fund_and_changed_groups() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-observation-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let holding = Holding {
+            fund: Fund {
+                code: "990001".into(),
+                name: "测试基金".into(),
+                kind: "指数型".into(),
+                initials: String::new(),
+                pinyin: String::new(),
+            },
+            shares: None,
+            cost_per_share: None,
+            groups: Some(vec![FundGroup::Macd]),
+        };
+        let state = AppState {
+            storage: BoardStorage::new(&directory),
+            market: MarketClient::new().unwrap(),
+            cache: ResearchCache::new(&directory),
+            board: Mutex::new(Board {
+                holdings: vec![holding.clone()],
+                ..Board::default()
+            }),
+            catalog: Mutex::default(),
+            custom_futures: Mutex::default(),
+            futures_order: Mutex::default(),
+            shanghai_quote: Mutex::default(),
+            refresh: Mutex::default(),
+        };
+        let observation = FundObservation {
+            updated_day: "2026-11-30".into(),
+            source: "测试".into(),
+            metrics: Vec::new(),
+            series: None,
+            macd: None,
+            valuation: None,
+        };
+        assert!(store_observation(&state, &holding, observation.clone()));
+        set_groups(&state, holding.id(), &["red".into()]).unwrap();
+        assert!(!store_observation(&state, &holding, observation.clone()));
+        remove_fund(&state, holding.id()).unwrap();
+        assert!(!store_observation(&state, &holding, observation));
+        assert!(!state
+            .storage
+            .open()
+            .board
+            .observations
+            .unwrap_or_default()
+            .contains_key(holding.id()));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
