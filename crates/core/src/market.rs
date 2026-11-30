@@ -603,6 +603,8 @@ pub struct FuturesIntraday {
     pub points: Vec<PlotPoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub averages: Option<Vec<PlotPoint>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_end: Option<SwiftDate>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1683,7 +1685,32 @@ pub fn decode_futures_intraday(value: &Value) -> Result<FuturesIntraday, Provide
         reference,
         points: points.into_values().collect(),
         averages: Some(averages.into_values().collect()),
+        session_end: None,
     })
+}
+
+fn futures_session_end(text: &str, symbol: &str, series: &FuturesIntraday) -> Option<SwiftDate> {
+    let (key, payload) = text.trim().split_once('=')?;
+    if key.trim() != format!("var hq_str_hf_{symbol}_i") {
+        return None;
+    }
+    let mut fields = payload
+        .trim()
+        .strip_prefix('"')?
+        .split('"')
+        .next()?
+        .split(',');
+    let start = DateTime::from_timestamp(fields.nth(3)?.parse().ok()?, 0)?;
+    let end = DateTime::from_timestamp(fields.next()?.parse().ok()?, 0)?;
+    let first = series.points.first()?.time.to_utc()?;
+    let last = series.points.last()?.time.to_utc()?;
+    // The session metadata can roll over before the minute feed. Use it
+    // only when it covers the same series (allow a closing-minute update).
+    (first >= start
+        && last <= end + chrono::Duration::minutes(1)
+        && end > start
+        && end - start <= chrono::Duration::days(4))
+    .then(|| SwiftDate::from_utc(end))
 }
 
 pub fn decode_futures_daily(value: &Value) -> Result<Vec<FuturesCandle>, ProviderError> {
@@ -2711,12 +2738,20 @@ impl MarketClient {
             "sina.stock2",
             "/futures/api/openapi.php/GlobalFuturesService.getGlobalFuturesMinLine",
         )?;
-        let data = self
-            .fetch(&url, &[("symbol", symbol)], sina_referer(&sources))
-            .await?;
-        let value: Value = serde_json::from_slice(&data)
+        let quote_url = self.endpoint(&sources.sina.hq, "sina.hq", &format!("/list=hf_{symbol}_i"));
+        let referer = sina_referer(&sources);
+        let query = [("symbol", symbol)];
+        let (data, session) = futures::join!(self.fetch(&url, &query, referer), async {
+            self.fetch(&quote_url?, &[], referer).await
+        });
+        let value: Value = serde_json::from_slice(&data?)
             .map_err(|error| ProviderError::Parse(error.to_string()))?;
-        decode_futures_intraday(&value)
+        let mut series = decode_futures_intraday(&value)?;
+        if let Ok(bytes) = session {
+            let (text, _, _) = GBK.decode(&bytes);
+            series.session_end = futures_session_end(&text, symbol, &series);
+        }
+        Ok(series)
     }
 
     pub async fn futures_daily(

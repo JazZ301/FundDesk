@@ -1,4 +1,5 @@
 import { formatChinaTime, formatDataTime, formatMoney, formatPercent, formatSwiftTime, FuturesIntraday, IndexTrend, PlotPoint } from "./api";
+import { sessionValues, type FuturesSession } from "./futuresSession";
 import * as echarts from "echarts";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -474,11 +475,31 @@ export function IndexSessionChart({ trend }: { trend: IndexTrend }) {
   );
 }
 
+function futuresTimeAxis(session: FuturesSession, palette: Palette) {
+  const { first, end, duration } = session;
+  return {
+    type: "value" as const,
+    min: 0,
+    max: duration || 60,
+    interval: Math.max(60, Math.ceil(duration / 360) * 60),
+    axisLine: { onZero: false, lineStyle: { color: palette.line } },
+    axisTick: { show: false },
+    axisLabel: {
+      color: palette.muted, fontSize: 11, hideOverlap: true,
+      showMinLabel: true, showMaxLabel: true,
+      formatter: (elapsed: number) => elapsed === duration ? formatChinaTime(end)
+        : elapsed === 0 || elapsed < duration ? formatChinaTime(first.time + elapsed) : ""
+    }
+  };
+}
+
 export function FuturesIntradayChart({
   trend,
+  session,
   loading
 }: {
   trend?: FuturesIntraday | null;
+  session?: FuturesSession;
   loading: boolean;
 }) {
   const palette = usePalette();
@@ -496,7 +517,7 @@ export function FuturesIntradayChart({
   const latestRate = latest && percent(latest.value);
 
   const option = useMemo<echarts.EChartsOption>(() => {
-    if (!latest) {
+    if (!latest || !session) {
       return { title: { text: loading ? "正在获取分时…" : "暂无分时数据", left: "center", top: "middle",
         textStyle: { color: palette.muted, fontSize: 13, fontWeight: "normal" } } };
     }
@@ -520,14 +541,14 @@ export function FuturesIntradayChart({
       axisLine: { show: false },
       axisTick: { show: false }
     };
-    const lastIndex = points.length - 1;
-    const marks = new Set(Array.from({ length: 7 }, (_, index) => Math.round(lastIndex * index / 6)));
+    const lastOffset = session.positions[points.length - 1].elapsed;
+    const lineColor = latestRate && latestRate > 0 ? palette.up : latestRate && latestRate < 0 ? palette.down : palette.brand;
     const series: echarts.SeriesOption[] = [{
       name: "价格",
       type: "line",
-      data: values,
+      data: sessionValues(session, values),
       symbol: "none",
-      lineStyle: { color: palette.brand, width: 1.8 },
+      lineStyle: { color: lineColor, width: 1.8 },
       markLine: baseline === undefined ? undefined : {
         silent: true, symbol: "none", label: { show: false },
         lineStyle: { color: palette.muted, type: "dashed" },
@@ -535,12 +556,12 @@ export function FuturesIntradayChart({
       },
       markPoint: {
         silent: true, symbol: "circle", symbolSize: 6, label: { show: false },
-        itemStyle: { color: palette.brand },
-        data: [{ name: "最新价", coord: [lastIndex, latest.value] }]
+        itemStyle: { color: lineColor },
+        data: [{ name: "最新价", coord: [lastOffset, latest.value] }]
       }
     }];
     if (averageByTime.size) series.push({
-      name: "均价", type: "line", data: averages, symbol: "none",
+      name: "均价", type: "line", data: sessionValues(session, averages), symbol: "none",
       lineStyle: { width: 1.2, color: "#c79536" }
     });
     return {
@@ -554,7 +575,8 @@ export function FuturesIntradayChart({
         borderWidth: 0,
         textStyle: { color: "#f8fafc", fontSize: 12 },
         formatter: (params) => {
-          const index = (Array.isArray(params) ? params[0] : params)?.dataIndex;
+          const data = (Array.isArray(params) ? params[0] : params)?.data;
+          const index = Array.isArray(data) && typeof data[2] === "number" ? data[2] : -1;
           const point = points[index];
           if (!point) return "";
           const average = averages[index];
@@ -567,15 +589,8 @@ export function FuturesIntradayChart({
         }
       },
       xAxis: {
-        type: "category",
-        data: points.map((point) => formatChinaTime(point.time)),
-        boundaryGap: false,
-        axisLine: { onZero: false, lineStyle: { color: palette.line } },
-        axisTick: { show: false },
-        axisLabel: { color: palette.muted, fontSize: 11, hideOverlap: true,
-          showMinLabel: true, showMaxLabel: true, interval: (index) => marks.has(index) },
-        splitLine: { show: true, interval: (index) => marks.has(index),
-          lineStyle: { color: palette.line, type: "dashed" } }
+        ...futuresTimeAxis(session, palette),
+        splitLine: { show: true, lineStyle: { color: palette.line, type: "dashed" } }
       },
       yAxis: [
         { ...priceAxis, name: "价格", nameGap: 12, nameTextStyle: { color: palette.muted },
@@ -592,7 +607,7 @@ export function FuturesIntradayChart({
       ],
       series
     };
-  }, [points, baseline, latest, averageByTime, percent, loading, palette]);
+  }, [points, baseline, latest, latestRate, session, averageByTime, percent, loading, palette]);
 
   useEffect(() => {
     instance.current?.setOption(option, true);
@@ -922,12 +937,14 @@ export function MacdChart({
   histogram,
   dif,
   dea,
+  session,
   height = 190
 }: {
   labels: string[];
   histogram: number[];
   dif: number[];
   dea: number[];
+  session?: FuturesSession;
   height?: number;
 }) {
   const palette = usePalette();
@@ -946,14 +963,14 @@ export function MacdChart({
     return {
       animation: false,
       backgroundColor: "transparent",
-      grid: { left: 56, right: 18, top: 20, bottom: 28 },
+      grid: { left: session ? 73 : 56, right: session ? 73 : 18, top: 20, bottom: 28 },
       tooltip: {
         trigger: "axis",
         backgroundColor: palette.tooltip,
         borderWidth: 0,
         textStyle: { color: "#f8fafc", fontSize: 11 }
       },
-      xAxis: {
+      xAxis: session ? futuresTimeAxis(session, palette) : {
         type: "category",
         data: labels,
         axisLine: { lineStyle: { color: palette.line } },
@@ -971,8 +988,8 @@ export function MacdChart({
         {
           name: "柱",
           type: "bar",
-          data: histogram.map((value) => ({
-            value,
+          data: histogram.map((value, index) => ({
+            value: session ? [session.positions[index].elapsed, value] : value,
             itemStyle: { color: value >= 0 ? palette.up : palette.down }
           })),
           barMaxWidth: 5
@@ -980,20 +997,20 @@ export function MacdChart({
         {
           name: "DIF",
           type: "line",
-          data: dif,
+          data: session ? sessionValues(session, dif) : dif,
           symbol: "none",
           lineStyle: { width: 1.2, color: "#d7a63a" }
         },
         {
           name: "DEA",
           type: "line",
-          data: dea,
+          data: session ? sessionValues(session, dea) : dea,
           symbol: "none",
           lineStyle: { width: 1.2, color: palette.brand }
         }
       ]
     };
-  }, [labels, histogram, dif, dea, palette]);
+  }, [labels, histogram, dif, dea, session, palette]);
 
   useEffect(() => {
     instance.current?.setOption(option, true);
