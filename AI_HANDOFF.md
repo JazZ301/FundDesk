@@ -1,5 +1,10 @@
 # FundDesk（基金看板）交接
 
+## 2026-11-30 官网
+
+- 官网已上线：<https://funddesk-app.pages.dev>，使用 Cloudflare Pages 项目 `funddesk-app`。
+- 官网源码、构建脚本、部署配置和验收截图已迁移到独立私有仓库，本仓库不包含官网实现，也不包含 Cloudflare 账号信息。
+
 ## 2026-11-30 v1.0.13 正式发布
 
 - 发布提交 `e6bc0d4` 和标签 `v1.0.13` 已推送。GitHub Actions 发布工作流 `46352267536` 成功，北京时间 12:22 发布，GitHub Latest 指向 v1.0.13。
