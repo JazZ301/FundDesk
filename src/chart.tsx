@@ -1025,8 +1025,7 @@ export function ObservationChart({
   histogram,
   dif,
   dea,
-  crossing,
-  height = 420
+  crossing
 }: {
   labels: string[];
   nav: number[];
@@ -1034,7 +1033,6 @@ export function ObservationChart({
   dif: number[];
   dea: number[];
   crossing: number[];
-  height?: number;
 }) {
   const palette = usePalette();
   const { container, instance } = useChart();
@@ -1074,7 +1072,7 @@ export function ObservationChart({
       animation: false,
       backgroundColor: "transparent",
       grid: [
-        { left: 56, right: 20, top: 24, height: "42%" },
+        { left: 56, right: 20, top: 24, bottom: "53%" },
         { left: 56, right: 20, top: "60%", bottom: 28 }
       ],
       tooltip: {
@@ -1203,5 +1201,5 @@ export function ObservationChart({
     instance.current?.setOption(option, true);
   }, [option]);
 
-  return <div className="chart" style={{ height }} ref={container} />;
+  return <div className="chart macd-dual-chart" ref={container} />;
 }
