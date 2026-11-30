@@ -1,6 +1,14 @@
 # FundDesk（基金看板）交接
 
 
+## 2026-11-30 v1.0.11 正式发布
+
+- 发布提交 `d7cd6a0` 和标签 `v1.0.11` 已推送，GitHub Actions 发布工作流 `46335642996` 成功，北京时间 09:40 发布，GitHub Latest 指向 v1.0.11。版本号、使用指南、README 和 `release-notes/v1.0.11.md` 同步更新。
+- `pnpm build`、`cargo fmt --all --check`、`cargo test --workspace --locked`、`git diff --check` 通过（96 项通过，3 项沿用忽略配置）。从正式发布下载 9 个资产，核对 8 项 SHA-256 与 3 份更新清单，三者版本均为 1.0.11；使用内置公钥验证 Windows 安装器和 macOS 更新归档的 minisign 签名，归档内版本为 1.0.11。
+- macOS 通用 DMG 通过镜像、ad-hoc 签名及 `x86_64 arm64` 检查，已覆盖安装至 `/Applications/基金看板.app`。隔离数据下确认期货列表新布局、报价时间精确到秒、可见时约 5 秒自动刷新，纽约黄金详情的价格、均价和 MACD 与 07:00 至次日 06:00 的时段轴对齐；设置 → 关于显示 1.0.11 和「已是最新版本」。验收后恢复常规实例。
+- Windows x64 NSIS 在 Parallels Windows 10 ARM 的 x64 仿真中覆盖安装。安装器和程序版本均为 1.0.11，程序 PE machine 为 `0x8664`，Authenticode 状态为 `NotSigned`。隔离数据下确认列表表头、报价秒级时间与自动刷新、黄金详情分时，关于页显示 1.0.11 且检查更新为「已是最新版本」。验收后恢复常规实例；该验收为 x64 仿真，未在原生 x64 硬件上复测。
+- 截图位于 `qa/v1.0.11-release/`：`macos-futures.png`、`macos-gold-detail.png` 和 `funddesk-release111-win-*.png`。
+
 ## 2026-11-30 期货详情分时与列表对齐
 
 - 列表与详情共用 `futuresSession`。分时从首个有效点画到最新有效点，横轴延伸至新浪提供的时段终点。结束时间缺失时用最新点时间。午休和缺报间隔断开，跨周末跳过整天停盘时间。
