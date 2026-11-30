@@ -83,6 +83,16 @@ pub fn latest_trading_day(date: DateTime<Utc>) -> String {
     candidate.format("%Y-%m-%d").to_string()
 }
 
+pub fn is_a_share_trading(date: DateTime<Utc>) -> bool {
+    let minute = minutes_of_day(date);
+    estimate_market_closure(date).is_none()
+        && ((570..690).contains(&minute) || (780..900).contains(&minute))
+}
+
+pub fn is_a_share_after_close(date: DateTime<Utc>) -> bool {
+    estimate_market_closure(date).is_none() && minutes_of_day(date) >= 900
+}
+
 pub fn can_poll_estimates(date: DateTime<Utc>) -> bool {
     let local = date.with_timezone(&Shanghai);
     let weekday = local.weekday().num_days_from_monday();
@@ -146,6 +156,29 @@ mod tests {
         assert!(can_poll_estimates(at("2026-11-26", "16:15")));
         assert!(!can_poll_estimates(at("2026-11-26", "09:09")));
         assert!(!can_poll_estimates(at("2026-11-28", "10:00")));
+    }
+
+    #[test]
+    fn board_market_status_tracks_trading_sessions_and_close() {
+        for time in ["09:30", "11:29", "13:00", "14:59"] {
+            let date = at("2026-11-30", time);
+            assert!(is_a_share_trading(date));
+            assert!(!is_a_share_after_close(date));
+        }
+        for time in ["09:29", "11:30", "12:59"] {
+            let date = at("2026-11-30", time);
+            assert!(!is_a_share_trading(date));
+            assert!(!is_a_share_after_close(date));
+        }
+        for time in ["15:00", "22:30"] {
+            let date = at("2026-11-30", time);
+            assert!(!is_a_share_trading(date));
+            assert!(is_a_share_after_close(date));
+        }
+        for day in ["2026-11-28", "2026-10-07"] {
+            assert!(!is_a_share_trading(at(day, "10:00")));
+            assert!(!is_a_share_after_close(at(day, "22:30")));
+        }
     }
 
     #[test]

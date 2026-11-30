@@ -1240,7 +1240,7 @@ dependencies = [
 
 [[package]]
 name = "funddesk"
-version = "1.0.13"
+version = "1.0.14"
 dependencies = [
  "block2",
  "chrono",
