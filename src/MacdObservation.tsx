@@ -68,96 +68,89 @@ export function MacdObservation({ observation }: { observation: FundObservation 
 
   return (
     <>
-      <div className="observation-head">
-        <div>
-          <h3>MACD 战法适配</h3>
-          <p>{observation.source} · 净值截至 {latest?.day ?? observation.updatedDay}</p>
+      <div className={analysis && latest ? "macd-overview with-chart" : "macd-overview"}>
+        <div className="observation-head">
+          <div>
+            <h3>MACD 战法适配</h3>
+            <p>{observation.source} · 净值截至 {latest?.day ?? observation.updatedDay}</p>
+          </div>
+          {analysis && (
+            <span className={`observation-signal ${analysis.bullish ? "up" : "down"}`}>
+              {analysis.signal}
+            </span>
+          )}
         </div>
-        {analysis && (
-          <span className={`observation-signal ${analysis.bullish ? "up" : "down"}`}>
-            {analysis.signal}
-          </span>
+        {rating && (
+          <div className="macd-rating-panel" tabIndex={0} role="region" aria-label="MACD 适配度与回测表现">
+            <span className="macd-rating-score">
+              适配度 <b>{rating.score != null ? rating.score.toFixed(1) : "—"}</b>
+            </span>
+            <span><span className="grade-badge">{rating.grade}</span> <b>{rating.recommendation}</b></span>
+            {currentVersion && (
+              <>
+                <span>区间收益 <b>{metrics.get("strat")}</b> <small>持有 {metrics.get("hold")}</small></span>
+                <span>最大回撤 <b>{metrics.get("backtest_mdd")}</b> <small>持有 {metrics.get("mdd")}</small></span>
+                <span>已平仓胜率 <b>{metrics.get("win")}</b> <small>{metrics.get("trades")}</small></span>
+              </>
+            )}
+          </div>
+        )}
+        {analysis && latest && (
+          <section className="observation-chart-card macd-observation-chart">
+            <div className="observation-chart-head">
+              <h3>净值与 MACD</h3>
+              <div className="macd-chart-ranges" role="group" aria-label="图表显示区间">
+                {RANGES.map(([days, label]) => (
+                  <button type="button" key={days} aria-pressed={range === days} onClick={() => setRange(days)}>{label}</button>
+                ))}
+              </div>
+            </div>
+            <div className="macd-chart-context">
+              <span>{visible[0]?.day} 至 {latest.day}</span>
+              {latestCrossDay && (
+                <span>最近{analysis.crossing[latestCross] > 0 ? "金叉" : "死叉"} {latestCrossDay}</span>
+              )}
+            </div>
+            <div className="macd-chart-key">
+              <div className="observation-legend">
+                <span><i className="legend-dot nav" />净值</span>
+                <span><i className="macd-triangle buy" />金叉</span>
+                <span><i className="macd-triangle sell" />死叉</span>
+                <span><i className="legend-dot dif" />DIF</span>
+                <span><i className="legend-dot dea" />DEA</span>
+                <span><i className="macd-color-bars" />MACD 柱</span>
+              </div>
+              <span className="macd-indicator-values">
+                DIF {analysis.dif.at(-1)?.toFixed(4)} · DEA {analysis.dea.at(-1)?.toFixed(4)} · 柱 {analysis.histogram.at(-1)?.toFixed(4)}
+              </span>
+            </div>
+            <ObservationChart
+              labels={visible.map((point) => point.day)}
+              nav={visible.map((point) => point.value)}
+              histogram={analysis.histogram.slice(first)}
+              dif={analysis.dif.slice(first)}
+              dea={analysis.dea.slice(first)}
+              crossing={analysis.crossing.slice(first)}
+            />
+          </section>
         )}
       </div>
       {rating && (
-        <section className="macd-rating-panel" aria-label="MACD 适配度与回测表现">
-          <div className="observation-score">
-            <div className={`score-box grade-${rating.grade}`}>
-              <strong>{rating.score != null ? rating.score.toFixed(1) : "—"}</strong>
-              <span>适配度 / 100</span>
-            </div>
-            <div className="score-copy">
-              <div>
-                <span className="grade-badge">{rating.grade}</span>
-                <strong>{rating.recommendation}</strong>
-              </div>
-              <p>{currentVersion ? `近 ${series.length} 个交易日 · 金叉或死叉后下一交易日按净值成交` : "评分沿用此记录的原口径"}</p>
-              {rating.fee8 != null && <p>持有满 8 个自然日赎回费 {rating.fee8.toFixed(2)}%</p>}
-              {rating.reasons.length > 0 && <p>{rating.reasons.join("。")}</p>}
-            </div>
-          </div>
-          {currentVersion && (
-            <div className="macd-return-comparison" aria-label="回测对比">
-              <span>区间收益 <b>{metrics.get("strat")}</b><small>持有 {metrics.get("hold")}</small></span>
-              <span>最大回撤 <b>{metrics.get("backtest_mdd")}</b><small>持有 {metrics.get("mdd")}</small></span>
-              <span>已平仓胜率 <b>{metrics.get("win")}</b><small>{metrics.get("trades")}</small></span>
-            </div>
-          )}
-        </section>
-      )}
-      {analysis && latest && (
-        <section className="observation-chart-card macd-observation-chart">
-          <div className="observation-chart-head">
-            <h3>净值与 MACD</h3>
-            <div className="macd-chart-ranges" role="group" aria-label="图表显示区间">
-              {RANGES.map(([days, label]) => (
-                <button type="button" key={days} aria-pressed={range === days} onClick={() => setRange(days)}>{label}</button>
-              ))}
-            </div>
-          </div>
-          <div className="macd-chart-context">
-            <span>{visible[0]?.day} 至 {latest.day}</span>
-            {latestCrossDay && (
-              <span>最近{analysis.crossing[latestCross] > 0 ? "金叉" : "死叉"} {latestCrossDay}</span>
-            )}
-          </div>
-          <div className="macd-chart-key">
-            <div className="observation-legend">
-              <span><i className="legend-dot nav" />净值</span>
-              <span><i className="macd-triangle buy" />金叉</span>
-              <span><i className="macd-triangle sell" />死叉</span>
-              <span><i className="legend-dot dif" />DIF</span>
-              <span><i className="legend-dot dea" />DEA</span>
-              <span><i className="macd-color-bars" />MACD 柱</span>
-            </div>
-            <span className="macd-indicator-values">
-              DIF {analysis.dif.at(-1)?.toFixed(4)} · DEA {analysis.dea.at(-1)?.toFixed(4)} · 柱 {analysis.histogram.at(-1)?.toFixed(4)}
-            </span>
-          </div>
-          <ObservationChart
-            labels={visible.map((point) => point.day)}
-            nav={visible.map((point) => point.value)}
-            histogram={analysis.histogram.slice(first)}
-            dif={analysis.dif.slice(first)}
-            dea={analysis.dea.slice(first)}
-            crossing={analysis.crossing.slice(first)}
-            height={360}
-          />
-        </section>
-      )}
-      {!!rating?.scoreParts?.length && (
         <details className="macd-method">
-          <summary>评分构成与回测口径</summary>
-          <div className="macd-score-parts">
-            {rating.scoreParts.map((part) => (
+          <summary>{currentVersion ? "评分构成与回测口径" : "评分说明"}</summary>
+          <p>{currentVersion ? `近 ${series.length} 个交易日 · 金叉或死叉后下一交易日按净值成交` : "评分沿用此记录的原口径"}</p>
+          {rating.fee8 != null && <p>持有满 8 个自然日赎回费 {rating.fee8.toFixed(2)}%</p>}
+          {rating.reasons.length > 0 && <p>{rating.reasons.join("。")}</p>}
+          {currentVersion && <div className="macd-score-parts">
+            {rating.scoreParts?.map((part) => (
               <div key={part.label}>
                 <span>{part.label}</span>
                 <meter min={0} max={part.maximum} value={part.points} aria-label={part.label} />
                 <b>{part.points.toFixed(1)} / {part.maximum}</b>
               </div>
             ))}
-          </div>
-          <p>MACD 参数为 12、26、9。策略和持有收益按净值变动估算，优先使用累计净值。收益未扣交易费用，胜率只统计已平仓交易。切换图表区间只影响显示。</p>
+          </div>}
+          {currentVersion && <p>MACD 参数为 12、26、9。策略和持有收益按净值变动估算，优先使用累计净值。收益未扣交易费用，胜率只统计已平仓交易。切换图表区间只影响显示。</p>}
         </details>
       )}
     </>
