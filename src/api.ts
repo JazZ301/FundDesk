@@ -356,6 +356,7 @@ export type FuturesIntraday = {
   reference?: number;
   points: PlotPoint[];
   averages?: PlotPoint[];
+  sessionEnd?: number;
 };
 
 type HoldingsImportResult = {

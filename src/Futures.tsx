@@ -20,22 +20,49 @@ import {
 } from "./api";
 import { CandleChart, CandlePoint, FuturesIntradayChart, MacdChart, TrendChart } from "./chart";
 import Modal from "./Modal";
+import { futuresSession, type FuturesSession } from "./futuresSession";
+
+const QUOTE_REFRESH_MS = 5_000;
+const MINUTE_MS = 60_000;
+
+const quoteTimeFormatter = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false
+});
+
+function quoteTime(time: number) {
+  return quoteTimeFormatter.format(swiftDate(time));
+}
 
 const intradayCache = new Map<string, { series: FuturesIntraday; fetchedAt: number }>();
 const intradayRequests = new Map<string, Promise<FuturesIntraday>>();
+
+function retainIntraday(symbol: string, series: FuturesIntraday) {
+  const previous = intradayCache.get(symbol)?.series;
+  const latest = series.points.at(-1)?.time ?? -Infinity;
+  const previousLatest = previous?.points.at(-1)?.time ?? -Infinity;
+  const current = previous && (
+    previousLatest > latest || (previousLatest === latest && previous.sessionEnd != null && series.sessionEnd == null)
+  ) ? previous : series;
+  intradayCache.set(symbol, { series: current, fetchedAt: Date.now() });
+  return current;
+}
 
 function loadIntraday(symbol: string, refreshAt: number): Promise<FuturesIntraday> {
   const pending = intradayRequests.get(symbol);
   if (pending) return pending;
   const cached = intradayCache.get(symbol);
-  if (cached && cached.fetchedAt >= refreshAt && Date.now() - cached.fetchedAt < 60_000) {
+  if (cached && cached.fetchedAt >= refreshAt && Date.now() - cached.fetchedAt < MINUTE_MS) {
     return Promise.resolve(cached.series);
   }
   const request = api.futuresIntraday(symbol)
-    .then((series) => {
-      intradayCache.set(symbol, { series, fetchedAt: Date.now() });
-      return series;
-    })
+    .then((series) => retainIntraday(symbol, series))
     .finally(() => intradayRequests.delete(symbol));
   intradayRequests.set(symbol, request);
   return request;
@@ -70,10 +97,9 @@ function Sparkline({ symbol, refreshAt }: { symbol: string; refreshAt: number })
   }, [symbol, refreshAt]);
 
   const plot = useMemo(() => {
-    const points = series?.points ?? [];
-    const first = points[0];
-    const last = points.at(-1);
-    if (!first || !last) return null;
+    const session = futuresSession(series);
+    if (!session) return null;
+    const { points, first, last, end: sessionEnd, duration, positions } = session;
     const reference = series?.reference;
     const baseline = reference != null && Number.isFinite(reference) && reference !== 0 ? reference : undefined;
     const values = points.map((point) => point.value);
@@ -82,46 +108,56 @@ function Sparkline({ symbol, refreshAt }: { symbol: string; refreshAt: number })
     const span = high - low;
     const padding = Math.max(span * 0.07, Math.abs(high) * 0.0001, 0.0001);
     const y = (value: number) => 43 - (value - low + padding) / (span + padding * 2) * 42;
-    const duration = last.time - first.time;
-    const path = points.map((point, index) => {
-      const x = duration > 0 ? 1 + (point.time - first.time) / duration * 98 : 50;
-      const coord = `${x.toFixed(3)},${y(point.value).toFixed(3)}`;
-      // Leave long gaps in the feed visible, including scheduled breaks.
-      return index === 0 || point.time - points[index - 1].time > 5 * 60
-        ? `M${coord}L${coord}` : `L${coord}`;
-    }).join(" ");
-    return { first, last, path, baseline, baselineY: baseline === undefined ? undefined : y(baseline),
-      endX: duration > 0 ? 99 : 50, endY: y(last.value) };
+    const x = (seconds: number) => duration > 0 ? 1 + seconds / duration * 98 : 1;
+    const segments: { x: number; y: number }[][] = [];
+    positions.forEach(({ elapsed, breakBefore }, index) => {
+      if (index === 0 || breakBefore) segments.push([]);
+      segments.at(-1)!.push({ x: x(elapsed), y: y(points[index].value) });
+    });
+    const paths = segments.map(segment => {
+      const start = segment[0];
+      const end = segment[segment.length - 1];
+      const line = segment.map((point, index) => `${index === 0 ? "M" : "L"}${point.x},${point.y}`).join(" ");
+      return { line, area: `${line} L${end.x},44 L${start.x},44 Z` };
+    });
+    return {
+      first, last, sessionEnd, paths,
+      baselineY: baseline === undefined ? undefined : y(baseline),
+      direction: baseline === undefined || last.value === baseline ? "" : last.value > baseline ? "up" : "down",
+      endX: x(positions[positions.length - 1].elapsed),
+      endY: y(last.value)
+    };
   }, [series]);
 
   if (!plot) {
     return <span className="sparkline-placeholder">{failed || series ? "分时暂不可用" : "获取分时…"}</span>;
   }
-  const { first, last, path, baseline, baselineY, endX, endY } = plot;
-  const firstTime = formatChinaTime(first.time);
-  const lastTime = formatChinaTime(last.time);
-  const lastDirection = baseline === undefined || last.value === baseline ? "" : last.value > baseline ? "up" : "down";
+  const { first, last, sessionEnd, paths, baselineY, direction, endX, endY } = plot;
   const range = `${formatDataTime(first.time)} 至 ${formatDataTime(last.time)} 北京时间`;
 
   return (
-    <span className="futures-sparkline" title={range}>
+    <span className={`futures-sparkline ${direction}`} title={`已绘制 ${range}`}>
       <svg className="sparkline" viewBox="0 0 100 44" preserveAspectRatio="none" role="img" aria-label={`分时走势，${range}`}>
-        {baselineY !== undefined && <>
-          <defs>
-            <linearGradient id={gradientId} gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="0" y2="44">
-              <stop offset={baselineY / 44} stopColor="var(--up)" />
-              <stop offset={baselineY / 44} stopColor="var(--down)" />
-            </linearGradient>
-          </defs>
-          <line className="sparkline-zero" x1="0" y1={baselineY} x2="100" y2={baselineY}
-            strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
-        </>}
-        <path d={path} fill="none" stroke={baselineY === undefined || (first.value === baseline && series?.points.every(point => point.value === baseline))
-          ? "currentColor" : `url(#${gradientId})`}
-          strokeWidth="1.5" strokeLinecap="round" vectorEffect="non-scaling-stroke" />
-        <circle className={lastDirection} cx={endX} cy={endY} r="1.25" fill="currentColor" />
+        <defs>
+          <linearGradient id={gradientId} x2="0" y2="1">
+            <stop offset="0%" stopColor="currentColor" stopOpacity="0.24" />
+            <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        {baselineY !== undefined && <line className="sparkline-zero" x1="0" y1={baselineY} x2="100" y2={baselineY}
+          strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />}
+        {paths.map(({ line, area }, index) => <g key={index}>
+          <path d={area} fill={`url(#${gradientId})`} />
+          <path d={line} fill="none" stroke="currentColor" strokeWidth="1.4"
+            strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+        </g>)}
+        <line x1={endX} x2={endX} y1={endY} y2={endY} stroke="currentColor" strokeWidth="2.5"
+          strokeLinecap="round" vectorEffect="non-scaling-stroke" />
       </svg>
-      <span className="sparkline-times"><span>{firstTime}</span>{last.time !== first.time && <span>{lastTime}</span>}</span>
+      <span className="sparkline-times">
+        <span>{formatChinaTime(first.time)}</span>
+        {sessionEnd !== first.time && <span>{formatChinaTime(sessionEnd)}</span>}
+      </span>
     </span>
   );
 }
@@ -153,7 +189,7 @@ function macd(values: number[]): { dif: number[]; dea: number[]; histogram: numb
   return { dif, dea, histogram };
 }
 
-function FuturesMacd({ labels, values }: { labels: string[]; values: number[] }) {
+function FuturesMacd({ labels, values, session }: { labels: string[]; values: number[]; session?: FuturesSession }) {
   const indicators = macd(values);
   const index = indicators.dif.length - 1;
   return (
@@ -164,7 +200,7 @@ function FuturesMacd({ labels, values }: { labels: string[]; values: number[] })
         <span>DEA <b>{indicators.dea[index]?.toFixed(3) ?? "—"}</b></span>
         <span>柱 <b className={(indicators.histogram[index] ?? 0) >= 0 ? "up" : "down"}>{indicators.histogram[index]?.toFixed(3) ?? "—"}</b></span>
       </div>
-      <MacdChart labels={labels} {...indicators} height={170} />
+      <MacdChart labels={labels} {...indicators} height={170} session={session} />
     </>
   );
 }
@@ -266,7 +302,8 @@ function FuturesDetailPanel({
     api
       .futuresDetail(symbol)
       .then((value) => {
-        setData(value);
+        const intraday = value.intraday && retainIntraday(symbol, value.intraday);
+        setData({ ...value, intraday });
         setCheckedAt(formatFetchTime());
         setError("");
       })
@@ -280,20 +317,16 @@ function FuturesDetailPanel({
     load();
   }, [load]);
 
-  const quote = data?.quote ?? initialQuote;
+  const detailQuote = data?.quote;
+  const quote = initialQuote && (!detailQuote || initialQuote.time >= detailQuote.time)
+    ? initialQuote : detailQuote;
   const change = quoteChange(quote);
   const changeRate = quoteRate(quote);
   const amplitude = quoteAmplitude(quote);
-  const intraday = data?.intraday;
-  const intradayPoints = intraday?.points ?? [];
-  const labels = intradayPoints.map((point) =>
-    swiftDate(point.time).toLocaleTimeString("zh-CN", {
-      timeZone: "Asia/Shanghai",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false
-    })
-  );
+  const intraday = intradayCache.get(symbol)?.series ?? data?.intraday;
+  const session = useMemo(() => futuresSession(intraday), [intraday]);
+  const intradayPoints = session?.points ?? [];
+  const labels = intradayPoints.map((point) => formatDataTime(point.time));
 
   return (
     <div className="futures-detail">
@@ -328,7 +361,7 @@ function FuturesDetailPanel({
               </span>
             </div>
             <span className="hint quote-time">
-              {quote ? `报价 ${formatDataTime(quote.time)}` : "暂无报价"}
+              {quote ? `报价 ${quoteTime(quote.time).slice(5)}` : "暂无报价"}
             </span>
           </div>
           <div className="futures-stats">
@@ -371,8 +404,8 @@ function FuturesDetailPanel({
         <div className="futures-chart-body">
           {tab === "intraday" && (
             <>
-              <FuturesIntradayChart trend={intraday} loading={loading} />
-              {intradayPoints.length >= 35 && <FuturesMacd labels={labels}
+              <FuturesIntradayChart trend={intraday} session={session} loading={loading} />
+              {intradayPoints.length >= 35 && <FuturesMacd labels={labels} session={session}
                 values={intradayPoints.map((point) => point.value)} />}
             </>
           )}
@@ -505,7 +538,7 @@ function AddFuturesModal({
   );
 }
 
-export default function FuturesView({ refreshMinutes }: { refreshMinutes: number }) {
+export default function FuturesView() {
   const [quotes, setQuotes] = useState<FuturesQuote[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -518,20 +551,25 @@ export default function FuturesView({ refreshMinutes }: { refreshMinutes: number
   const [dropTarget, setDropTarget] = useState<{ symbol: string; after: boolean } | null>(null);
   const [savedOrder, setSavedOrder] = useState<string[] | null>(null);
   const quoteRequest = useRef(false);
+  const quoteVersion = useRef(0);
 
   const load = useCallback((refresh = false) => {
     if (quoteRequest.current) return;
     quoteRequest.current = true;
+    const version = quoteVersion.current;
     if (refresh) setRefreshAt(Date.now());
-    setLoading(true);
+    setLoading(refresh);
     api
       .futuresQuotes()
       .then((value) => {
+        if (version !== quoteVersion.current) return;
         setQuotes(value);
         setLoadedAt(formatFetchTime());
         setError("");
       })
-      .catch((reason) => setError(formatError(reason)))
+      .catch((reason) => {
+        if (version === quoteVersion.current) setError(formatError(reason));
+      })
       .finally(() => {
         quoteRequest.current = false;
         setLoading(false);
@@ -539,10 +577,11 @@ export default function FuturesView({ refreshMinutes }: { refreshMinutes: number
   }, []);
 
   useEffect(() => {
-    load();
+    load(true);
   }, [load]);
-  useVisibleRefresh(refreshMinutes, () => {
-    if (!selected) load();
+  useVisibleRefresh(QUOTE_REFRESH_MS / MINUTE_MS, () => load());
+  useVisibleRefresh(1, () => {
+    if (!selected) setRefreshAt(Date.now());
   });
 
   const bySymbol = useMemo(
@@ -654,16 +693,14 @@ export default function FuturesView({ refreshMinutes }: { refreshMinutes: number
           <span aria-hidden />
           <span>品种</span>
           <span title="北京时间，显示数据源已返回的完整分时">分时走势 · 北京时间</span>
-          <span className="right">最新价</span>
-          <span className="right">涨跌额</span>
-          <span className="right">涨跌幅</span>
+          <span className="right">涨跌幅 / 最新价</span>
           <span className="right">报价时间</span>
         </div>
         <div className="futures-list">
           {ordered.map((symbol) => {
             const quote = bySymbol.get(symbol);
-            const change = quoteChange(quote);
             const rate = quoteRate(quote);
+            const direction = rate == null || rate === 0 ? "" : rate > 0 ? "up" : "down";
             return (
               <div
                 className={[
@@ -722,6 +759,7 @@ export default function FuturesView({ refreshMinutes }: { refreshMinutes: number
                           api
                             .removeFutures(symbol)
                             .then((value) => {
+                              quoteVersion.current++;
                               setQuotes(value);
                               intradayCache.delete(symbol);
                             })
@@ -734,15 +772,12 @@ export default function FuturesView({ refreshMinutes }: { refreshMinutes: number
                   </em>
                 </span>
                 <Sparkline symbol={symbol} refreshAt={refreshAt} />
-                <span className="right num strong">{formatMoney(quote?.price)}</span>
-                <span className={`right num ${(change ?? 0) >= 0 ? "up" : "down"}`}>
-                  {formatSigned(change)}
+                <span className="futures-row-quote right num" title={`涨跌额 ${formatSigned(quoteChange(quote))}`}>
+                  <strong className={`futures-rate ${direction}`}>{formatPercent(rate)}</strong>
+                  <span>{formatMoney(quote?.price)}</span>
                 </span>
-                <span className={`right num strong ${(rate ?? 0) >= 0 ? "up" : "down"}`}>
-                  {formatPercent(rate)}
-                </span>
-                <span className="right num muted">
-                  {quote ? formatDataTime(quote.time) : "—"}
+                <span className="futures-row-time right num muted" title={quote ? quoteTime(quote.time) : undefined}>
+                  {quote ? quoteTime(quote.time).slice(5) : "—"}
                 </span>
               </div>
             );
@@ -760,6 +795,7 @@ export default function FuturesView({ refreshMinutes }: { refreshMinutes: number
           ])}
           onClose={() => setAddOpen(false)}
           onAdded={(value) => {
+            quoteVersion.current++;
             setQuotes(value);
             setError("");
           }}

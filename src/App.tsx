@@ -1766,7 +1766,7 @@ export default function App() {
             }
           />
         )}
-        {section === "futures" && <FuturesView refreshMinutes={board.settings.refreshInterval} />}
+        {section === "futures" && <FuturesView />}
           </>
         )}
       </main>

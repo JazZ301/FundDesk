@@ -8,7 +8,7 @@ export function useVisibleRefresh(minutes: number, refresh: () => void) {
     const refreshIfVisible = () => {
       if (document.visibilityState === "visible") callback.current();
     };
-    const interval = Math.max(1, minutes) * 60_000;
+    const interval = Math.max(5_000, minutes * 60_000);
     let lastAttempt = Date.now();
     const refreshWhenDue = () => {
       if (document.visibilityState !== "visible" || Date.now() - lastAttempt < interval) return;

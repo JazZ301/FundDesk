@@ -1458,7 +1458,7 @@ select {
 .futures-header,
 .futures-row {
   display: grid;
-  grid-template-columns: 16px minmax(140px, 1fr) minmax(155px, 2fr) 72px 68px 72px 112px;
+  grid-template-columns: 16px minmax(146px, 1fr) minmax(130px, 1.6fr) 104px 112px;
   align-items: center;
   gap: 9px;
   padding: 0 11px;
@@ -1485,6 +1485,42 @@ select {
   cursor: pointer;
   text-align: left;
   font-size: 10.5px;
+}
+
+.futures-row-quote {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.futures-rate {
+  display: inline-block;
+  min-width: 80px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: var(--muted);
+  background: var(--panel-raised);
+  font-size: 14px;
+  text-align: center;
+}
+
+.futures-rate.up,
+.futures-rate.down {
+  color: #fff;
+}
+
+.futures-rate.up {
+  background: #c52f4a;
+}
+
+.futures-rate.down {
+  background: #087963;
+}
+
+.futures-row-time {
+  white-space: nowrap;
 }
 
 .futures-row:focus-visible {
@@ -1620,7 +1656,7 @@ select {
   display: block;
   width: 100%;
   height: 40px;
-  color: var(--brand);
+  color: inherit;
 }
 
 .sparkline-zero {
@@ -2250,14 +2286,7 @@ select {
 
   .futures-header,
   .futures-row {
-    grid-template-columns: 16px minmax(120px, 1fr) minmax(96px, 1.7fr) 68px 66px;
-  }
-
-  .futures-header > span:nth-child(5),
-  .futures-header > span:nth-child(7),
-  .futures-row > span:nth-child(5),
-  .futures-row > span:nth-child(7) {
-    display: none;
+    grid-template-columns: 16px minmax(130px, 1fr) minmax(100px, 1.6fr) 92px 92px;
   }
 
   .futures-presets {
