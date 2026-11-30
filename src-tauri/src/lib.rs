@@ -10,7 +10,6 @@ use funddesk_core::model::{Fund, MenuBarItem, Nav};
 use funddesk_core::provider::now_text;
 use rust_decimal::Decimal;
 use std::io::Write;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -28,15 +27,20 @@ fn bootstrap(state: State<'_, AppState>) -> BootstrapView {
 }
 
 #[tauri::command]
+fn board_refresh_remaining(state: State<'_, AppState>) -> Option<u64> {
+    service::board_refresh_remaining(&state)
+}
+
+#[tauri::command]
 async fn refresh_board(app: AppHandle) -> Result<BoardView, String> {
     let state = app.state::<AppState>();
-    if !service::try_begin_refresh(&state) {
+    if !service::try_begin_refresh(&state, false) {
         // A background refresh is already running. Return the current view
         // instead of surfacing an error for an ordinary manual refresh.
         return Ok(service::bootstrap(&state).board);
     }
     let view = service::refresh_board(&state, true).await;
-    service::clear_refresh_flag(&state);
+    service::finish_refresh(&state, true);
     let _ = app.emit("board://updated", &view);
     update_tray(&app);
     Ok(view)
@@ -271,7 +275,7 @@ fn restore_board_backup(app: AppHandle, text: String) -> Result<BoardView, Strin
     let backup = funddesk_core::backup::BoardBackup::decode(text.as_bytes())
         .map_err(|error| error.to_string())?;
     let state = app.state::<AppState>();
-    if !service::try_begin_refresh(&state) {
+    if !service::try_begin_refresh(&state, false) {
         return Err("基金数据正在刷新，请稍后重试。".to_string());
     }
     let result = {
@@ -281,7 +285,7 @@ fn restore_board_backup(app: AppHandle, text: String) -> Result<BoardView, Strin
             *current = restored;
         })
     };
-    service::clear_refresh_flag(&state);
+    service::finish_refresh(&state, false);
     result.map_err(|error| error.to_string())?;
     let view = service::bootstrap(&state).board;
     let _ = app.emit("board://updated", &view);
@@ -820,24 +824,14 @@ fn start_market_loop(app: AppHandle) {
 
 fn start_board_loop(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        let mut last = tokio::time::Instant::now() - Duration::from_secs(120);
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            let interval = {
-                let state = app.state::<AppState>();
-                let board = state.board.lock().unwrap();
-                board.refresh_interval_value().max(5) as u64
-            };
-            if last.elapsed().as_secs() < interval {
-                continue;
-            }
-            last = tokio::time::Instant::now();
             let state = app.state::<AppState>();
-            if state.refreshing.swap(true, Ordering::SeqCst) {
+            if !service::try_begin_refresh(&state, true) {
                 continue;
             }
             let view = service::refresh_board(&state, false).await;
-            state.refreshing.store(false, Ordering::SeqCst);
+            service::finish_refresh(&state, true);
             let _ = app.emit("board://updated", &view);
             update_tray(&app);
         }
@@ -858,6 +852,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             bootstrap,
             refresh_board,
+            board_refresh_remaining,
             indices,
             asian_indices,
             index_trend,

@@ -375,6 +375,7 @@ export const api = {
   importHoldings: (rows: HoldingsImportRow[], overwrite: boolean) =>
     invoke<HoldingsImportResult>("import_holdings", { rows, overwrite }),
   bootstrap: () => invoke<Bootstrap>("bootstrap"),
+  boardRefreshRemaining: () => invoke<number | null>("board_refresh_remaining"),
   refreshBoard: () => invoke<BoardView>("refresh_board"),
   indices: () => invoke<IndexQuote[]>("indices"),
   asianIndices: () => invoke<IndexQuote[]>("asian_indices"),
