@@ -1005,6 +1005,8 @@ select {
 
 .table-foot {
   display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 10px;
   padding: 0;
@@ -1012,7 +1014,7 @@ select {
   font-size: 10.5px;
 }
 
-.table-foot span:first-child {
+.table-foot > span:first-child {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1033,7 +1035,11 @@ select {
 }
 
 .table-foot .footer-refresh {
-  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .table-foot .footer-disclaimer {
@@ -1041,7 +1047,7 @@ select {
   color: color-mix(in srgb, var(--muted) 88%, var(--ink));
 }
 
-.table-foot span:last-child {
+.table-foot > span:last-child {
   flex: none;
 }
 

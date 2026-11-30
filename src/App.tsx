@@ -1216,6 +1216,43 @@ function SettingsDialog({
   );
 }
 
+function BoardRefreshControls({ interval, refreshing, onRefresh }: {
+  interval: number;
+  refreshing: boolean;
+  onRefresh: () => Promise<void>;
+}) {
+  const [remaining, setRemaining] = useState<number | null>();
+  useEffect(() => {
+    let active = true;
+    let timer: number;
+    const check = async () => {
+      try {
+        const seconds = await api.boardRefreshRemaining();
+        if (active) setRemaining(seconds);
+      } catch {
+        if (active) setRemaining(undefined);
+      } finally {
+        if (active) timer = window.setTimeout(check, 1000);
+      }
+    };
+    void check();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [interval, refreshing]);
+
+  const busy = refreshing || remaining === null;
+  return (
+    <div className="footer-refresh">
+      <span>{busy ? "正在刷新…" : remaining === undefined ? "自动刷新" : remaining === 0 ? "即将刷新" : `距下次刷新 ${remaining} 秒`}</span>
+      <button type="button" className="ghost small" disabled={busy} onClick={() => void onRefresh()}>
+        马上刷新
+      </button>
+    </div>
+  );
+}
+
 export default function App() {
   const updater = useAppUpdater();
   const [board, setBoard] = useState<BoardView | null>(null);
@@ -1242,6 +1279,7 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<FundSort | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const requestingBoard = useRef(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const mainRef = useRef<HTMLElement | null>(null);
@@ -1341,6 +1379,8 @@ export default function App() {
   }, [notice]);
 
   const refresh = useCallback(async () => {
+    if (requestingBoard.current) return;
+    requestingBoard.current = true;
     setRefreshing(true);
     try {
       const view = await api.refreshBoard();
@@ -1349,6 +1389,7 @@ export default function App() {
     } catch (reason) {
       setError(formatError(reason));
     } finally {
+      requestingBoard.current = false;
       setRefreshing(false);
     }
   }, [updateBoard]);
@@ -1735,7 +1776,7 @@ export default function App() {
                   ? <><Icon name="wifi" />{refreshWarning} · 保留上次数据</>
                   : <><Icon name="transfer" />最近检查 {formatFetchStamp(board.updatedAt)}</>}
               </span>
-              <span className="footer-refresh">每 {board.settings.refreshInterval} 秒自动检查</span>
+              <BoardRefreshControls interval={board.settings.refreshInterval} refreshing={refreshing} onRefresh={refresh} />
               <span
                 className="footer-disclaimer"
                 title="仅供学习和研究使用，不构成投资建议；数据来自第三方公开接口，准确性和完整性不作保证。"

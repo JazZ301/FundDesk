@@ -27,8 +27,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
@@ -41,7 +41,21 @@ pub struct AppState {
     pub custom_futures: Mutex<Vec<CustomFutures>>,
     pub futures_order: Mutex<Vec<String>>,
     pub shanghai_quote: Mutex<Option<IndexQuote>>,
-    pub refreshing: AtomicBool,
+    refresh: Mutex<BoardRefresh>,
+}
+
+#[derive(Default)]
+struct BoardRefresh {
+    busy: bool,
+    completed_at: Option<Instant>,
+}
+
+impl BoardRefresh {
+    fn remaining(&self, interval: Duration) -> Duration {
+        self.completed_at.map_or(Duration::ZERO, |time| {
+            interval.saturating_sub(time.elapsed())
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -70,7 +84,7 @@ impl AppState {
             custom_futures: Mutex::new(custom_futures),
             futures_order: Mutex::new(futures_order),
             shanghai_quote: Mutex::new(None),
-            refreshing: AtomicBool::new(false),
+            refresh: Mutex::default(),
         }
     }
 }
@@ -1702,15 +1716,35 @@ fn five_sessions_from_daily(candles: &[FuturesCandle]) -> Option<FuturesFiveSess
     })
 }
 
-pub fn try_begin_refresh(state: &AppState) -> bool {
-    state
-        .refreshing
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_ok()
+fn board_refresh_interval(state: &AppState) -> Duration {
+    Duration::from_secs(state.board.lock().unwrap().refresh_interval_value().max(5) as u64)
 }
 
-pub fn clear_refresh_flag(state: &AppState) {
-    state.refreshing.store(false, Ordering::SeqCst);
+pub fn board_refresh_remaining(state: &AppState) -> Option<u64> {
+    let interval = board_refresh_interval(state);
+    let refresh = state.refresh.lock().unwrap();
+    (!refresh.busy).then(|| {
+        let remaining = refresh.remaining(interval);
+        remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0)
+    })
+}
+
+pub fn try_begin_refresh(state: &AppState, automatic: bool) -> bool {
+    let interval = board_refresh_interval(state);
+    let mut refresh = state.refresh.lock().unwrap();
+    if refresh.busy || (automatic && !refresh.remaining(interval).is_zero()) {
+        return false;
+    }
+    refresh.busy = true;
+    true
+}
+
+pub fn finish_refresh(state: &AppState, checked_quotes: bool) {
+    let mut refresh = state.refresh.lock().unwrap();
+    if checked_quotes {
+        refresh.completed_at = Some(Instant::now());
+    }
+    refresh.busy = false;
 }
 
 #[cfg(test)]
