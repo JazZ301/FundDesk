@@ -1,6 +1,8 @@
 use funddesk_core::board_ops::{FundDetailTab, FundTableColumn, HoldingPlacement};
 use funddesk_core::cache::ResearchCache;
-use funddesk_core::clock::{can_poll_estimates, day, estimate_market_closure};
+use funddesk_core::clock::{
+    can_poll_estimates, day, estimate_market_closure, is_a_share_after_close, is_a_share_trading,
+};
 use funddesk_core::import::{HoldingsImport, HoldingsImportReport, HoldingsImportRow};
 use funddesk_core::market::{
     filter_index_history, CustomFuturesQuote, FuturesCandle, FuturesFiveSessions,
@@ -231,6 +233,9 @@ pub struct ExclusionView {
 #[serde(rename_all = "camelCase")]
 pub struct EstimateHealthView {
     pub market_closure: Option<&'static str>,
+    pub after_close: bool,
+    pub trading: bool,
+    pub nav_failed_count: usize,
     pub fresh_count: usize,
     pub stale_count: usize,
     pub failed_count: usize,
@@ -436,6 +441,18 @@ pub fn build_view(
             exclusions,
             estimate_health: EstimateHealthView {
                 market_closure: estimate_market_closure(now),
+                after_close: is_a_share_after_close(now),
+                trading: is_a_share_trading(now),
+                nav_failed_count: board
+                    .holdings
+                    .iter()
+                    .filter(|holding| {
+                        board
+                            .snapshots
+                            .get(holding.id())
+                            .is_some_and(|snapshot| snapshot.nav_history_failed == Some(true))
+                    })
+                    .count(),
                 fresh_count: estimate_health.fresh_count,
                 stale_count: estimate_health.stale_count,
                 failed_count: estimate_health.failed_count,
@@ -532,12 +549,18 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
         let mut board = state.board.lock().unwrap();
         let mut changed = false;
         for (code, nav_due, navs, sina) in updates {
+            if !board.holdings.iter().any(|holding| holding.id() == code) {
+                continue;
+            }
             let snapshot = board.snapshots.entry(code).or_default();
             if let Some(navs) = navs {
                 snapshot.merge_history(&navs);
                 snapshot.nav_checked_at = Some(SwiftDate::now());
+                snapshot.nav_history_failed = None;
                 changed = true;
             } else if nav_due {
+                changed |= snapshot.nav_history_failed != Some(true);
+                snapshot.nav_history_failed = Some(true);
                 snapshot.nav_checked_at =
                     Some(SwiftDate::from_utc(now - chrono::Duration::minutes(16)));
             }

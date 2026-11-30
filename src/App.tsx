@@ -144,6 +144,24 @@ function ChangeText({ value, digits = 2 }: { value?: number; digits?: number }) 
 }
 
 const ASIAN_INDEX_CODES = ["jpN225", "krKS11"];
+const ASIAN_INDEX_CACHE_KEY = "funddesk.asian-indices.v1";
+
+function readAsianIndexCache(): IndexQuote[] {
+  try {
+    const cached: unknown = JSON.parse(localStorage.getItem(ASIAN_INDEX_CACHE_KEY) ?? "null");
+    if (!Array.isArray(cached)) return [];
+    return ASIAN_INDEX_CODES.flatMap((code) => cached.find((quote) =>
+      quote?.index === code &&
+      Number.isFinite(quote.value) &&
+      Number.isFinite(quote.change) &&
+      Number.isFinite(quote.rate) &&
+      typeof quote.timestamp === "string" && quote.timestamp.length > 0
+    ) ?? []);
+  } catch {
+    return [];
+  }
+}
+
 const INDEX_TIME_ZONES: Record<string, string> = {
   usINX: " 美东",
   usIXIC: " 美东",
@@ -1262,7 +1280,7 @@ export default function App() {
   const [indicesCheckedAt, setIndicesCheckedAt] = useState("");
   const [indicesRefreshing, setIndicesRefreshing] = useState(false);
   const [indicesFailed, setIndicesFailed] = useState(false);
-  const [asianIndices, setAsianIndices] = useState<IndexQuote[]>([]);
+  const [asianIndices, setAsianIndices] = useState(readAsianIndexCache);
   const [asianRefreshing, setAsianRefreshing] = useState(false);
   const [asianIncomplete, setAsianIncomplete] = useState(false);
   const requestingAsian = useRef(false);
@@ -1436,14 +1454,16 @@ export default function App() {
     }
   }, []);
 
-  const marketVisible = section === "market" && board !== null;
   useEffect(() => {
-    if (marketVisible) void refreshAsianIndices();
-  }, [marketVisible, refreshAsianIndices]);
+    if (!asianIndices.length) return;
+    try {
+      localStorage.setItem(ASIAN_INDEX_CACHE_KEY, JSON.stringify(asianIndices));
+    } catch {
+      // Quotes remain available in memory when local storage is unavailable.
+    }
+  }, [asianIndices]);
 
-  useVisibleRefresh(board?.settings.refreshInterval ?? 1, () => {
-    if (marketVisible) void refreshAsianIndices();
-  });
+  useVisibleRefresh(board?.settings.refreshInterval ?? 1, refreshAsianIndices);
 
   const refreshMarketIndices = async () => {
     await Promise.all([refreshIndices(), refreshAsianIndices()]);
@@ -1468,10 +1488,11 @@ export default function App() {
         if (active) setBooting(false);
       });
     void refreshIndices();
+    void refreshAsianIndices();
     return () => {
       active = false;
     };
-  }, [updateBoard, refreshIndices, bootAttempt]);
+  }, [updateBoard, refreshIndices, refreshAsianIndices, bootAttempt]);
 
   useEffect(() => {
     const pending = [
@@ -1544,12 +1565,20 @@ export default function App() {
   const marketClosure = estimateHealth?.marketClosure;
   const closureMessage = marketClosure === "weekend" ? "A 股周末休市"
     : marketClosure === "holiday" ? "A 股节假日休市" : "";
-  const refreshWarning = closureMessage ? "" : [
-    estimateHealth && estimateHealth.failedCount > 0
-      ? `${estimateHealth.failedCount} 只估算刷新失败`
-      : "",
-    estimateHealth && estimateHealth.staleCount > 0
-      ? `${estimateHealth.staleCount} 只估算已过期`
+  const marketStatus = closureMessage || (estimateHealth?.afterClose ? "A 股已收盘" : "");
+  const staleCount = estimateHealth?.staleCount ?? 0;
+  const navFailedCount = estimateHealth?.navFailedCount ?? 0;
+  const estimateWarning = estimateHealth?.trading && staleCount > 0
+    ? `${staleCount} 只基金的估算暂未更新`
+    : "";
+  const latestStaleEstimate = board?.rows.reduce<FundRow | undefined>((latest, row) => {
+    if (row.kind.includes("货币") || row.estimateFresh || row.estimateTimestamp == null) return latest;
+    return !latest || row.estimateTimestamp > (latest.estimateTimestamp ?? 0) ? row : latest;
+  }, undefined);
+  const estimateDetails = [
+    staleCount > 0 ? `${staleCount} 只基金沿用上次估算` : "",
+    latestStaleEstimate?.estimateTime
+      ? `这些估算中最近一次为 ${latestStaleEstimate.estimateMarketDay ?? ""} ${latestStaleEstimate.estimateTime}（北京时间）`
       : ""
   ].filter(Boolean).join(" · ");
   const totalFunds = board?.rows.length ?? 0;
@@ -1764,17 +1793,20 @@ export default function App() {
               }}
             />
             <footer className="table-foot">
-              <span
-                className={refreshWarning ? "footer-warning" : ""}
-                title={closureMessage || (estimateHealth
-                  ? `估算状态：正常 ${estimateHealth.freshCount} 只，过期 ${estimateHealth.staleCount} 只，刷新失败 ${estimateHealth.failedCount} 只，暂无 ${estimateHealth.missingCount} 只`
-                  : undefined)}
-              >
-                {closureMessage
-                  ? <><Icon name="transfer" />{closureMessage} · 显示最近可用数据</>
-                  : refreshWarning
-                  ? <><Icon name="wifi" />{refreshWarning} · 保留上次数据</>
-                  : <><Icon name="transfer" />最近检查 {formatFetchStamp(board.updatedAt)}</>}
+              <span>
+                <span
+                  className={estimateWarning ? "footer-warning" : ""}
+                  title={estimateDetails || undefined}
+                >
+                  <Icon name={estimateWarning ? "wifi" : "transfer"} />
+                  {marketStatus ? `${marketStatus} · 显示最近可用数据`
+                    : estimateWarning || `最近检查 ${formatFetchStamp(board.updatedAt)}`}
+                </span>
+                {navFailedCount > 0 && (
+                  <span className="footer-warning" title={`${navFailedCount} 只基金的净值历史刷新失败`}>
+                    <Icon name="wifi" />净值刷新失败 · 显示上次可用数据
+                  </span>
+                )}
               </span>
               <BoardRefreshControls interval={board.settings.refreshInterval} refreshing={refreshing} onRefresh={refresh} />
               <span
