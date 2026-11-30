@@ -51,19 +51,19 @@ const INDEX_PERIODS = [
   { months: 60, label: "近5年" }
 ];
 
-function IndexDetail({ code, months, onMonthsChange, refreshTick, refreshMinutes }: {
+function IndexDetail({ code, months, onMonthsChange, refreshTick, refreshSeconds }: {
   code: string;
   months: number;
   onMonthsChange: (months: number) => void;
   refreshTick: number;
-  refreshMinutes: number;
+  refreshSeconds: number;
 }) {
   const [result, setResult] = useState<{ months: number; data: IndexTrend | Nav[]; checkedAt: string }>();
   const [error, setError] = useState<{ months: number; message: string }>();
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
   const lastRefresh = useRef({ refreshTick, attempt });
-  useVisibleRefresh(refreshMinutes, () => {
+  useVisibleRefresh(refreshSeconds, () => {
     if (months === 0 && !loading) setAttempt((value) => value + 1);
   });
 
@@ -135,7 +135,7 @@ function IndexDetail({ code, months, onMonthsChange, refreshTick, refreshMinutes
 }
 
 export default function MarketCenter({
-  indexStrip, selectedIndex, onSelect, onBack, backLabel, onRefreshIndices, indicesRefreshing, refreshMinutes
+  indexStrip, selectedIndex, onSelect, onBack, backLabel, onRefreshIndices, indicesRefreshing, refreshSeconds
 }: {
   indexStrip: ReactNode;
   onBack: () => void;
@@ -144,7 +144,7 @@ export default function MarketCenter({
   indicesRefreshing: boolean;
   selectedIndex: string | null;
   onSelect: (code: string | null) => void;
-  refreshMinutes: number;
+  refreshSeconds: number;
 }) {
   const [category, setCategory] = useState<Category>("overview");
   const [period, setPeriod] = useState<Period>("today");
@@ -157,7 +157,7 @@ export default function MarketCenter({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
-  useVisibleRefresh(refreshMinutes, () => {
+  useVisibleRefresh(refreshSeconds, () => {
     if (!focusIndex && !loading) setRefreshTick((value) => value + 1);
   });
   const [checkedAt, setCheckedAt] = useState("");
@@ -278,7 +278,7 @@ export default function MarketCenter({
 
       {focusIndex ? (
         <IndexDetail key={focusIndex} code={focusIndex} months={indexMonths} onMonthsChange={setIndexMonths}
-          refreshTick={refreshTick} refreshMinutes={refreshMinutes} />
+          refreshTick={refreshTick} refreshSeconds={refreshSeconds} />
       ) : (
         <>
           {category === "overview" ? (

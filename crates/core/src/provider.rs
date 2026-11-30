@@ -18,8 +18,34 @@ pub enum ProviderError {
     Parse(String),
     #[error("行情字段缺失: {0}")]
     Missing(&'static str),
+    #[error("行情响应超过 {0} 字节")]
+    ResponseTooLarge(usize),
     #[error("数据源未配置: {0}")]
     MissingSource(String),
+}
+
+const MAX_RESPONSE_BYTES: usize = 10_000_000;
+
+pub(crate) async fn read_response(
+    mut response: reqwest::Response,
+) -> Result<Vec<u8>, ProviderError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+    {
+        return Err(ProviderError::ResponseTooLarge(MAX_RESPONSE_BYTES));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > MAX_RESPONSE_BYTES - bytes.len() {
+            return Err(ProviderError::ResponseTooLarge(MAX_RESPONSE_BYTES));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
+        return Err(ProviderError::Missing("响应体"));
+    }
+    Ok(bytes)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -139,7 +165,7 @@ impl MarketClient {
         if let Some(referer) = referer {
             request = request.header(reqwest::header::REFERER, referer);
         }
-        let bytes = request.send().await?.error_for_status()?.bytes().await?;
+        let bytes = read_response(request.send().await?.error_for_status()?).await?;
         let (text, _, _) = GBK.decode(&bytes);
         parse_sina_index(&text)
     }
@@ -158,7 +184,9 @@ impl MarketClient {
         if !sources.tencent.portal.trim().is_empty() {
             request = request.header(reqwest::header::REFERER, sources.tencent.portal.as_str());
         }
-        let value: serde_json::Value = request.send().await?.error_for_status()?.json().await?;
+        let bytes = read_response(request.send().await?.error_for_status()?).await?;
+        let value = serde_json::from_slice(&bytes)
+            .map_err(|error| ProviderError::Parse(error.to_string()))?;
         parse_tencent_trend(&value, "sh000001")
     }
 }
@@ -301,6 +329,54 @@ pub fn now_text() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn caps_http_bodies_with_and_without_content_length() {
+        use std::io::{BufRead, Write};
+        use std::net::TcpListener;
+
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let thread = std::thread::spawn(move || {
+            for size in [Some(3), Some(MAX_RESPONSE_BYTES + 1), None] {
+                let (mut stream, _) = server.accept().unwrap();
+                let mut reader = std::io::BufReader::new(&mut stream);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut header = b"HTTP/1.1 200 OK\r\nConnection: close\r\n".to_vec();
+                if let Some(size) = size {
+                    write!(header, "Content-Length: {size}\r\n").unwrap();
+                }
+                header.extend_from_slice(b"\r\n");
+                stream.write_all(&header).unwrap();
+                match size {
+                    Some(3) => stream.write_all(b"abc").unwrap(),
+                    Some(_) => {}
+                    None => {
+                        let chunk = [0; 8192];
+                        for _ in 0..=MAX_RESPONSE_BYTES / chunk.len() {
+                            stream.write_all(&chunk).unwrap();
+                        }
+                    }
+                }
+            }
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{address}/");
+        let read = || async { read_response(client.get(&url).send().await.unwrap()).await };
+        assert_eq!(read().await.unwrap(), b"abc");
+        for _ in 0..2 {
+            assert!(matches!(
+                read().await,
+                Err(ProviderError::ResponseTooLarge(MAX_RESPONSE_BYTES))
+            ));
+        }
+        thread.join().unwrap();
+    }
 
     #[test]
     fn parses_sina_index_payload() {

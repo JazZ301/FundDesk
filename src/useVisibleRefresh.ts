@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 
-export function useVisibleRefresh(minutes: number, refresh: () => void) {
+export function useVisibleRefresh(seconds: number, refresh: () => void) {
   const callback = useRef(refresh);
   useEffect(() => { callback.current = refresh; }, [refresh]);
 
@@ -8,7 +8,7 @@ export function useVisibleRefresh(minutes: number, refresh: () => void) {
     const refreshIfVisible = () => {
       if (document.visibilityState === "visible") callback.current();
     };
-    const interval = Math.max(5_000, minutes * 60_000);
+    const interval = Math.max(5_000, seconds * 1_000);
     let lastAttempt = Date.now();
     const refreshWhenDue = () => {
       if (document.visibilityState !== "visible" || Date.now() - lastAttempt < interval) return;
@@ -21,5 +21,5 @@ export function useVisibleRefresh(minutes: number, refresh: () => void) {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refreshWhenDue);
     };
-  }, [minutes]);
+  }, [seconds]);
 }

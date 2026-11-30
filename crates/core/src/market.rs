@@ -2192,11 +2192,7 @@ impl MarketClient {
             request = request.header(reqwest::header::REFERER, referer);
         }
         let response = request.send().await?.error_for_status()?;
-        let bytes = response.bytes().await?;
-        if bytes.is_empty() || bytes.len() > 10_000_000 {
-            return Err(ProviderError::Missing("响应体"));
-        }
-        Ok(bytes.to_vec())
+        crate::provider::read_response(response).await
     }
 
     pub async fn catalog(&self) -> Result<Vec<Fund>, ProviderError> {

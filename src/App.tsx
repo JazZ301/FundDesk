@@ -1463,7 +1463,7 @@ export default function App() {
     }
   }, [asianIndices]);
 
-  useVisibleRefresh(board?.settings.refreshInterval ?? 1, refreshAsianIndices);
+  useVisibleRefresh(board?.settings.refreshInterval ?? 10, refreshAsianIndices);
 
   const refreshMarketIndices = async () => {
     await Promise.all([refreshIndices(), refreshAsianIndices()]);
@@ -1821,7 +1821,7 @@ export default function App() {
 
         {section === "market" && (
           <MarketCenter
-            refreshMinutes={board.settings.refreshInterval}
+            refreshSeconds={board.settings.refreshInterval}
             selectedIndex={selectedIndex}
             onSelect={selectMarketIndex}
             onBack={backFromMarket}
