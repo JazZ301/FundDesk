@@ -563,11 +563,7 @@ impl MarketClient {
             .send()
             .await?
             .error_for_status()?;
-        let bytes = response.bytes().await?;
-        if bytes.is_empty() {
-            return Err(ProviderError::Missing("响应体"));
-        }
-        Ok(bytes.to_vec())
+        crate::provider::read_response(response).await
     }
 
     pub async fn fund_history(&self, fund: &Fund) -> Result<FundHistory, ProviderError> {

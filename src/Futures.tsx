@@ -40,18 +40,17 @@ function quoteTime(time: number) {
   return quoteTimeFormatter.format(swiftDate(time));
 }
 
+const MAX_INTRADAY_CACHE_ENTRIES = 128;
 const intradayCache = new Map<string, { series: FuturesIntraday; fetchedAt: number }>();
 const intradayRequests = new Map<string, Promise<FuturesIntraday>>();
 
-function retainIntraday(symbol: string, series: FuturesIntraday) {
+function preferIntraday(symbol: string, series: FuturesIntraday) {
   const previous = intradayCache.get(symbol)?.series;
   const latest = series.points.at(-1)?.time ?? -Infinity;
   const previousLatest = previous?.points.at(-1)?.time ?? -Infinity;
-  const current = previous && (
+  return previous && (
     previousLatest > latest || (previousLatest === latest && previous.sessionEnd != null && series.sessionEnd == null)
   ) ? previous : series;
-  intradayCache.set(symbol, { series: current, fetchedAt: Date.now() });
-  return current;
 }
 
 function loadIntraday(symbol: string, refreshAt: number): Promise<FuturesIntraday> {
@@ -62,8 +61,20 @@ function loadIntraday(symbol: string, refreshAt: number): Promise<FuturesIntrada
     return Promise.resolve(cached.series);
   }
   const request = api.futuresIntraday(symbol)
-    .then((series) => retainIntraday(symbol, series))
-    .finally(() => intradayRequests.delete(symbol));
+    .then((series) => {
+      if (intradayRequests.get(symbol) !== request) return series;
+      const current = preferIntraday(symbol, series);
+      intradayCache.delete(symbol);
+      intradayCache.set(symbol, { series: current, fetchedAt: Date.now() });
+      if (intradayCache.size > MAX_INTRADAY_CACHE_ENTRIES) {
+        const oldest = intradayCache.keys().next();
+        if (!oldest.done) intradayCache.delete(oldest.value);
+      }
+      return current;
+    })
+    .finally(() => {
+      if (intradayRequests.get(symbol) === request) intradayRequests.delete(symbol);
+    });
   intradayRequests.set(symbol, request);
   return request;
 }
@@ -302,8 +313,7 @@ function FuturesDetailPanel({
     api
       .futuresDetail(symbol)
       .then((value) => {
-        const intraday = value.intraday && retainIntraday(symbol, value.intraday);
-        setData({ ...value, intraday });
+        setData(value);
         setCheckedAt(formatFetchTime());
         setError("");
       })
@@ -323,7 +333,9 @@ function FuturesDetailPanel({
   const change = quoteChange(quote);
   const changeRate = quoteRate(quote);
   const amplitude = quoteAmplitude(quote);
-  const intraday = intradayCache.get(symbol)?.series ?? data?.intraday;
+  const intraday = data?.intraday
+    ? preferIntraday(symbol, data.intraday)
+    : intradayCache.get(symbol)?.series;
   const session = useMemo(() => futuresSession(intraday), [intraday]);
   const intradayPoints = session?.points ?? [];
   const labels = intradayPoints.map((point) => formatDataTime(point.time));
@@ -579,8 +591,8 @@ export default function FuturesView() {
   useEffect(() => {
     load(true);
   }, [load]);
-  useVisibleRefresh(QUOTE_REFRESH_MS / MINUTE_MS, () => load());
-  useVisibleRefresh(1, () => {
+  useVisibleRefresh(QUOTE_REFRESH_MS / 1_000, () => load());
+  useVisibleRefresh(60, () => {
     if (!selected) setRefreshAt(Date.now());
   });
 
@@ -761,6 +773,7 @@ export default function FuturesView() {
                             .then((value) => {
                               quoteVersion.current++;
                               setQuotes(value);
+                              intradayRequests.delete(symbol);
                               intradayCache.delete(symbol);
                             })
                             .catch((reason) => setError(formatError(reason)));
