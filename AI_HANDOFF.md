@@ -1,6 +1,14 @@
 # FundDesk（基金看板）交接
 
 
+## 2026-11-30 v1.0.12 正式发布
+
+- 发布提交 `737276d` 和标签 `v1.0.12` 已推送。GitHub Actions 发布工作流 `46341703419` 成功，北京时间 10:40 发布，GitHub Latest 指向 v1.0.12。
+- 从正式 Release 下载并核对 9 个资产、8 项 SHA-256，以及 `latest.json`、`latest-cn.json`、`latest-cn-v1.0.1.json` 三份更新清单。三项清单版本均为 1.0.12，macOS 更新归档内 `CFBundleShortVersionString` 为 1.0.12。
+- 正式 macOS DMG 通过镜像、ad-hoc 签名及 `x86_64 arm64` 检查，已覆盖安装至 `/Applications/基金看板.app` 并重开。安装版与 DMG 内可执行文件一致，旧安装版备份在 `/tmp/funddesk-v1012-backup.Pl0rzv/基金看板.app`。
+- 正式 Windows x64 NSIS 在 Parallels Windows 10 ARM 的 x64 仿真中覆盖安装。安装器和程序版本均为 1.0.12，程序 PE machine 为 `0x8664`，Authenticode 状态为 `NotSigned`。隔离演示持仓下，倒计时递减至 1 秒后自动回到 10 秒，在剩 5 秒时点击「马上刷新」后回到 10 秒。验收后恢复常规实例。
+- macOS DMG SHA-256 为 `fc23d01287b45a3e2476d167ba040738dfae61aa60cc8bec2461ae828d8dba23`，Windows NSIS SHA-256 为 `013be283a618a9eff7a46707434e77dda0205f4159e1ccd16c562b3328f263c3`。发布核验记录在 `qa/v1.0.12-release/verification.md`。
+
 ## 2026-11-30 自选看板刷新倒计时
 
 - 自选看板页脚显示距离下次刷新还有多少秒，旁边提供「马上刷新」。按钮复用页头和快捷键的基金刷新命令，请求进行中防止重复触发。
