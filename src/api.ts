@@ -37,6 +37,9 @@ export type FundRow = {
 export type Exclusion = { reason: string; count: number };
 export type EstimateHealth = {
   marketClosure: "weekend" | "holiday" | null;
+  afterClose: boolean;
+  trading: boolean;
+  navFailedCount: number;
   freshCount: number;
   staleCount: number;
   failedCount: number;

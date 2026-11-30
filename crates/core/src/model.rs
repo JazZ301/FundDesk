@@ -136,6 +136,8 @@ pub struct Snapshot {
     pub estimate: Option<Estimate>,
     #[serde(default, with = "date", skip_serializing_if = "Option::is_none")]
     pub nav_checked_at: Option<SwiftDate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nav_history_failed: Option<bool>,
     #[serde(default, with = "date", skip_serializing_if = "Option::is_none")]
     pub estimate_checked_at: Option<SwiftDate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
