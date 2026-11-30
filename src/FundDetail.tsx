@@ -173,6 +173,7 @@ export default function FundDetail({
   const [error, setError] = useState("");
   const [loadedAt, setLoadedAt] = useState("");
   const [editing, setEditing] = useState(false);
+  const [showPositionHelp, setShowPositionHelp] = useState(false);
   const [shares, setShares] = useState("");
   const [cost, setCost] = useState("");
   const [saved, setSaved] = useState(false);
@@ -241,6 +242,7 @@ export default function FundDetail({
     setShares(row.shares != null ? String(row.shares) : "");
     setCost(row.cost != null ? String(row.cost) : "");
     setEditing(false);
+    setShowPositionHelp(false);
     setSaved(false);
   }, [row?.code]);
 
@@ -620,23 +622,14 @@ export default function FundDetail({
         </div>
 
         <section className="position-panel">
-          <header className="position-head">
-            <div>
-              <h3>本地持仓</h3>
-              <p className="hint">只保存在这台 {platformName}，可随时修改份额和单位成本</p>
-            </div>
-            <div className="position-actions">
-              {saved && <span className="saved-note">已保存</span>}
-              {!editing && (
-                <button className="primary small" onClick={() => {
-                  setShares(row?.shares != null ? String(row.shares) : "");
-                  setCost(row?.cost != null ? String(row.cost) : "");
-                  setEditing(true);
-                  setSaved(false);
-                }}>✎ 编辑持仓</button>
-              )}
-            </div>
-          </header>
+          {editing && (
+            <header className="position-head">
+              <div>
+                <h3>本地持仓</h3>
+                <p className="hint">只保存在这台 {platformName}，可随时修改份额和单位成本</p>
+              </div>
+            </header>
+          )}
           {editing ? (
             <>
               <div className="position-editor">
@@ -677,25 +670,48 @@ export default function FundDetail({
                 </div>
               </div>
             </>
-          ) : row?.shares != null && row.shares > 0 ? (
-            <div className="position-stats">
-              <PositionStat label="持有份额" value={formatMoney(row.shares, 2)} suffix="份" />
-              {!isMoney && <PositionStat label="单位成本" value={row.cost != null ? row.cost.toFixed(4) : "—"} suffix="元" />}
-              <PositionStat label="持有金额" value={row.value != null ? `¥${formatMoney(row.value)}` : "—"} />
-              <PositionStat label="持有收益" value={signedMoney(row.profit)} color={changeTone(row.profit)} />
-              {row.dayProfit != null && (
-                <PositionStat label="当日收益" value={signedMoney(row.dayProfit)} color={changeTone(row.dayProfit)} />
-              )}
-              <div className="position-latest">最近净值 {quoteDay ?? "—"}</div>
-            </div>
           ) : (
-            <div className="position-empty">
-              <span>尚未填写持有份额</span>
-              <span className="hint">最近净值 {quoteDay ?? "—"}</span>
+            <div className="position-summary">
+              <h3 title={`只保存在这台 ${platformName}`}>本地持仓</h3>
+              <div className="position-stats" tabIndex={0} role="region" aria-label="本地持仓指标">
+                {row?.shares != null && row.shares > 0 ? (
+                  <>
+                    <PositionStat label="持有份额" value={formatMoney(row.shares, 2)} suffix="份" />
+                    {!isMoney && <PositionStat label="单位成本" value={row.cost != null ? row.cost.toFixed(4) : "—"} suffix="元" />}
+                    <PositionStat label="持有金额" value={row.value != null ? `¥${formatMoney(row.value)}` : "—"} />
+                    <PositionStat label="持有收益" value={signedMoney(row.profit)} color={changeTone(row.profit)} />
+                    {row.dayProfit != null && (
+                      <PositionStat label="当日收益" value={signedMoney(row.dayProfit)} color={changeTone(row.dayProfit)} />
+                    )}
+                  </>
+                ) : <span className="hint">尚未填写持有份额</span>}
+                <span className="position-latest">最近净值 {quoteDay ?? "—"}</span>
+              </div>
+              <div className="position-actions">
+                {saved && <span className="saved-note" role="status">已保存</span>}
+                {!isMoney && (row?.shares ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    className="position-help"
+                    aria-expanded={showPositionHelp}
+                    aria-controls="position-help-note"
+                    onClick={() => setShowPositionHelp(!showPositionHelp)}
+                  >
+                    <span aria-hidden="true">{showPositionHelp ? "▾" : "▸"}</span> 收益说明
+                  </button>
+                )}
+                <button className="primary small" onClick={() => {
+                  setShares(row?.shares != null ? String(row.shares) : "");
+                  setCost(row?.cost != null ? String(row.cost) : "");
+                  setShowPositionHelp(false);
+                  setEditing(true);
+                  setSaved(false);
+                }}>✎ 编辑持仓</button>
+              </div>
             </div>
           )}
           {!isMoney && (editing || (row?.shares ?? 0) > 0) && (
-            <p className="position-precision-note">
+            <p id="position-help-note" className="position-precision-note" hidden={!editing && !showPositionHelp}>
               <strong>持有收益差异提示</strong>
               <span>单位成本只显示 4 位小数。即使两边显示的成本价相同，实际计算时保留的小数位数不同，持有收益也可能有差异。</span>
             </p>
@@ -732,7 +748,7 @@ export default function FundDetail({
 
         {error && <p className="error detail-error">{error}</p>}
 
-        <div className="detail-body">
+        <div className={tab === "observation" && row?.groups.includes("macd") ? "detail-body macd-detail-body" : "detail-body"}>
           {tab === "holdings" && (
             <section className="swift-card">
               <div className="card-title-row">
