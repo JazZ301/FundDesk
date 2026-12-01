@@ -1,0 +1,23 @@
+Signature and comment signature verified
+Trusted comment: timestamp:1796095680	file:基金看板.app.tar.gz	version:1.0.17
+Signature and comment signature verified
+Trusted comment: timestamp:1796095732	file:基金看板_1.0.17_x64-setup.exe	version:1.0.17
+正在检查“Protective Master Boot Record (MBR : 0)”的校验和…
+Protective Master Boot Record (MBR :：已验证CRC32 $12BD0364
+正在检查“GPT Header (Primary GPT Header : 1)”的校验和…
+ GPT Header (Primary GPT Header : 1)：已验证CRC32 $A2AD93F4
+正在检查“GPT Partition Data (Primary GPT Table : 2)”的校验和…
+GPT Partition Data (Primary GPT Tabl：已验证CRC32 $AD772231
+正在检查“ (Apple_Free : 3)”的校验和…
+                    (Apple_Free : 3)：已验证CRC32 $00000000
+正在检查“disk image (Apple_HFS : 4)”的校验和…
+          disk image (Apple_HFS : 4)：已验证CRC32 $055C58B1
+正在检查“GPT Partition Data (Backup GPT Table : 5)”的校验和…
+GPT Partition Data (Backup GPT Table：已验证CRC32 $AD772231
+正在检查“GPT Header (Backup GPT Header : 6)”的校验和…
+  GPT Header (Backup GPT Header : 6)：已验证CRC32 $1EB3B1B3
+已验证CRC32 $1E640062
+https://github.com/JazZ301/FundDesk/releases/tag/v1.0.17
+Verified 9 public assets, 8 SHA-256 entries, updater signatures and manifests
+a12f842aed32fa35548256d14a3caa142750534616323eec5f803d641304c239 FundDesk-1.0.17-Windows-x64-setup.exe
+26977645e97f4e4d3941a177d218c628daed0922eb5466f32f6953d0731eb3af FundDesk-1.0.17-macOS-universal.dmg

@@ -1,0 +1,4 @@
+UIA <1.0.17> ControlType.Text
+UIA <检查更新> ControlType.Button
+UPDATE <已是最新版本。>
+PASS updater current state
