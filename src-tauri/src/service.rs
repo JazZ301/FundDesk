@@ -42,8 +42,39 @@ pub struct AppState {
     pub catalog: Mutex<Option<Vec<Fund>>>,
     pub custom_futures: Mutex<Vec<CustomFutures>>,
     pub futures_order: Mutex<Vec<String>>,
-    pub shanghai_quote: Mutex<Option<IndexQuote>>,
+    pub index_quotes: Mutex<IndexRefreshView>,
+    pub index_refresh: tokio::sync::Mutex<()>,
     refresh: Mutex<BoardRefresh>,
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexRefreshView {
+    pub quotes: Vec<IndexQuote>,
+    pub checked_at: Option<String>,
+    pub failed: bool,
+    pub incomplete: bool,
+}
+
+impl IndexRefreshView {
+    pub fn record(&mut self, quotes: Vec<IndexQuote>) {
+        self.failed = quotes.is_empty();
+        self.incomplete = !self.failed && quotes.len() < MarketIndex::DISPLAY_ORDER.len();
+        if self.failed {
+            return;
+        }
+        self.quotes = MarketIndex::DISPLAY_ORDER
+            .into_iter()
+            .filter_map(|index| {
+                quotes
+                    .iter()
+                    .find(|quote| quote.index == index)
+                    .or_else(|| self.quotes.iter().find(|quote| quote.index == index))
+                    .cloned()
+            })
+            .collect();
+        self.checked_at = Some(now_text());
+    }
 }
 
 #[derive(Default)]
@@ -85,7 +116,8 @@ impl AppState {
             catalog: Mutex::new(None),
             custom_futures: Mutex::new(custom_futures),
             futures_order: Mutex::new(futures_order),
-            shanghai_quote: Mutex::new(None),
+            index_quotes: Mutex::default(),
+            index_refresh: tokio::sync::Mutex::default(),
             refresh: Mutex::default(),
         }
     }
@@ -1091,6 +1123,7 @@ pub struct FundDetailView {
     pub history: Option<FundHistory>,
     pub returns: HashMap<String, Vec<funddesk_core::market::PlotPoint>>,
     pub estimate_series: Vec<Estimate>,
+    pub estimate_failed: bool,
     pub stock_quotes: HashMap<String, StockQuote>,
     pub stock_quote_failed: bool,
     pub profile: Option<FundProfile>,
@@ -1100,7 +1133,11 @@ pub struct FundDetailView {
     pub errors: Vec<String>,
 }
 
-pub async fn fund_detail(state: &AppState, code: &str) -> Result<FundDetailView, String> {
+pub async fn fund_detail(
+    state: &AppState,
+    code: &str,
+    force: bool,
+) -> Result<FundDetailView, String> {
     let board = state.board.lock().unwrap().clone();
     let holding = board
         .holdings
@@ -1165,7 +1202,7 @@ pub async fn fund_detail(state: &AppState, code: &str) -> Result<FundDetailView,
     let estimate_key = format!("fund-estimate/{code}");
     let quotes_key = format!("stock-quotes/{code}");
     let (estimate_series, stock_quotes) = tokio::join!(
-        cached(&state.cache, &estimate_key, 90.0, async {
+        cached_with_status(&state.cache, &estimate_key, 90.0, force, async {
             if holding.fund.is_money() {
                 Ok(Vec::new())
             } else {
@@ -1179,9 +1216,9 @@ pub async fn fund_detail(state: &AppState, code: &str) -> Result<FundDetailView,
         }),
         async {
             if symbols.is_empty() {
-                Ok(HashMap::new())
+                Ok((HashMap::new(), false))
             } else {
-                cached(&state.cache, &quotes_key, 60.0, async {
+                cached_with_status(&state.cache, &quotes_key, 60.0, force, async {
                     state
                         .market
                         .stock_quotes(&symbols)
@@ -1237,6 +1274,8 @@ pub async fn fund_detail(state: &AppState, code: &str) -> Result<FundDetailView,
                 .collect::<HashMap<_, _>>()
         })
         .unwrap_or_default();
+    let (estimate_series, estimate_failed) = estimate_series.unwrap_or((Vec::new(), true));
+    let (stock_quotes, stock_quote_failed) = stock_quotes.unwrap_or((HashMap::new(), true));
     Ok(FundDetailView {
         code: code.to_string(),
         name: holding.fund.name.clone(),
@@ -1244,9 +1283,10 @@ pub async fn fund_detail(state: &AppState, code: &str) -> Result<FundDetailView,
         snapshot,
         history,
         returns,
-        estimate_series: estimate_series.unwrap_or_default(),
-        stock_quote_failed: stock_quotes.is_err() && !symbols.is_empty(),
-        stock_quotes: stock_quotes.unwrap_or_default(),
+        estimate_series,
+        estimate_failed,
+        stock_quote_failed,
+        stock_quotes,
         profile,
         disclosure: disclosure.ok(),
         managers: managers.ok(),
@@ -1277,18 +1317,35 @@ where
     T: Serialize + DeserializeOwned + Clone,
     F: Future<Output = Result<T, String>>,
 {
+    cached_with_status(cache, key, max_age_seconds, false, fetch)
+        .await
+        .map(|(value, _)| value)
+}
+
+// The second return value reports a failed fetch that fell back to a cached value.
+async fn cached_with_status<T, F>(
+    cache: &ResearchCache,
+    key: &str,
+    max_age_seconds: f64,
+    force: bool,
+    fetch: F,
+) -> Result<(T, bool), String>
+where
+    T: Serialize + DeserializeOwned + Clone,
+    F: Future<Output = Result<T, String>>,
+{
     let stored = cache.read::<T>(key);
     if let Some(cached) = &stored {
-        if cached.age_seconds(funddesk_core::cache::now_seconds()) <= max_age_seconds {
-            return Ok(cached.payload.clone());
+        if !force && cached.age_seconds(funddesk_core::cache::now_seconds()) <= max_age_seconds {
+            return Ok((cached.payload.clone(), false));
         }
     }
     match fetch.await {
         Ok(value) => {
             let _ = cache.write(key, &value);
-            Ok(value)
+            Ok((value, false))
         }
-        Err(error) => stored.map(|cached| cached.payload).ok_or(error),
+        Err(error) => stored.map(|cached| (cached.payload, true)).ok_or(error),
     }
 }
 
@@ -1782,6 +1839,53 @@ pub fn finish_refresh(state: &AppState, checked_quotes: bool) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn index_refresh_preserves_last_quotes_on_failed_and_partial_responses() {
+        let quote = |index: MarketIndex, value: i64| IndexQuote {
+            index,
+            value: Decimal::from(value),
+            change: Decimal::ZERO,
+            rate: Decimal::ZERO,
+            timestamp: "2026-12-01 11:06:00".to_string(),
+            turnover: None,
+        };
+        let full_snapshot = || {
+            MarketIndex::DISPLAY_ORDER
+                .into_iter()
+                .map(|index| quote(index, 100))
+                .collect()
+        };
+        let mut latest = IndexRefreshView::default();
+        latest.record(full_snapshot());
+        assert!(!latest.failed && !latest.incomplete);
+        let checked_at = latest.checked_at.clone();
+        assert!(checked_at.is_some());
+
+        latest.record(Vec::new());
+        assert!(latest.failed && !latest.incomplete);
+        assert_eq!(latest.checked_at, checked_at);
+        assert_eq!(latest.quotes.len(), MarketIndex::DISPLAY_ORDER.len());
+
+        latest.record(vec![quote(MarketIndex::ShanghaiComposite, 101)]);
+        assert!(!latest.failed && latest.incomplete);
+        assert_eq!(latest.quotes.len(), MarketIndex::DISPLAY_ORDER.len());
+        for datum in &latest.quotes {
+            let expected = if datum.index == MarketIndex::ShanghaiComposite {
+                101
+            } else {
+                100
+            };
+            assert_eq!(datum.value, Decimal::from(expected));
+        }
+
+        latest.record(full_snapshot());
+        assert!(!latest.failed && !latest.incomplete);
+        assert!(latest
+            .quotes
+            .iter()
+            .all(|datum| datum.value == Decimal::from(100)));
+    }
+
     fn quote_view(symbol: &str) -> FuturesQuoteView {
         FuturesQuoteView {
             instrument: symbol.to_string(),
@@ -1796,6 +1900,42 @@ mod tests {
             low: None,
             open_interest: None,
         }
+    }
+
+    #[tokio::test]
+    async fn manual_detail_refresh_bypasses_fresh_cache_and_reports_fallback() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-detail-cache-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let cache = ResearchCache::new(&directory);
+        let key = "fund-estimate/110020";
+        cache.write(key, &1).unwrap();
+
+        let cached = cached_with_status::<i32, _>(&cache, key, 90.0, false, async {
+            panic!("fresh cache should be used on open");
+        })
+        .await;
+        assert_eq!(cached, Ok((1, false)));
+
+        let fresh = cached_with_status(&cache, key, 90.0, true, async { Ok(2) }).await;
+        assert_eq!(fresh, Ok((2, false)));
+        let stored = cache.read::<i32>(key).unwrap();
+
+        let fallback = cached_with_status::<i32, _>(&cache, key, 90.0, true, async {
+            Err("offline".to_string())
+        })
+        .await;
+        assert_eq!(fallback, Ok((2, true)));
+        assert_eq!(cache.read::<i32>(key).unwrap().saved_at, stored.saved_at);
+
+        let missing = cached_with_status::<i32, _>(&cache, "missing", 90.0, true, async {
+            Err("offline".to_string())
+        })
+        .await;
+        assert_eq!(missing, Err("offline".to_string()));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -1828,7 +1968,8 @@ mod tests {
             catalog: Mutex::default(),
             custom_futures: Mutex::default(),
             futures_order: Mutex::default(),
-            shanghai_quote: Mutex::default(),
+            index_quotes: Mutex::default(),
+            index_refresh: tokio::sync::Mutex::default(),
             refresh: Mutex::default(),
         };
         let observation = FundObservation {

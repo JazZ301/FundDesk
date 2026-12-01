@@ -166,6 +166,7 @@ export default function FundDetail({
   onChanged: (view: BoardView) => void;
 }) {
   const [detail, setDetail] = useState<FundDetailData | null>(null);
+  const [detailLoading, setDetailLoading] = useState(true);
   const [tab, setTab] = useState("holdings");
   const [historyPeriod, setHistoryPeriod] = useState("近1年");
   const [returnsPeriod, setReturnsPeriod] = useState("近1年");
@@ -204,6 +205,7 @@ export default function FundDetail({
   const [targetDetail, setTargetDetail] = useState<FundDisclosure | null>(null);
   const [targetLoading, setTargetLoading] = useState(false);
   const [refreshingDisclosure, setRefreshingDisclosure] = useState(false);
+  const refreshRequest = useRef<AbortController | null>(null);
   const [selectedStock, setSelectedStock] = useState<DisclosureHolding | null>(null);
   const dragState = useRef<{
     item: string;
@@ -217,6 +219,9 @@ export default function FundDetail({
   useEffect(() => {
     let cancelled = false;
     setDetail(null);
+    setDetailLoading(true);
+    setLoadedAt("");
+    setRefreshingDisclosure(false);
     setError("");
     setShowTarget(false);
     setSelectedStock(null);
@@ -231,9 +236,14 @@ export default function FundDetail({
       })
       .catch((reason) => {
         if (!cancelled) setError(formatError(reason));
+      })
+      .finally(() => {
+        if (!cancelled) setDetailLoading(false);
       });
     return () => {
       cancelled = true;
+      refreshRequest.current?.abort();
+      refreshRequest.current = null;
     };
   }, [code]);
 
@@ -397,14 +407,17 @@ export default function FundDetail({
     const points = detail?.returns?.[returnsPeriod] ?? [];
     return points.map((point) => ({ label: chinaDay(point.time), value: point.value }));
   }, [detail, returnsPeriod]);
-  const estimateDay = estimateMarketDay ?? detail?.estimateSeries.at(-1)?.marketDay ?? "";
+  const seriesDay = detail?.estimateSeries.at(-1)?.marketDay ?? "";
+  const estimateDay = estimateMarketDay && estimateMarketDay > seriesDay ? estimateMarketDay : seriesDay;
   const estimateIntraday = useMemo(() => {
     const points = (detail?.estimateSeries ?? [])
       .filter((point) => point.marketDay === estimateDay)
       .map((point) => ({ time: point.timestamp, value: point.value }));
     if (row?.estimateValue != null && row.estimateTimestamp != null && row.estimateMarketDay === estimateDay) {
       const latest = { time: row.estimateTimestamp, value: row.estimateValue };
-      return [...points.filter((point) => point.time < latest.time), latest];
+      if (latest.time >= (points.at(-1)?.time ?? -Infinity)) {
+        return [...points.filter((point) => point.time < latest.time), latest];
+      }
     }
     return points;
   }, [detail, estimateDay, row?.estimateValue, row?.estimateTimestamp, row?.estimateMarketDay]);
@@ -425,7 +438,9 @@ export default function FundDetail({
     if (!disclosureSymbols.size) return "个股行情暂不可用";
     const quotes = [...disclosureSymbols].map((symbol) => disclosureQuotes[symbol]).filter(Boolean);
     if (detail?.stockQuoteFailed) {
-      return quotes.length ? "腾讯行情 · 刷新失败，显示上次报价" : "腾讯行情 · 刷新失败";
+      return latestQuoteTime == null
+        ? "腾讯行情 · 刷新失败"
+        : `腾讯行情 · 刷新失败，显示上次报价 ${formatDataTime(latestQuoteTime)}`;
     }
     if (!latestQuoteTime) return "正在获取个股行情…";
     const coverage = quotes.length < disclosureSymbols.size ? " · 部分报价缺失" : "";
@@ -499,19 +514,28 @@ export default function FundDetail({
   };
 
   const refreshDetail = async () => {
+    if (detailLoading || refreshRequest.current) return;
+    const request = new AbortController();
+    refreshRequest.current = request;
     setRefreshingDisclosure(true);
     try {
-      const value = await api.fundDetail(code);
+      const value = await api.fundDetail(code, true);
+      if (request.signal.aborted) return;
       setDetail(value);
       setLoadedAt(formatFetchTime());
       if (showTarget && value.disclosure?.targetCode) {
-        setTargetDetail(await api.fundDisclosure(value.disclosure.targetCode));
+        const target = await api.fundDisclosure(value.disclosure.targetCode);
+        if (request.signal.aborted) return;
+        setTargetDetail(target);
       }
       setError("");
     } catch (reason) {
-      setError(formatError(reason));
+      if (!request.signal.aborted) setError(formatError(reason));
     } finally {
-      setRefreshingDisclosure(false);
+      if (refreshRequest.current === request) {
+        refreshRequest.current = null;
+        setRefreshingDisclosure(false);
+      }
     }
   };
 
@@ -761,8 +785,7 @@ export default function FundDetail({
                 </div>
                 <div className="card-side disclosure-side">
                   <div className="card-side-line">
-                    <span>获取于 {loadedAt}</span>
-                    <button className="ghost small" disabled={refreshingDisclosure} onClick={() => void refreshDetail()}>
+                    <button className="ghost small" disabled={detailLoading || refreshingDisclosure} onClick={() => void refreshDetail()}>
                       ⟳ 刷新
                     </button>
                   </div>
@@ -805,10 +828,13 @@ export default function FundDetail({
                   <RefreshableTitle
                     title="估算分时"
                     detail={estimateDay ? `${estimateDay} · 新浪财经 · 估算净值` : "等待估算数据"}
-                    loadedAt={loadedAt}
-                    refreshing={refreshingDisclosure}
+                    loadedAt=""
+                    refreshing={detailLoading || refreshingDisclosure}
                     onRefresh={() => void refreshDetail()}
                   />
+                  {detail?.estimateFailed && (
+                    <p className="note">{estimatePoints.length ? "刷新失败，显示上次估算数据。" : "估算数据刷新失败。"}</p>
+                  )}
                   {estimatePoints.length > 0 ? (
                     <>
                       <p className="chart-readout">
@@ -840,7 +866,7 @@ export default function FundDetail({
               <RefreshableTitle
                 title={tab === "history" ? "净值走势" : "区间累计收益"}
                 loadedAt={loadedAt}
-                refreshing={refreshingDisclosure}
+                refreshing={detailLoading || refreshingDisclosure}
                 onRefresh={() => void refreshDetail()}
               />
               <div className="history-toolbar">
@@ -921,7 +947,7 @@ export default function FundDetail({
                 <RefreshableTitle
                   title="基金档案"
                   loadedAt={loadedAt}
-                  refreshing={refreshingDisclosure}
+                  refreshing={detailLoading || refreshingDisclosure}
                   onRefresh={() => void refreshDetail()}
                 />
                 <div className="profile-grid">
@@ -950,7 +976,7 @@ export default function FundDetail({
                 <RefreshableTitle
                   title="基金经理"
                   loadedAt={loadedAt}
-                  refreshing={refreshingDisclosure}
+                  refreshing={detailLoading || refreshingDisclosure}
                   onRefresh={() => void refreshDetail()}
                 />
                 {!detail?.managers?.current.length && !detail?.managers?.tenures.length && (

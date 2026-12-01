@@ -570,7 +570,7 @@ export default function FuturesView() {
     quoteRequest.current = true;
     const version = quoteVersion.current;
     if (refresh) setRefreshAt(Date.now());
-    setLoading(refresh);
+    setLoading(true);
     api
       .futuresQuotes()
       .then((value) => {
