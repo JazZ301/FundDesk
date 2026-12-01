@@ -1396,22 +1396,6 @@ export default function App() {
     return () => window.clearTimeout(handle);
   }, [notice]);
 
-  const refresh = useCallback(async () => {
-    if (requestingBoard.current) return;
-    requestingBoard.current = true;
-    setRefreshing(true);
-    try {
-      const view = await api.refreshBoard();
-      updateBoard(view);
-      setError("");
-    } catch (reason) {
-      setError(formatError(reason));
-    } finally {
-      requestingBoard.current = false;
-      setRefreshing(false);
-    }
-  }, [updateBoard]);
-
   const updateIndices = useCallback((quotes: IndexQuote[]) => {
     if (!quotes.length) {
       setIndicesFailed(true);
@@ -1435,6 +1419,24 @@ export default function App() {
       setIndicesRefreshing(false);
     }
   }, [updateIndices]);
+
+  const refresh = useCallback(async () => {
+    if (requestingBoard.current) return;
+    requestingBoard.current = true;
+    setRefreshing(true);
+    const indexRefresh = refreshIndices();
+    try {
+      const view = await api.refreshBoard();
+      updateBoard(view);
+      setError("");
+    } catch (reason) {
+      setError(formatError(reason));
+    } finally {
+      await indexRefresh;
+      requestingBoard.current = false;
+      setRefreshing(false);
+    }
+  }, [refreshIndices, updateBoard]);
 
   const refreshAsianIndices = useCallback(async () => {
     if (requestingAsian.current) return;
