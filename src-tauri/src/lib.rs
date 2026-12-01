@@ -32,38 +32,51 @@ fn board_refresh_remaining(state: State<'_, AppState>) -> Option<u64> {
 }
 
 #[tauri::command]
-async fn refresh_board(app: AppHandle) -> Result<BoardView, String> {
+async fn refresh_board(app: AppHandle) {
+    run_board_refresh(&app, true).await;
+}
+
+async fn run_board_refresh(app: &AppHandle, manual: bool) {
     let state = app.state::<AppState>();
-    if !service::try_begin_refresh(&state, false) {
-        // A background refresh is already running. Return the current view
-        // instead of surfacing an error for an ordinary manual refresh.
-        return Ok(service::bootstrap(&state).board);
+    if !service::try_begin_refresh(&state, !manual) {
+        return;
     }
-    let view = service::refresh_board(&state, true).await;
+    tokio::join!(
+        async {
+            let view = service::refresh_board(&state, manual).await;
+            let _ = app.emit("board://updated", &view);
+        },
+        refresh_indices(app),
+    );
     service::finish_refresh(&state, true);
-    let _ = app.emit("board://updated", &view);
-    update_tray(&app);
-    Ok(view)
+    update_tray(app);
 }
 
 #[tauri::command]
-async fn indices(app: AppHandle) -> Result<Vec<IndexQuote>, String> {
-    let state = app.state::<AppState>();
-    let quotes = state
-        .market
-        .indices()
-        .await
-        .map_err(|error| error.to_string())?;
-    if let Some(shanghai) = quotes
-        .iter()
-        .find(|quote| quote.index == MarketIndex::ShanghaiComposite)
-    {
-        *state.shanghai_quote.lock().unwrap() = Some(shanghai.clone());
+async fn indices(app: AppHandle, refresh: bool) {
+    if refresh {
+        refresh_indices(&app).await;
+    } else {
+        let state = app.state::<AppState>();
+        let latest = state.index_quotes.lock().unwrap();
+        let _ = app.emit("market://indices", &*latest);
     }
-    drop(state);
-    update_tray(&app);
-    let _ = app.emit("market://indices", &quotes);
-    Ok(quotes)
+}
+
+async fn refresh_indices(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let Ok(_request) = state.index_refresh.try_lock() else {
+        // The active request publishes its result for all refresh entry points.
+        drop(state.index_refresh.lock().await);
+        return;
+    };
+    let quotes = state.market.indices().await.unwrap_or_default();
+    {
+        let mut latest = state.index_quotes.lock().unwrap();
+        latest.record(quotes);
+        let _ = app.emit("market://indices", &*latest);
+    }
+    update_tray(app);
 }
 
 #[tauri::command]
@@ -436,9 +449,13 @@ fn move_detail_tab(app: AppHandle, source: String, target: String) -> Result<Boa
 }
 
 #[tauri::command]
-async fn fund_detail(app: AppHandle, code: String) -> Result<FundDetailView, String> {
+async fn fund_detail(
+    app: AppHandle,
+    code: String,
+    force: Option<bool>,
+) -> Result<FundDetailView, String> {
     let state = app.state::<AppState>();
-    service::fund_detail(&state, &code).await
+    service::fund_detail(&state, &code, force.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -783,7 +800,14 @@ fn update_tray(app: &AppHandle) {
         let items = board.menu_bar_items_value();
         let day_profit = Portfolio::new(&board, chrono::Utc::now()).day_profit();
         drop(board);
-        let quote = state.shanghai_quote.lock().unwrap().clone();
+        let quote = state
+            .index_quotes
+            .lock()
+            .unwrap()
+            .quotes
+            .iter()
+            .find(|quote| quote.index == MarketIndex::ShanghaiComposite)
+            .cloned();
         (visible, items, day_profit, quote)
     };
     let tooltip = if visible {
@@ -799,41 +823,11 @@ fn update_tray(app: &AppHandle) {
     }
 }
 
-fn start_market_loop(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        loop {
-            let quotes = {
-                let state = app.state::<AppState>();
-                state.market.indices().await
-            };
-            if let Ok(quotes) = quotes {
-                if let Some(shanghai) = quotes
-                    .iter()
-                    .find(|quote| quote.index == MarketIndex::ShanghaiComposite)
-                {
-                    let state = app.state::<AppState>();
-                    *state.shanghai_quote.lock().unwrap() = Some(shanghai.clone());
-                }
-                update_tray(&app);
-                let _ = app.emit("market://indices", &quotes);
-            }
-            tokio::time::sleep(Duration::from_secs(60)).await;
-        }
-    });
-}
-
 fn start_board_loop(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            let state = app.state::<AppState>();
-            if !service::try_begin_refresh(&state, true) {
-                continue;
-            }
-            let view = service::refresh_board(&state, false).await;
-            service::finish_refresh(&state, true);
-            let _ = app.emit("board://updated", &view);
-            update_tray(&app);
+            run_board_refresh(&app, false).await;
         }
     });
 }
@@ -909,7 +903,8 @@ pub fn run() {
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show_main(app),
                     "refresh" => {
-                        let _ = app.emit("app://refresh", ());
+                        let app = app.clone();
+                        tauri::async_runtime::spawn(async move { run_board_refresh(&app, true).await });
                     }
                     "quit" => app.exit(0),
                     _ => {}
@@ -930,7 +925,6 @@ pub fn run() {
                 restore_window_state(app.handle(), &window);
             }
             update_tray(app.handle());
-            start_market_loop(app.handle().clone());
             start_board_loop(app.handle().clone());
             Ok(())
         })

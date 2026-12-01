@@ -265,6 +265,7 @@ export type FundDetail = {
   };
   returns: Record<string, PlotPoint[]>;
   estimateSeries: Estimate[];
+  estimateFailed: boolean;
   stockQuotes: Record<string, StockQuote>;
   stockQuoteFailed: boolean;
   profile?: FundProfile;
@@ -362,6 +363,13 @@ export type FuturesIntraday = {
   sessionEnd?: number;
 };
 
+export type IndexRefresh = {
+  quotes: IndexQuote[];
+  checkedAt: string | null;
+  failed: boolean;
+  incomplete: boolean;
+};
+
 type HoldingsImportResult = {
   board: BoardView;
   report: { added: number; updated: number; unchanged: number };
@@ -379,8 +387,8 @@ export const api = {
     invoke<HoldingsImportResult>("import_holdings", { rows, overwrite }),
   bootstrap: () => invoke<Bootstrap>("bootstrap"),
   boardRefreshRemaining: () => invoke<number | null>("board_refresh_remaining"),
-  refreshBoard: () => invoke<BoardView>("refresh_board"),
-  indices: () => invoke<IndexQuote[]>("indices"),
+  refreshBoard: () => invoke<void>("refresh_board"),
+  indices: (refresh = true) => invoke<void>("indices", { refresh }),
   asianIndices: () => invoke<IndexQuote[]>("asian_indices"),
   indexTrend: (index: string) => invoke<IndexTrend>("index_trend", { index }),
   indexHistory: (index: string, months: number, force: boolean) =>
@@ -401,7 +409,7 @@ export const api = {
   setGroups: (code: string, groups: string[]) => invoke<BoardView>("set_groups", { code, groups }),
   moveDetailTab: (source: string, target: string) =>
     invoke<BoardView>("move_detail_tab", { source, target }),
-  fundDetail: (code: string) => invoke<FundDetail>("fund_detail", { code }),
+  fundDetail: (code: string, force = false) => invoke<FundDetail>("fund_detail", { code, force }),
   stockHistory: (symbol: string, range: StockHistoryRange) =>
     invoke<StockHistory>("stock_history", { symbol, range }),
   fundDisclosure: (code: string) => invoke<FundDisclosure>("fund_disclosure", { code }),

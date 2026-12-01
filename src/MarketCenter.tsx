@@ -152,15 +152,18 @@ export default function MarketCenter({
   const [flow, setFlow] = useState<FlowKind>("main");
   const [order, setOrder] = useState<"inflow" | "outflow">("inflow");
   const focusIndex = selectedIndex;
-  const shownQuery = useRef("");
-  const [data, setData] = useState<MarketCenterData | null>(null);
+  const query = category === "overview" ? category : `${category}:${period}`;
+  const [results, setResults] = useState<Record<string, {
+    data: MarketCenterData;
+    receivedAt: Partial<Record<"breadth" | "flows" | "sectors", string>>;
+  }>>({});
+  const { data, receivedAt } = results[query] ?? {};
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
   useVisibleRefresh(refreshSeconds, () => {
     if (!focusIndex && !loading) setRefreshTick((value) => value + 1);
   });
-  const [checkedAt, setCheckedAt] = useState("");
 
   useEffect(() => {
     const item = CATEGORIES.find((entry) => entry.id === category);
@@ -169,20 +172,32 @@ export default function MarketCenter({
       return;
     }
     let cancelled = false;
-    const query = `${category}:${period}`;
-    if (shownQuery.current !== query) {
-      setData(null);
-      setError("");
-    }
+    setError("");
     setLoading(true);
     api
       .marketCenter(item.api, period)
       .then((value) => {
         if (!cancelled) {
-          shownQuery.current = query;
-          setData(value);
-          setCheckedAt(formatFetchTime());
-          setError("");
+          const time = formatFetchTime();
+          setResults((previous) => {
+            const last = previous[query];
+            return {
+              ...previous,
+              [query]: {
+                data: {
+                  breadth: value.breadth ?? last?.data.breadth,
+                  flows: value.flows ?? last?.data.flows,
+                  sectors: value.sectors ?? last?.data.sectors,
+                  errors: value.errors,
+                },
+                receivedAt: {
+                  breadth: value.breadth ? time : last?.receivedAt.breadth,
+                  flows: value.flows ? time : last?.receivedAt.flows,
+                  sectors: value.sectors ? time : last?.receivedAt.sectors,
+                },
+              },
+            };
+          });
         }
       })
       .catch((reason) => {
@@ -194,7 +209,7 @@ export default function MarketCenter({
     return () => {
       cancelled = true;
     };
-  }, [category, period, refreshTick, focusIndex]);
+  }, [category, period, query, refreshTick, focusIndex]);
 
   const latestFlow = data?.flows?.points.at(-1);
   const backupFlow = data?.flows?.source?.includes("备用") ?? false;
@@ -287,7 +302,11 @@ export default function MarketCenter({
                 <div className="section-head">
                   <h3>沪深两市</h3>
                   <div className="section-actions">
-                    {checkedAt && <span className="hint">获取于 {checkedAt}</span>}
+                    {receivedAt?.breadth && <span className="hint">
+                      {(error || visibleErrors.some((message) => message.startsWith("两市统计")))
+                        ? "刷新失败 · 显示上次数据，获取于"
+                        : "获取于"} {receivedAt.breadth}
+                    </span>}
                     <button className="ghost small" disabled={loading} onClick={() => setRefreshTick((value) => value + 1)}>
                       {loading ? "刷新中…" : "⟳ 刷新"}
                     </button>
@@ -330,7 +349,11 @@ export default function MarketCenter({
                 <div className="section-head">
                   <h3>两市资金流向</h3>
                   <div className="section-actions">
-                    {checkedAt && <span className="hint">获取于 {checkedAt}</span>}
+                    {receivedAt?.flows && <span className="hint">
+                      {(error || visibleErrors.some((message) => message.startsWith("资金流")))
+                        ? "刷新失败 · 显示上次数据，获取于"
+                        : "获取于"} {receivedAt.flows}
+                    </span>}
                     <button className="ghost small" disabled={loading} onClick={() => setRefreshTick((value) => value + 1)}>
                       {loading ? "刷新中…" : "⟳ 刷新"}
                     </button>
@@ -409,7 +432,11 @@ export default function MarketCenter({
                     </p>
                   </div>
                   <div className="section-actions">
-                    {checkedAt && <span className="hint">获取于 {checkedAt}</span>}
+                    {receivedAt?.sectors && <span className="hint">
+                      {(error || visibleErrors.some((message) => message.startsWith("板块")))
+                        ? "刷新失败 · 显示上次数据，获取于"
+                        : "获取于"} {receivedAt.sectors}
+                    </span>}
                     <button className="ghost small" disabled={loading} onClick={() => setRefreshTick((value) => value + 1)}>
                       {loading ? "刷新中…" : "⟳ 刷新"}
                     </button>
