@@ -10,12 +10,12 @@ import {
   formatDataStamp,
   formatError,
   formatFetchStamp,
-  formatFetchTime,
   formatMoney,
   formatPercent,
   formatSigned,
   FundRow,
   IndexQuote,
+  IndexRefresh,
   indexTitle,
   MenuBarItem
 } from "./api";
@@ -170,11 +170,9 @@ const INDEX_TIME_ZONES: Record<string, string> = {
 };
 
 function IndexStrip({
-  indices, checkedAt, refreshing, failed, onRefresh, onSelect, selectedIndex, asianIndices, asianRefreshing, asianIncomplete
+  indexRefresh, refreshing, onRefresh, onSelect, selectedIndex, asianIndices, asianRefreshing, asianIncomplete
 }: {
-  indices: IndexQuote[];
-  checkedAt: string;
-  failed: boolean;
+  indexRefresh: IndexRefresh;
   refreshing: boolean;
   onRefresh: () => void;
   onSelect: (code: string) => void;
@@ -183,6 +181,7 @@ function IndexStrip({
   asianRefreshing?: boolean;
   asianIncomplete?: boolean;
 }) {
+  const { quotes: indices, checkedAt, failed, incomplete } = indexRefresh;
   const cards = indices.map((quote): { code: string; quote?: IndexQuote } => ({ code: quote.index, quote }));
   if (asianIndices) {
     cards.push(...ASIAN_INDEX_CODES.map((code) => ({ code, quote: asianIndices.find((quote) => quote.index === code) })));
@@ -191,15 +190,16 @@ function IndexStrip({
     <section className="panel index-panel">
       <header className="index-heading">
         <h2><Icon name="trend" />市场指数</h2>
-        {checkedAt && <time>获取于 {checkedAt}</time>}
+        {checkedAt && <time dateTime={checkedAt.replace(" ", "T") + "+08:00"}>获取于 {checkedAt.slice(checkedAt.startsWith(chinaTodayText()) ? 11 : 5)}</time>}
         {failed && <span className="index-refresh-status" role="status">{indices.length ? "刷新失败 · 显示上次行情" : "刷新失败"}</span>}
+        {incomplete && <span className="index-refresh-status" role="status">部分指数未更新</span>}
         {asianIncomplete && <span className="index-refresh-status" role="status">日韩行情未全部更新</span>}
         <button className="icon" aria-label="刷新市场指数" title="刷新市场指数" disabled={refreshing} onClick={onRefresh}>
           <Icon name="refresh" />
         </button>
       </header>
       <div className={`index-strip ${asianIndices ? "market-index-grid" : ""} ${cards.length ? "" : "placeholder"}`}>
-        {cards.length === 0 && (refreshing ? "指数行情加载中…" : "暂无指数行情")}
+        {cards.length === 0 && (refreshing || !failed ? "指数行情加载中…" : "暂无指数行情")}
         {cards.map(({ code, quote }) => (
           <button className={`index-card ${quote ? tone(quote.rate) : ""} ${selectedIndex === code ? "active" : ""}`} aria-pressed={selectedIndex === undefined ? undefined : selectedIndex === code} key={code} onClick={() => onSelect(code)}>
             <span className="index-name">{indexTitle(code)}{quote && <> <b aria-hidden="true">{quote.rate > 0 ? "↗" : quote.rate < 0 ? "↘" : "–"}</b></>}</span>
@@ -321,12 +321,10 @@ function GroupSummary({ group, rows }: { group: "macd" | "red"; rows: FundRow[] 
         <div className="summary-card primary">
           <span><Icon name="money" />组内持有金额</span>
           <strong>{formatYuan(sum("value"))}</strong>
-          <em>{holdingRows.length} 只已填写持仓</em>
         </div>
         <div className="summary-card">
           <span><Icon name="trend" />组内持有收益</span>
           <strong className={tone(sum("profit"))}>{formatYuan(sum("profit"), true)}</strong>
-          <em>按已填写成本计算</em>
         </div>
       </div>
       <div className="group-buckets" aria-label={`${title}分布`}>
@@ -1105,7 +1103,7 @@ function SettingsDialog({
                 <section className="settings-card">
                   <h3><span className="settings-icon"><Icon name="timer" /></span>自动刷新间隔</h3>
                   <p>
-                    按所选间隔自动检查自选基金。盘中估算会按此周期请求，最新净值仍沿用原有缓存周期，
+                    按所选间隔自动检查自选基金及市场指数。盘中估算会按此周期请求，最新净值仍沿用原有缓存周期，
                     避免重复下载历史数据。
                   </p>
                   <div className="segmented settings-segmented">
@@ -1276,10 +1274,8 @@ export default function App() {
   const [board, setBoard] = useState<BoardView | null>(null);
   const [booting, setBooting] = useState(true);
   const [bootAttempt, setBootAttempt] = useState(0);
-  const [indices, setIndices] = useState<IndexQuote[]>([]);
-  const [indicesCheckedAt, setIndicesCheckedAt] = useState("");
+  const [indexRefresh, setIndexRefresh] = useState<IndexRefresh>({ quotes: [], checkedAt: null, failed: false, incomplete: false });
   const [indicesRefreshing, setIndicesRefreshing] = useState(false);
-  const [indicesFailed, setIndicesFailed] = useState(false);
   const [asianIndices, setAsianIndices] = useState(readAsianIndexCache);
   const [asianRefreshing, setAsianRefreshing] = useState(false);
   const [asianIncomplete, setAsianIncomplete] = useState(false);
@@ -1396,47 +1392,34 @@ export default function App() {
     return () => window.clearTimeout(handle);
   }, [notice]);
 
-  const updateIndices = useCallback((quotes: IndexQuote[]) => {
-    if (!quotes.length) {
-      setIndicesFailed(true);
-      return;
-    }
-    setIndicesFailed(false);
-    setIndices(quotes);
-    setIndicesCheckedAt(formatFetchTime());
-  }, []);
-
   const refreshIndices = useCallback(async () => {
     if (requestingIndices.current) return;
     requestingIndices.current = true;
     setIndicesRefreshing(true);
     try {
-      updateIndices(await api.indices());
+      await api.indices();
     } catch {
-      setIndicesFailed(true);
+      setIndexRefresh((latest) => ({ ...latest, failed: true, incomplete: false }));
     } finally {
       requestingIndices.current = false;
       setIndicesRefreshing(false);
     }
-  }, [updateIndices]);
+  }, []);
 
   const refresh = useCallback(async () => {
     if (requestingBoard.current) return;
     requestingBoard.current = true;
     setRefreshing(true);
-    const indexRefresh = refreshIndices();
     try {
-      const view = await api.refreshBoard();
-      updateBoard(view);
+      await api.refreshBoard();
       setError("");
     } catch (reason) {
       setError(formatError(reason));
     } finally {
-      await indexRefresh;
       requestingBoard.current = false;
       setRefreshing(false);
     }
-  }, [refreshIndices, updateBoard]);
+  }, []);
 
   const refreshAsianIndices = useCallback(async () => {
     if (requestingAsian.current) return;
@@ -1489,30 +1472,31 @@ export default function App() {
       .finally(() => {
         if (active) setBooting(false);
       });
-    void refreshIndices();
     void refreshAsianIndices();
     return () => {
       active = false;
     };
-  }, [updateBoard, refreshIndices, refreshAsianIndices, bootAttempt]);
+  }, [updateBoard, refreshAsianIndices, bootAttempt]);
 
   useEffect(() => {
+    let active = true;
+    const indexListener = listen<IndexRefresh>("market://indices", (event) => {
+      if (active) setIndexRefresh(event.payload);
+    });
+    void indexListener.then(() => {
+      if (active) return api.indices(false);
+    }).catch(() => {
+      if (active) setIndexRefresh((latest) => ({ ...latest, failed: true, incomplete: false }));
+    });
     const pending = [
       listen<BoardView>("board://updated", (event) => updateBoard(event.payload)),
-      listen<IndexQuote[]>("market://indices", (event) => updateIndices(event.payload)),
-      listen("app://refresh", () => void refresh())
+      indexListener
     ];
     return () => {
-      pending.forEach((item) => void item.then((off) => off()));
+      active = false;
+      pending.forEach((item) => void item.then((off) => off()).catch(() => {}));
     };
-  }, [refresh, updateBoard, updateIndices]);
-
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      void refreshIndices();
-    }, 60_000);
-    return () => window.clearInterval(id);
-  }, [refreshIndices]);
+  }, [updateBoard]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -1751,9 +1735,7 @@ export default function App() {
               <SummaryCards board={board} />
             )}
             <IndexStrip
-              indices={indices}
-              checkedAt={indicesCheckedAt}
-              failed={indicesFailed}
+              indexRefresh={indexRefresh}
               refreshing={indicesRefreshing}
               onRefresh={() => void refreshIndices()}
               onSelect={(code) => {
@@ -1833,7 +1815,7 @@ export default function App() {
             onRefreshIndices={refreshMarketIndices}
             indicesRefreshing={indicesRefreshing || asianRefreshing}
             indexStrip={
-              <IndexStrip indices={indices} checkedAt={indicesCheckedAt} failed={indicesFailed}
+              <IndexStrip indexRefresh={indexRefresh}
                 asianIndices={asianIndices} asianRefreshing={asianRefreshing} asianIncomplete={asianIncomplete}
                 selectedIndex={selectedIndex} onRefresh={() => void refreshMarketIndices()}
                 refreshing={indicesRefreshing || asianRefreshing}
