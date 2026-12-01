@@ -1,0 +1,5 @@
+1.0.17
+x86_64 arm64
+MAC_SIGNATURE_OK
+0.0.0.0.0.0.7.0 | AXStaticText | title= | value=基金看板 1.0.17 | desc= | enabled=true | 1100,433,94,19
+0.0.0.0.0.0.10.0 | AXStaticText | title= | value=已是最新版本。 | desc= | enabled=true | 1100,478,77,16

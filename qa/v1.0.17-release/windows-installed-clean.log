@@ -1,0 +1,15 @@
+
+Algorithm       Hash                                                                   Path                            
+---------       ----                                                                   ----                            
+SHA256          4FA42150F68018EA06641FF5FEEC6B6804FC3C61BA963C3DD04A9394FF98EAA2       C:\users\MAC\AppData\Local\基金...
+Installer Authenticode: NotSigned
+Fixture C:\dev\funddesk-v1017-public\2645fa67-6cd5-4c30-b697-7d4d65a4a2d9 pid=7464, UIA session=1
+INITIAL {"Index":"3,651.21","Stamp":"11:35:20","Remaining":5,"Fund":817788920.0239999}
+AUTO 1 {"Index":"3,651.21","Stamp":"11:35:25","Remaining":5,"Fund":817788925.151}
+AUTO 2 {"Index":"3,651.21","Stamp":"11:35:30","Remaining":5,"Fund":817788930.31}
+AUTO 3 {"Index":"3,651.21","Stamp":"11:35:35","Remaining":5,"Fund":817788935.473}
+MANUAL 刷新 {"Index":"3,651.21","Stamp":"11:35:37","Remaining":5,"Fund":817788937.7479999}
+MANUAL 马上刷新 {"Index":"3,651.21","Stamp":"11:35:38","Remaining":5,"Fund":817788938.9460001}
+PASS Windows public app: timer, manual refresh and updater current state
+
+
