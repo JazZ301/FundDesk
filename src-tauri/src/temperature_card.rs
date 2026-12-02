@@ -9,12 +9,19 @@ use openh264::{
 };
 use rust_decimal::{prelude::ToPrimitive, Decimal};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io::Cursor, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    io::Cursor,
+    path::{Path, PathBuf},
+};
 use tauri_plugin_dialog::DialogExt;
 
 pub const DAYS: usize = 250;
 const WIDTH: usize = 1080;
 const HEIGHT: usize = 1920;
+const FPS: u32 = 24;
+const MIN_SCENE_SECONDS: u32 = 1;
+const MAX_SCENE_SECONDS: u32 = 60;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,19 +111,75 @@ pub struct CardAssets {
     day: String,
     cover: String,
     video: bool,
+    seconds_per_scene: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemperatureVideoCard {
+    code: String,
+    day: String,
+    cover: String,
 }
 
 #[tauri::command]
 pub async fn write_temperature_assets(
     folder: PathBuf,
     assets: CardAssets,
-) -> Result<PathBuf, String> {
+) -> Result<Vec<PathBuf>, String> {
     tauri::async_runtime::spawn_blocking(move || export(folder, assets))
         .await
         .map_err(|error| error.to_string())?
 }
 
-fn export(folder: PathBuf, assets: CardAssets) -> Result<PathBuf, String> {
+#[tauri::command]
+pub async fn write_temperature_video(
+    folder: PathBuf,
+    cards: Vec<TemperatureVideoCard>,
+    seconds_per_scene: u32,
+) -> Result<PathBuf, String> {
+    tauri::async_runtime::spawn_blocking(move || export_video(folder, cards, seconds_per_scene))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn create_temperature_export_folder(parent: PathBuf) -> Result<PathBuf, String> {
+    tauri::async_runtime::spawn_blocking(move || create_export_folder(&parent))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub fn open_temperature_folder(folder: PathBuf) -> Result<(), String> {
+    if !folder.is_dir() {
+        return Err("导出文件夹不存在或已被移动。".into());
+    }
+    tauri_plugin_opener::open_path(folder, None::<&str>).map_err(|error| error.to_string())
+}
+
+fn create_export_folder(parent: &Path) -> Result<PathBuf, String> {
+    if !parent.is_dir() {
+        return Err("导出位置不是有效文件夹。".into());
+    }
+    let stamp = chrono::Local::now().format("%Y-%m-%d_%H%M%S");
+    for attempt in 1..=100 {
+        let suffix = if attempt == 1 {
+            String::new()
+        } else {
+            format!("_{attempt}")
+        };
+        let folder = parent.join(format!("红利定投温度_{stamp}{suffix}"));
+        match std::fs::create_dir(&folder) {
+            Ok(()) => return Ok(folder),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("无法创建导出文件夹：{error}")),
+        }
+    }
+    Err("无法创建不重名的导出文件夹，请稍后重试。".into())
+}
+
+fn export(folder: PathBuf, assets: CardAssets) -> Result<Vec<PathBuf>, String> {
     if assets.code.len() != 6
         || !assets.code.bytes().all(|byte| byte.is_ascii_digit())
         || assets.day.len() != 10
@@ -124,24 +187,81 @@ fn export(folder: PathBuf, assets: CardAssets) -> Result<PathBuf, String> {
     {
         return Err("温度卡导出参数无效".into());
     }
+    validate_scene_seconds(assets.seconds_per_scene)?;
+    if !folder.is_dir() {
+        return Err("导出文件夹不存在或已被移动。".into());
+    }
 
     let cover = png_bytes(&assets.cover)?;
     let stem = format!("红利定投温度_{}_{}", assets.code, assets.day);
-    let output = tempfile::Builder::new()
-        .prefix(&format!("{stem}_"))
-        .tempdir_in(folder)
-        .map_err(|error| format!("无法创建导出文件夹：{error}"))?;
-    let write = |extension: &str, bytes: &[u8]| {
-        std::fs::write(output.path().join(format!("{stem}.{extension}")), bytes)
-            .map_err(|error| format!("保存 {extension} 失败：{error}"))
-    };
-
-    write("png", &cover)?;
+    let mut files = Vec::with_capacity(2);
+    let cover_path = folder.join(format!("{stem}.png"));
+    std::fs::write(&cover_path, cover).map_err(|error| format!("保存封面失败：{error}"))?;
+    files.push(cover_path);
     if assets.video {
-        let video = video(&assets.cover).map_err(|error| format!("生成 MP4 失败：{error}"))?;
-        write("mp4", &video)?;
+        let video = video(&[assets.cover], assets.seconds_per_scene)
+            .map_err(|error| format!("生成 MP4 失败：{error}"))?;
+        let video_path = folder.join(format!("{stem}.mp4"));
+        std::fs::write(&video_path, video).map_err(|error| format!("保存视频失败：{error}"))?;
+        files.push(video_path);
     }
-    Ok(output.keep())
+    Ok(files)
+}
+
+fn export_video(
+    folder: PathBuf,
+    cards: Vec<TemperatureVideoCard>,
+    seconds_per_scene: u32,
+) -> Result<PathBuf, String> {
+    if cards.is_empty() || cards.len() > 50 {
+        return Err("合并视频的基金数量无效".into());
+    }
+    validate_scene_seconds(seconds_per_scene)?;
+    if !folder.is_dir() {
+        return Err("导出文件夹不存在或已被移动。".into());
+    }
+
+    let mut codes = Vec::with_capacity(cards.len());
+    let mut covers = Vec::with_capacity(cards.len());
+    let mut latest_day = String::new();
+    for card in cards {
+        if card.code.len() != 6
+            || !card.code.bytes().all(|byte| byte.is_ascii_digit())
+            || card.day.len() != 10
+            || NaiveDate::parse_from_str(&card.day, "%Y-%m-%d").is_err()
+        {
+            return Err("温度卡视频参数无效".into());
+        }
+        if codes.contains(&card.code) {
+            return Err("合并视频包含重复基金".into());
+        }
+        png_bytes(&card.cover)?;
+        if card.day > latest_day {
+            latest_day = card.day.clone();
+        }
+        codes.push(card.code);
+        covers.push(card.cover);
+    }
+
+    let movie =
+        video(&covers, seconds_per_scene).map_err(|error| format!("合成 MP4 失败：{error}"))?;
+    let stem = if covers.len() == 1 {
+        format!("红利定投温度_{}_{}", codes[0], latest_day)
+    } else {
+        format!("红利定投温度_合集_{}只_{}", covers.len(), latest_day)
+    };
+    let path = folder.join(format!("{stem}.mp4"));
+    std::fs::write(&path, movie).map_err(|error| format!("保存视频失败：{error}"))?;
+    Ok(path)
+}
+
+fn validate_scene_seconds(seconds: u32) -> Result<(), String> {
+    if !(MIN_SCENE_SECONDS..=MAX_SCENE_SECONDS).contains(&seconds) {
+        return Err(format!(
+            "每页时长需在 {MIN_SCENE_SECONDS}–{MAX_SCENE_SECONDS} 秒之间"
+        ));
+    }
+    Ok(())
 }
 
 fn png_bytes(text: &str) -> Result<Vec<u8>, String> {
@@ -156,8 +276,10 @@ fn png_bytes(text: &str) -> Result<Vec<u8>, String> {
     bytes.ok_or_else(|| "温度卡图像尺寸或格式有误".into())
 }
 
-fn video(scene: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    const FPS: u32 = 24;
+fn video(scenes: &[String], seconds_per_scene: u32) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    if scenes.is_empty() {
+        return Err("视频缺少画面".into());
+    }
     let config = EncoderConfig::new()
         .usage_type(UsageType::ScreenContentRealTime)
         .bitrate(BitRate::from_bps(2_000_000))
@@ -176,73 +298,75 @@ fn video(scene: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     )?;
 
     let mut frame_number = 0;
-    let mut decoder = png::Decoder::new(Cursor::new(png_bytes(scene)?));
-    decoder.set_transformations(png::Transformations::normalize_to_color8());
-    let mut reader = decoder.read_info()?;
-    let mut decoded = vec![0; reader.output_buffer_size().ok_or("图像过大")?];
-    let info = reader.next_frame(&mut decoded)?;
-    let pixels = &decoded[..info.buffer_size()];
-    let rgb;
-    let data = match info.color_type {
-        png::ColorType::Rgb => pixels,
-        png::ColorType::Rgba => {
-            rgb = pixels
-                .chunks_exact(4)
-                .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
-                .collect::<Vec<_>>();
-            &rgb
-        }
-        _ => return Err("图像缺少 RGB 色彩".into()),
-    };
-    let yuv = YUVBuffer::from_rgb_source(RgbSliceU8::new(data, (WIDTH, HEIGHT)));
-    encoder.force_intra_frame();
-    for _ in 0..15 * FPS {
-        let bitstream = encoder.encode(&yuv)?;
-        let mut sample = Vec::new();
-        let (mut sps, mut pps, mut sync) = (None, None, false);
-        for layer in (0..bitstream.num_layers()).filter_map(|index| bitstream.layer(index)) {
-            for nal in (0..layer.nal_count()).filter_map(|index| layer.nal_unit(index)) {
-                let nal = nal
-                    .strip_prefix(&[0, 0, 0, 1])
-                    .or_else(|| nal.strip_prefix(&[0, 0, 1]))
-                    .ok_or("H.264 帧格式有误")?;
-                match nal.first().map(|byte| byte & 31) {
-                    Some(7) => sps = Some(nal.to_vec()),
-                    Some(8) => pps = Some(nal.to_vec()),
-                    Some(kind) => {
-                        sync |= kind == 5;
-                        sample.extend_from_slice(&(nal.len() as u32).to_be_bytes());
-                        sample.extend_from_slice(nal);
+    for scene in scenes {
+        let mut decoder = png::Decoder::new(Cursor::new(png_bytes(scene)?));
+        decoder.set_transformations(png::Transformations::normalize_to_color8());
+        let mut reader = decoder.read_info()?;
+        let mut decoded = vec![0; reader.output_buffer_size().ok_or("图像过大")?];
+        let info = reader.next_frame(&mut decoded)?;
+        let pixels = &decoded[..info.buffer_size()];
+        let rgb;
+        let data = match info.color_type {
+            png::ColorType::Rgb => pixels,
+            png::ColorType::Rgba => {
+                rgb = pixels
+                    .chunks_exact(4)
+                    .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+                    .collect::<Vec<_>>();
+                &rgb
+            }
+            _ => return Err("图像缺少 RGB 色彩".into()),
+        };
+        let yuv = YUVBuffer::from_rgb_source(RgbSliceU8::new(data, (WIDTH, HEIGHT)));
+        encoder.force_intra_frame();
+        for _ in 0..seconds_per_scene * FPS {
+            let bitstream = encoder.encode(&yuv)?;
+            let mut sample = Vec::new();
+            let (mut sps, mut pps, mut sync) = (None, None, false);
+            for layer in (0..bitstream.num_layers()).filter_map(|index| bitstream.layer(index)) {
+                for nal in (0..layer.nal_count()).filter_map(|index| layer.nal_unit(index)) {
+                    let nal = nal
+                        .strip_prefix(&[0, 0, 0, 1])
+                        .or_else(|| nal.strip_prefix(&[0, 0, 1]))
+                        .ok_or("H.264 帧格式有误")?;
+                    match nal.first().map(|byte| byte & 31) {
+                        Some(7) => sps = Some(nal.to_vec()),
+                        Some(8) => pps = Some(nal.to_vec()),
+                        Some(kind) => {
+                            sync |= kind == 5;
+                            sample.extend_from_slice(&(nal.len() as u32).to_be_bytes());
+                            sample.extend_from_slice(nal);
+                        }
+                        None => return Err("H.264 帧为空".into()),
                     }
-                    None => return Err("H.264 帧为空".into()),
                 }
             }
+            if frame_number == 0 {
+                writer.add_track(&TrackConfig {
+                    timescale: FPS,
+                    ..TrackConfig::from(AvcConfig {
+                        width: WIDTH as u16,
+                        height: HEIGHT as u16,
+                        seq_param_set: sps.ok_or("缺少 H.264 SPS")?,
+                        pic_param_set: pps.ok_or("缺少 H.264 PPS")?,
+                    })
+                })?;
+            }
+            if sample.is_empty() {
+                return Err("H.264 编码返回空帧".into());
+            }
+            writer.write_sample(
+                1,
+                &Mp4Sample {
+                    start_time: frame_number,
+                    duration: 1,
+                    rendering_offset: 0,
+                    is_sync: sync,
+                    bytes: sample.into(),
+                },
+            )?;
+            frame_number += 1;
         }
-        if frame_number == 0 {
-            writer.add_track(&TrackConfig {
-                timescale: FPS,
-                ..TrackConfig::from(AvcConfig {
-                    width: WIDTH as u16,
-                    height: HEIGHT as u16,
-                    seq_param_set: sps.ok_or("缺少 H.264 SPS")?,
-                    pic_param_set: pps.ok_or("缺少 H.264 PPS")?,
-                })
-            })?;
-        }
-        if sample.is_empty() {
-            return Err("H.264 编码返回空帧".into());
-        }
-        writer.write_sample(
-            1,
-            &Mp4Sample {
-                start_time: frame_number,
-                duration: 1,
-                rendering_offset: 0,
-                is_sync: sync,
-                bytes: sample.into(),
-            },
-        )?;
-        frame_number += 1;
     }
     writer.write_end()?;
     Ok(sink.into_inner())
@@ -310,7 +434,15 @@ mod tests {
     }
 
     #[test]
-    fn encodes_a_fifteen_second_h264_mp4_without_burned_in_subtitles() {
+    fn rejects_scene_durations_outside_supported_range() {
+        assert!(validate_scene_seconds(0).is_err());
+        assert!(validate_scene_seconds(MIN_SCENE_SECONDS).is_ok());
+        assert!(validate_scene_seconds(MAX_SCENE_SECONDS).is_ok());
+        assert!(validate_scene_seconds(MAX_SCENE_SECONDS + 1).is_err());
+    }
+
+    #[test]
+    fn encodes_a_five_second_h264_mp4_without_burned_in_subtitles() {
         let mut png = Vec::new();
         let mut encoder = png::Encoder::new(&mut png, WIDTH as u32, HEIGHT as u32);
         encoder.set_color(png::ColorType::Rgb);
@@ -320,7 +452,7 @@ mod tests {
             .write_image_data(&vec![40; WIDTH * HEIGHT * 3])
             .unwrap();
         let frame = STANDARD.encode(png);
-        let media = video(&frame).unwrap();
+        let media = video(&[frame], 5).unwrap();
         let len = media.len() as u64;
         let mut reader = mp4::Mp4Reader::read_header(Cursor::new(media), len).unwrap();
         let track = &reader.tracks()[&1];
@@ -329,8 +461,67 @@ mod tests {
             (track.width(), track.height()),
             (WIDTH as u16, HEIGHT as u16)
         );
-        assert_eq!(track.duration().as_secs(), 15);
+        assert_eq!(track.duration().as_secs(), 5);
         assert!(reader.read_sample(1, 1).unwrap().unwrap().is_sync);
+    }
+
+    #[test]
+    fn combines_multiple_cards_into_one_continuous_video() {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, WIDTH as u32, HEIGHT as u32);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&vec![40; WIDTH * HEIGHT * 3])
+            .unwrap();
+        let frame = STANDARD.encode(png);
+        let media = video(&[frame.clone(), frame], 4).unwrap();
+        let len = media.len() as u64;
+        let mut reader = mp4::Mp4Reader::read_header(Cursor::new(media), len).unwrap();
+        let track = &reader.tracks()[&1];
+        assert_eq!(track.duration().as_secs(), 8);
+        assert!(reader.read_sample(1, 1).unwrap().unwrap().is_sync);
+        assert!(reader.read_sample(1, 4 * FPS + 1).unwrap().unwrap().is_sync);
+    }
+
+    #[test]
+    fn exports_one_collection_video_for_multiple_cards() {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, WIDTH as u32, HEIGHT as u32);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&vec![40; WIDTH * HEIGHT * 3])
+            .unwrap();
+        let cover = STANDARD.encode(png);
+        let folder = tempfile::tempdir().unwrap();
+        let path = export_video(
+            folder.path().to_path_buf(),
+            vec![
+                TemperatureVideoCard {
+                    code: "008163".into(),
+                    day: "2026-11-30".into(),
+                    cover: cover.clone(),
+                },
+                TemperatureVideoCard {
+                    code: "012708".into(),
+                    day: "2026-12-01".into(),
+                    cover,
+                },
+            ],
+            5,
+        )
+        .unwrap();
+        assert_eq!(
+            path.file_name().unwrap().to_string_lossy(),
+            "红利定投温度_合集_2只_2026-12-01.mp4"
+        );
+        let media = std::fs::read(&path).unwrap();
+        let len = media.len() as u64;
+        let reader = mp4::Mp4Reader::read_header(Cursor::new(media), len).unwrap();
+        assert_eq!(reader.tracks()[&1].duration().as_secs(), 10);
     }
 
     #[test]
@@ -351,23 +542,77 @@ mod tests {
                 day: "2026-11-30".into(),
                 cover: STANDARD.encode(png),
                 video: true,
+                seconds_per_scene: 5,
             },
         )
         .unwrap();
-        let extensions = std::fs::read_dir(output)
-            .unwrap()
-            .map(|entry| {
-                entry
-                    .unwrap()
-                    .path()
-                    .extension()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned()
-            })
+        let extensions = output
+            .iter()
+            .map(|path| path.extension().unwrap().to_string_lossy().into_owned())
             .collect::<Vec<_>>();
         assert!(extensions.contains(&"png".to_string()));
         assert!(extensions.contains(&"mp4".to_string()));
         assert_eq!(extensions.len(), 2);
+        assert!(output
+            .iter()
+            .all(|path| path.parent() == Some(folder.path())));
+    }
+
+    #[test]
+    fn creates_one_unique_batch_folder_for_multiple_cards() {
+        let parent = tempfile::tempdir().unwrap();
+        let output = create_export_folder(parent.path()).unwrap();
+        assert!(output.starts_with(parent.path()));
+        assert!(output.is_dir());
+        let second = create_export_folder(parent.path()).unwrap();
+        assert_ne!(output, second);
+        assert!(second.is_dir());
+    }
+
+    #[test]
+    fn writes_multiple_cards_into_the_same_folder() {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, WIDTH as u32, HEIGHT as u32);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&vec![40; WIDTH * HEIGHT * 3])
+            .unwrap();
+        let cover = STANDARD.encode(png);
+        let parent = tempfile::tempdir().unwrap();
+        let folder = create_export_folder(parent.path()).unwrap();
+        let first = export(
+            folder.clone(),
+            CardAssets {
+                code: "008163".into(),
+                day: "2026-11-30".into(),
+                cover: cover.clone(),
+                video: false,
+                seconds_per_scene: 5,
+            },
+        )
+        .unwrap();
+        let second = export(
+            folder.clone(),
+            CardAssets {
+                code: "012708".into(),
+                day: "2026-11-30".into(),
+                cover,
+                video: false,
+                seconds_per_scene: 5,
+            },
+        )
+        .unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(second.len(), 1);
+        assert_eq!(first[0].parent(), Some(folder.as_path()));
+        assert_eq!(second[0].parent(), Some(folder.as_path()));
+        let names = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(names.len(), 2);
+        assert_eq!(parent.path().read_dir().unwrap().count(), 1);
     }
 }

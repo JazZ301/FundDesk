@@ -563,6 +563,35 @@ fn show_main(app: &AppHandle) {
     }
 }
 
+fn hide_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        save_window_state(app, &window);
+        let _ = window.hide();
+    }
+    #[cfg(target_os = "macos")]
+    let _ = app.hide();
+    trace("hide_main");
+}
+
+#[cfg(target_os = "macos")]
+fn toggle_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let visible = window.is_visible().unwrap_or(false);
+        let focused = window.is_focused().unwrap_or(false);
+        trace(&format!("toggle_main visible={visible} focused={focused}"));
+        if visible && focused {
+            hide_main(app);
+            return;
+        }
+    }
+    show_main(app);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn toggle_main(app: &AppHandle) {
+    show_main(app);
+}
+
 fn trace(message: &str) {
     let directory = std::env::var_os("FUND_DESK_DATA_DIR")
         .map(std::path::PathBuf::from)
@@ -894,7 +923,10 @@ pub fn run() {
             fund_detail,
             fund_temperature,
             temperature_card::choose_temperature_folder,
+            temperature_card::create_temperature_export_folder,
             temperature_card::write_temperature_assets,
+            temperature_card::write_temperature_video,
+            temperature_card::open_temperature_folder,
             red_index_poster::choose_red_index_poster_folder,
             red_index_poster::write_red_index_posters,
             stock_history,
@@ -941,7 +973,7 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        show_main(tray.app_handle());
+                        toggle_main(tray.app_handle());
                     }
                 });
 
