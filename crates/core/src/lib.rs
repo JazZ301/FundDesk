@@ -10,6 +10,7 @@ pub mod metrics;
 pub mod model;
 pub mod observation;
 pub mod provider;
+pub mod red_index;
 pub mod research;
 pub mod scheduler;
 pub mod search;

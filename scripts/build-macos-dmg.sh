@@ -25,6 +25,8 @@ if [ ! -f "$TAURI_SIGNING_PRIVATE_KEY" ] && ! printf '%s' "$TAURI_SIGNING_PRIVAT
   exit 1
 fi
 
+# The macOS 27.2 SDK can strip Rust proc-macro metadata from host dylibs.
+export CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-none}"
 pnpm tauri build --target "$TARGET" --bundles app
 
 if [ "$IDENTITY" = "-" ]; then

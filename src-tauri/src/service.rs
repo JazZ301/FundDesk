@@ -17,6 +17,7 @@ use funddesk_core::model::{
 };
 use funddesk_core::observation::{self, ObservationInput};
 use funddesk_core::provider::now_text;
+use funddesk_core::red_index::RedIndexBoard;
 use funddesk_core::research::{
     FundDisclosure, FundHistory, FundManagerHistory, FundProfile, HistoryPeriod,
 };
@@ -119,6 +120,79 @@ impl AppState {
             index_quotes: Mutex::default(),
             index_refresh: tokio::sync::Mutex::default(),
             refresh: Mutex::default(),
+        }
+    }
+}
+
+const RED_INDEX_CACHE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+
+fn red_index_cache_path(state: &AppState) -> std::path::PathBuf {
+    state.storage.directory().join("research-v1/red-index.json")
+}
+
+fn read_red_index_cache(state: &AppState) -> Option<(RedIndexBoard, Duration)> {
+    let path = red_index_cache_path(state);
+    let age = std::fs::metadata(&path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.elapsed().ok())
+        .unwrap_or(Duration::MAX);
+    let data = std::fs::read(path).ok()?;
+    let board = serde_json::from_slice(&data).ok()?;
+    Some((board, age))
+}
+
+fn write_red_index_cache(state: &AppState, board: &RedIndexBoard) {
+    let path = red_index_cache_path(state);
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let Ok(data) = serde_json::to_vec_pretty(board) else {
+        return;
+    };
+    let temp = path.with_extension("json.tmp");
+    if std::fs::write(&temp, data).is_ok() {
+        let _ = std::fs::rename(temp, path);
+    }
+}
+
+pub async fn red_index_valuation(state: &AppState, force: bool) -> Result<RedIndexBoard, String> {
+    let cached = read_red_index_cache(state);
+    if !force {
+        if let Some((board, _age)) = cached
+            .as_ref()
+            .filter(|(_, age)| *age < RED_INDEX_CACHE_TTL)
+        {
+            return Ok(board.clone());
+        }
+    }
+    match state.market.red_index_board().await {
+        Ok(mut board) => {
+            if let Some((cached_board, _)) = cached.as_ref() {
+                for index in &cached_board.indices {
+                    if !board.indices.iter().any(|item| item.code == index.code) {
+                        board.indices.push(index.clone());
+                        board
+                            .warnings
+                            .push(format!("{}本次刷新失败，显示上次数据", index.name));
+                    }
+                }
+            }
+            write_red_index_cache(state, &board);
+            Ok(board)
+        }
+        Err(error) => {
+            if let Some((mut board, _)) = cached {
+                board
+                    .warnings
+                    .push(format!("刷新失败，显示上次数据：{error}"));
+                Ok(board)
+            } else {
+                Err(error.to_string())
+            }
         }
     }
 }
@@ -1131,6 +1205,62 @@ pub struct FundDetailView {
     pub managers: Option<FundManagerHistory>,
     pub observation: Option<FundObservation>,
     pub errors: Vec<String>,
+}
+
+pub async fn fund_temperature(
+    state: &AppState,
+    code: &str,
+    force: bool,
+) -> Result<crate::temperature_card::TemperatureCard, String> {
+    use crate::temperature_card::{self, TemperatureCard};
+    use funddesk_core::clock::latest_trading_day;
+
+    let fund = state
+        .board
+        .lock()
+        .unwrap()
+        .holdings
+        .iter()
+        .find(|holding| holding.id() == code && holding.group_values().contains(&FundGroup::Red))
+        .map(|holding| holding.fund.clone())
+        .ok_or_else(|| "基金不在红利观察分组".to_string())?;
+    let now = chrono::Utc::now();
+    let today = day(now);
+    let expected_day = latest_trading_day(now);
+    if fund.is_money() {
+        return Ok(TemperatureCard {
+            expected_day,
+            reading: None,
+            message: Some("该基金使用万份收益口径，无法计算净值温度".into()),
+        });
+    }
+
+    let key = format!("fund-history/{code}");
+    let (history, refresh_failed) = cached_with_status(&state.cache, &key, 120.0, force, async {
+        let history = state
+            .market
+            .fund_history(&fund)
+            .await
+            .map_err(|error| error.to_string())?;
+        if history.is_degraded() {
+            return Err("完整历史净值暂不可用".into());
+        }
+        Ok(history)
+    })
+    .await?;
+
+    let (reading, message) = match temperature_card::reading(&history.navs, &today) {
+        Ok(reading) => (
+            Some(reading),
+            refresh_failed.then(|| "净值刷新失败 · 显示最近缓存".into()),
+        ),
+        Err(reason) => (None, Some(reason.into())),
+    };
+    Ok(TemperatureCard {
+        expected_day,
+        reading,
+        message,
+    })
 }
 
 pub async fn fund_detail(

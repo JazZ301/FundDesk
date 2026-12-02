@@ -236,6 +236,72 @@ export type RedValuation = {
   relativeAdvice?: string;
 };
 
+export type RedPercentiles = {
+  oneYear?: number;
+  fiveYear?: number;
+  tenYear?: number;
+};
+
+export type RedIndexPoint = {
+  day: string;
+  close: number;
+  pe?: number;
+  spread?: number;
+};
+
+export type RedIndexValuation = {
+  code: string;
+  name: string;
+  asOf: string;
+  historyStart: string;
+  tenYearComplete: boolean;
+  close?: number;
+  changePct?: number;
+  pe?: number;
+  pb?: number;
+  pbPercentile?: number;
+  dividendYield?: number;
+  spread?: number;
+  bondYield?: number;
+  pePercentiles: RedPercentiles;
+  spreadPercentiles: RedPercentiles;
+  ma250Deviation?: number;
+  ma250Percentile?: number;
+  pricePosition?: number;
+  pricePositionPercentile?: number;
+  return52w?: number;
+  drawdown52w?: number;
+  high52w?: number;
+  low52w?: number;
+  temperature?: number;
+  temperatureLabel: string;
+  temperatureCoverage: number;
+  pbSource?: string;
+  dividendSource?: string;
+  history: RedIndexPoint[];
+};
+
+export type RedIndexBoard = {
+  asOf: string;
+  updatedAt: string;
+  bondYield?: number;
+  source: string;
+  indices: RedIndexValuation[];
+  warnings: string[];
+};
+
+export type RedIndexPosterAssets = {
+  name: string;
+  code: string;
+  day: string;
+  cover: string;
+};
+
+export type RedIndexPosterBatch = {
+  folder: string;
+  files: string[];
+};
+
 export type FundObservation = {
   updatedDay: string;
   source: string;
@@ -250,6 +316,28 @@ export type ManagerTenure = {
   since?: string;
   end?: string;
   rate?: number;
+};
+
+export type TemperatureReading = {
+  temperature: number;
+  navDay: string;
+  windowStart: string;
+  rate: number;
+  fromHigh: number;
+  source: string;
+};
+
+export type TemperatureCard = {
+  expectedDay: string;
+  reading: TemperatureReading | null;
+  message: string | null;
+};
+
+export type TemperatureAssets = {
+  code: string;
+  day: string;
+  cover: string;
+  video: boolean;
 };
 
 export type FundDetail = {
@@ -390,6 +478,8 @@ export const api = {
   refreshBoard: () => invoke<void>("refresh_board"),
   indices: (refresh = true) => invoke<void>("indices", { refresh }),
   asianIndices: () => invoke<IndexQuote[]>("asian_indices"),
+  redIndexValuation: (force = false) =>
+    invoke<RedIndexBoard>("red_index_valuation", { force }),
   indexTrend: (index: string) => invoke<IndexTrend>("index_trend", { index }),
   indexHistory: (index: string, months: number, force: boolean) =>
     invoke<Nav[]>("index_history", { index, months, force }),
@@ -409,6 +499,14 @@ export const api = {
   setGroups: (code: string, groups: string[]) => invoke<BoardView>("set_groups", { code, groups }),
   moveDetailTab: (source: string, target: string) =>
     invoke<BoardView>("move_detail_tab", { source, target }),
+  fundTemperature: (code: string, force = false) =>
+    invoke<TemperatureCard>("fund_temperature", { code, force }),
+  chooseTemperatureFolder: () => invoke<string | null>("choose_temperature_folder"),
+  writeTemperatureAssets: (folder: string, assets: TemperatureAssets) =>
+    invoke<string>("write_temperature_assets", { folder, assets }),
+  chooseRedIndexPosterFolder: () => invoke<string | null>("choose_red_index_poster_folder"),
+  writeRedIndexPosters: (folder: string, assets: RedIndexPosterAssets[]) =>
+    invoke<RedIndexPosterBatch>("write_red_index_posters", { folder, assets }),
   fundDetail: (code: string, force = false) => invoke<FundDetail>("fund_detail", { code, force }),
   stockHistory: (symbol: string, range: StockHistoryRange) =>
     invoke<StockHistory>("stock_history", { symbol, range }),

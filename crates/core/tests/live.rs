@@ -74,6 +74,25 @@ async fn live_fund_endpoints() {
 
 #[tokio::test]
 #[ignore]
+async fn live_red_index_valuation() {
+    let client = client();
+    let board = client.red_index_board().await.unwrap();
+    assert_eq!(board.indices.len(), 4);
+    assert!(board.bond_yield.is_some());
+    let low_vol = board
+        .indices
+        .iter()
+        .find(|index| index.code == "H30269")
+        .unwrap();
+    assert!(low_vol.pe.unwrap() > 0.0);
+    assert!(low_vol.dividend_yield.unwrap() > 0.0);
+    assert!(low_vol.spread.unwrap() > 0.0);
+    assert!(low_vol.pe_percentiles.ten_year.unwrap() >= 0.0);
+    assert!(low_vol.pb.is_some());
+}
+
+#[tokio::test]
+#[ignore]
 async fn live_market_endpoints() {
     let client = client();
     let indices = client.indices().await.unwrap();
