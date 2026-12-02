@@ -12,7 +12,13 @@
 - 温度卡：090010 为 66°、常规观察；008163 为 91°、暂停定投。单只导出实际生成 1080×1920 PNG 和 H.264 MP4，视频为 1080×1920、24 fps、15.000 秒、仅视频流。证据在 `qa/2026-12-02-v1.0.18-release/`。
 - Windows x64 NSIS 本地包：`release/FundDesk-1.0.18-local-Windows-x64-setup.exe`，SHA-256 `ace36eb53d08c0f78526be56f6a20cd03517605f8169bfd162df6e9d749cddfd`，产品版本 1.0.18、PE machine `0x8664`、`NotSigned`。在 Parallels Windows 10 ARM 的 x64 仿真中覆盖安装，确认安装目录含 `THIRD_PARTY_NOTICES.md` 和 `LICENSE`；红利指数四指数值、温度卡 66°、版本与更新状态、免责声明均通过。该本地包未带 updater 签名，公开包由标签流程重建。
 - macOS 27.2 SDK 构建保留 `CARGO_PROFILE_RELEASE_STRIP=none` 默认值，避免 Rust proc-macro 元数据被剥离。
-- 待完成：提交并推送 `v1.0.18` 标签、等待 GitHub 发布流程、核对公开资产和双端公开包；核验后在本节补充正式发布结论。
+- `v1.0.18` 已公开发布：<https://github.com/JazZ301/FundDesk/releases/tag/v1.0.18>，Release ID `465826396`，发布时间为北京时间 2026-12-02 12:45。发布提交 `143303a5793b9ada6b045534e4f003f1280ea333`，标签 `v1.0.18` 指向同一提交，远端 `main` 已同步。
+- 发布流程 `46810428768` 的 meta、test-core、macOS bundle、Windows bundle 和 publish 五项全部成功；主分支构建流程 `46810421827` 的测试及双端 bundle 全部成功。
+- 下载 9 个公开资产，8 项 SHA-256 全部匹配；3 份更新清单均声明 1.0.18，线上 `latest` 指向 v1.0.18。macOS updater 归档和 Windows 安装包的 minisign 文件签名及 trusted comment 均验证通过；macOS 归档版本为 1.0.18，DMG `hdiutil verify` 通过。
+- macOS universal DMG SHA-256 `9a1773c3cc45724334b60f81f23dbcb98d08adb0c8a82698e3d02df100ab95b4`。已从公开 DMG 覆盖安装 `/Applications/基金看板.app`，确认版本 1.0.18、`x86_64 arm64` 双架构、ad-hoc 签名有效，资源目录含许可文件。包未经过 Apple 公证；本地 1.0.18 构建备份在 `~/Library/Application Support/FundDeskDesktop/app-backup.local-1.0.18.20261202-125234`。
+- Windows x64 NSIS SHA-256 `f53dd114c1062c9baf31522bb08ef437b94020f5adf6fa3a266556e871ff11fe`。已在 Parallels Windows 10 ARM 的 x64 仿真环境安装公开包，确认产品版本 1.0.18、PE machine `0x8664`、Authenticode `NotSigned`，安装目录含 `THIRD_PARTY_NOTICES.md` 和 `LICENSE`。红利指数四指数值、温度卡、版本、检查更新和免责声明均通过；截图在 `qa/2026-12-02-v1.0.18-release/windows-public/`。
+- macOS 公开包沿用此前本地安装版的同版本内容；本地安装版已实测红利指数、海报导出、温度卡 PNG + MP4、基金详情联动和检查更新。Windows 公开包已完整重跑同一组界面检查。两端 GUI 验收均使用虚构持仓，结束后恢复常规数据目录/安装版。
+- 未覆盖：macOS 公开 DMG 的二次 GUI 重跑（版本、架构、签名和资源已核对，功能与本地 1.0.18 构建同源）；深色模式和窄窗口像素级检查；H.264 专利许可仍沿用“本机源码编码 + BSD 声明 + 风险提示”的边界，未取得专利池许可。
 
 ## 2026-12-01 红利指数估值观察
 
