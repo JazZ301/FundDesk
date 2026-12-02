@@ -1,12 +1,23 @@
 # FundDesk（基金看板）交接
 
+## 2026-12-03 v1.0.19 正式发布验收
+
+- `v1.0.19` 已公开发布：<https://github.com/JazZ301/FundDesk/releases/tag/v1.0.19>，Release ID `466607694`，发布时间为北京时间 2026-12-03 00:40。发布提交 `7b067f0da889940ce58f1e5fb1e8eb2f38df5561`，annotated tag `v1.0.19` 指向同一提交，远端 `main` 已同步。
+- 发布流程 `46926549818` 的 meta、test-core、macOS bundle、Windows bundle 和 publish 五项全部成功；主分支构建 `46926530136` 的 test-core 与双端 bundle 全部成功。
+- 下载 9 个公开资产，`SHA256SUMS.txt` 中 8 项全部匹配；3 份更新清单均声明 1.0.19，线上 `latest` 指向 v1.0.19。macOS updater 归档和 Windows 安装包的 minisign 文件签名及 trusted comment 均验证通过。
+- macOS universal DMG SHA-256 `23a63e436a5a984f2dca020c59eddd6990d2d24644532ab7dadd4ef1ebedce32`，`hdiutil verify` 通过；App 为 1.0.19、`x86_64 arm64`、ad-hoc 签名，许可资源随包。已从公开 DMG 覆盖安装 `/Applications/基金看板.app`，旧安装备份在 `~/Library/Application Support/FundDeskDesktop/app-backup.public-1.0.18.20261203-004130`。
+- macOS 公开包用隔离虚构持仓实测：三只红利基金复选正常，默认每页 5 秒、3 页 15 秒；改为 6 秒后生成 3 张 1080×1920 PNG 和 1 个 18.000 秒合并 MP4，抽帧顺序、同一批次目录和“打开文件夹”均通过；菜单栏点击可收起和恢复主窗口；设置显示 1.0.19，检查更新为“已是最新版本”。验收后恢复常规数据实例。
+- Windows x64 NSIS SHA-256 `16ca330478601da2dc6b9754017afb8a69abdd4af4f544b4b7fd6e3c02af76ca`，安装器与程序均为 `NotSigned`。在 Parallels Windows 10 ARM 的 x64 仿真中安装公开包，程序版本 1.0.19、PE machine `0x8664`、许可资源齐全；实测取消一只后导出 2 张封面、打开资源管理器、全选后以 6 秒生成 3 张 PNG + 1 个 18.000 秒合并 MP4，设置页检查更新为“已是最新版本”。验收后已重启常规安装版。
+- 发布验收记录在 `qa/2026-12-03-v1.0.19-release/verification.md`，包含双端截图、导出的封面/视频、三帧联系图和菜单栏切换 trace。
+- 未覆盖：Windows 原生 x64 硬件（仅 ARM 虚拟机 x64 仿真）、Apple 公证、深色模式和窄窗口像素级检查。
+
 ## 2026-12-03 v1.0.19 发布准备
 
 - `v1.0.19` 汇总温度卡多选导出、单批次目录与「打开文件夹」、多只基金合并为一个 MP4、每页默认 5 秒且可调 1–60 秒，以及 macOS 菜单栏点击切换主窗口。
 - 版本已统一为 1.0.19：`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 和 `Cargo.lock` 中的 `funddesk` 包一致；新增 `release-notes/v1.0.19.md`。
 - README、使用指南和移动端基线已同步到 1.0.19；使用指南中的 macOS/Windows 安装包校验文件名已更新，并移除温度卡功能的“本地开发版”边界。
 - 发布前验证：`cargo fmt --all -- --check` 通过；`cargo test --workspace --locked` 为 114 通过、4 项按配置忽略；`pnpm build` 通过，仅保留已知的 Vite 大包警告；`git diff --check` 通过。
-- 待标签流程重建成公开包后，执行 9 个资产哈希、更新清单、minisign 签名、双架构/PE 版本核验，以及 macOS 和 Windows x64 仿真的公开安装包实机验收。
+- 公开标签流程和双端公开安装包实机验收已完成，详细结果见上节。
 
 ## 2026-12-02 温度卡多选、单视频合并与页时长
 
@@ -20,7 +31,7 @@
 - macOS universal 安装版用 3 只虚构红利基金实测：弹窗默认显示每页 5 秒、共 15 秒；改为 6 秒后总时长变为 18 秒。导出仅生成 3 张 1080×1920 PNG 和 1 个 `红利定投温度_合集_3只_2026-12-02.mp4`；视频为 1080×1920、24 fps、18.000 秒、无音轨。抽取 1/7/13 秒画面依次显示 A/B/C；「打开文件夹」实际打开 Finder 到该目录。
 - macOS 本地包：`release/FundDesk-1.0.18-local-temperature-duration-macOS-universal.dmg`，SHA-256 `f6cf0b911a095cc2167b87171fa30d6974a7726d2c4ea664b0a3c7b59dd30c8a`，universal、ad-hoc 签名、未公证。已覆盖安装 `/Applications/基金看板.app`，旧版备份在 `~/Library/Application Support/FundDeskDesktop/app-backup.temperature-duration.20261203-001645`。
 - Windows x64 NSIS：`release/FundDesk-1.0.18-local-temperature-duration-Windows-x64-setup.exe`，SHA-256 `150ae39f715663e356881d98ea2c47ee8362db18f8c38158fa6697e6efb93c98`，安装器 `NotSigned`。在 Parallels Windows 10 ARM 的 x64 仿真中静默覆盖安装，安装后 `funddesk.exe` 版本 1.0.18、PE machine `0x8664`；UI Automation 实测默认每页 5 秒，全选后仅生成 3 张封面 + 1 个 15 秒 MP4，且「打开文件夹」打开资源管理器到对应批次目录。
-- README 和使用指南已写明本地开发版支持复选、同一目录、单视频合并、每页默认 5 秒可调 1–60 秒和「打开文件夹」。公开 `v1.0.18` 不含本次改动；当前本地包基于未提交工作树，同时包含此前菜单栏点击切换改动。对外发布前需升版本并重新跑双端发布流程。
+- README 和使用指南已写明支持复选、同一目录、单视频合并、每页默认 5 秒可调 1–60 秒和「打开文件夹」。公开 `v1.0.18` 不含本次改动；这些改动已随 `v1.0.19` 正式发布。
 - 未覆盖：Windows 原生 x64 硬件（仅 ARM 虚拟机 x64 仿真）、Apple 公证、窄窗口像素级检查。
 
 ## 2026-12-02 菜单栏点击切换主窗口
@@ -29,7 +40,7 @@
 - macOS 托盘左键改为切换：主窗口可见且为当前焦点窗口时，保存窗口状态、隐藏窗口并调用 `app.hide()` 释放焦点；窗口已隐藏，或可见但已退到其他应用后面时，仍调用 `show_main` 打开并聚焦。托盘菜单「打开看板」、Dock/LaunchServices 重新打开仍只显示窗口，不参与收起逻辑。
 - 验证：安装本地 universal 构建后，用真实鼠标点击菜单栏「上证」区域：前台窗口时窗口数 1 → 0、`frontmost=false`；再次点击 0 → 1 并聚焦；Chrome 在前台、基金看板窗口可见但失焦时点击，记录 `focused=false` 后正常聚焦；隐藏后 `open` 应用可恢复；窗口关闭按钮仍隐藏主窗口并保留菜单栏。
 - 本地安装包：`release/FundDesk-1.0.18-local-menu-toggle-macOS-universal.dmg`，SHA-256 `e4099c77bbcc05f57cb63ea0f65951dcf7ab38233cd2d674241bbd698a62f67a`，universal、ad-hoc 签名、未公证。
-- 使用指南和 README 已说明菜单栏点击为切换显示。该修复目前已安装到 `/Applications/基金看板.app` 的本地 1.0.18 构建；公开 `v1.0.18` 尚未包含，如需对外分发应另发补丁版本。
+- 使用指南和 README 已说明菜单栏点击为切换显示。公开 `v1.0.18` 尚未包含该修复，现已随 `v1.0.19` 正式发布。
 
 ## 2026-12-02 v1.0.18 发布准备与本地验收
 
