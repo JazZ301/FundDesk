@@ -1,13 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 import Modal from "./Modal";
-import { api, formatError, type FundRow, type TemperatureCard, type TemperatureReading } from "./api";
+import {
+  api,
+  formatError,
+  type FundRow,
+  type TemperatureCard,
+  type TemperatureReading,
+  type TemperatureVideoCard
+} from "./api";
 
 type FundIdentity = Pick<FundRow, "code" | "name">;
 type CardEntry = TemperatureCard | { error: string };
-type ExportMode = "video" | "batch";
+type ExportMode = "cover" | "video";
 
 const WIDTH = 1080;
 const HEIGHT = 1920;
+const DEFAULT_PAGE_SECONDS = 5;
+const MIN_PAGE_SECONDS = 1;
+const MAX_PAGE_SECONDS = 60;
 const bands = [
   { start: 0, color: "#60e89a", label: "按计划定投" },
   { start: 30, color: "#ffd16d", label: "常规观察" },
@@ -110,6 +120,23 @@ function imageData(fund: FundIdentity, reading: TemperatureReading) {
   return canvas.toDataURL("image/png").split(",", 2)[1];
 }
 
+function entryStatus(entry?: CardEntry) {
+  if (!entry) return "读取中…";
+  if ("error" in entry) return "暂不可用";
+  if (!entry.reading) return entry.message ?? "暂无温度";
+  if (entry.reading.navDay < entry.expectedDay) {
+    return `${entry.reading.temperature}° · 等待 ${entry.expectedDay}`;
+  }
+  return `${entry.reading.temperature}°`;
+}
+
+function normalizePageSeconds(value: string) {
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed)
+    ? Math.min(MAX_PAGE_SECONDS, Math.max(MIN_PAGE_SECONDS, parsed))
+    : DEFAULT_PAGE_SECONDS;
+}
+
 export default function TemperatureCardDialog({
   funds,
   initialCode,
@@ -121,11 +148,16 @@ export default function TemperatureCardDialog({
 }) {
   const batch = !initialCode;
   const [selected, setSelected] = useState(initialCode || funds[0]?.code || "");
+  const [pageSecondsInput, setPageSecondsInput] = useState(String(DEFAULT_PAGE_SECONDS));
+  const [checkedCodes, setCheckedCodes] = useState<Set<string>>(
+    () => new Set(batch ? funds.map(({ code }) => code) : initialCode ? [initialCode] : [])
+  );
   const [entries, setEntries] = useState<Record<string, CardEntry>>({});
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
+  const [exportedFolder, setExportedFolder] = useState("");
   const exporting = useRef(false);
   const canvas = useRef<HTMLCanvasElement>(null);
 
@@ -157,6 +189,14 @@ export default function TemperatureCardDialog({
     return card && "reading" in card && card.reading && card.reading.navDay >= card.expectedDay
       ? [{ fund: item, reading: card.reading }] : [];
   });
+  const videoReady = funds.flatMap((item) => {
+    const card = entries[item.code];
+    return card && "reading" in card && card.reading
+      ? [{ fund: item, reading: card.reading }] : [];
+  });
+  const coverTargets = ready.filter(({ fund }) => checkedCodes.has(fund.code));
+  const videoTargets = videoReady.filter(({ fund }) => checkedCodes.has(fund.code));
+  const pageSeconds = normalizePageSeconds(pageSecondsInput);
 
   useEffect(() => {
     if (canvas.current && fund && reading) paint(canvas.current, fund, reading);
@@ -164,35 +204,89 @@ export default function TemperatureCardDialog({
 
   const exportAssets = async (mode: ExportMode) => {
     if (exporting.current) return;
-    const targets = mode === "batch" ? ready : fund && reading ? [{ fund, reading }] : [];
+    const targets = mode === "cover"
+      ? coverTargets
+      : batch
+        ? videoTargets
+        : fund && reading
+          ? [{ fund, reading }]
+          : [];
     if (!targets.length) return;
     exporting.current = true;
     setBusy(true);
     setStatus("");
+    setExportedFolder("");
     try {
-      const folder = await api.chooseTemperatureFolder();
-      if (!folder) return;
+      const parent = await api.chooseTemperatureFolder();
+      if (!parent) return;
+      const folder = await api.createTemperatureExportFolder(parent);
       const failures: string[] = [];
+      if (mode === "video" && batch) {
+        const cards: TemperatureVideoCard[] = [];
+        for (const [index, target] of targets.entries()) {
+          const { fund, reading } = target;
+          const cover = imageData(fund, reading);
+          setStatus(`正在保存封面 ${index + 1}/${targets.length}：${fund.name}…`);
+          try {
+            await api.writeTemperatureAssets(folder, {
+              code: fund.code,
+              day: reading.navDay,
+              cover,
+              video: false,
+              secondsPerScene: pageSeconds
+            });
+            cards.push({ code: fund.code, day: reading.navDay, cover });
+          } catch (error) {
+            failures.push(`${fund.name}：${formatError(error)}`);
+          }
+        }
+        if (!cards.length) {
+          setStatus(["导出失败", ...failures].join("\n"));
+          return;
+        }
+        setExportedFolder(folder);
+        setStatus(`正在合成 1 个视频（${cards.length} 只基金，共 ${cards.length * pageSeconds} 秒）…`);
+        try {
+          await api.writeTemperatureVideo(folder, cards, pageSeconds);
+          setStatus([
+            `已导出 ${cards.length} 张封面，并合成 1 个 ${cards.length * pageSeconds} 秒视频至 ${folder}`,
+            ...failures
+          ].join("\n"));
+        } catch (error) {
+          setStatus([
+            `已导出 ${cards.length} 张封面，但视频合成失败：${formatError(error)}`,
+            ...failures
+          ].join("\n"));
+        }
+        return;
+      }
+
       let succeeded = 0;
-      for (const target of targets) {
+      for (const [index, target] of targets.entries()) {
         const { fund, reading } = target;
-        if (mode !== "video") setStatus(`正在保存 ${fund.name}…`);
-        else setStatus("正在生成 15 秒视频…");
+        setStatus(mode === "cover"
+          ? `正在保存封面 ${index + 1}/${targets.length}：${fund.name}…`
+          : `正在生成视频 ${index + 1}/${targets.length}：${fund.name}…`);
         try {
           await api.writeTemperatureAssets(folder, {
             code: fund.code,
             day: reading.navDay,
             cover: imageData(fund, reading),
-            video: mode === "video"
+            video: mode === "video",
+            secondsPerScene: pageSeconds
           });
           succeeded += 1;
         } catch (error) {
           failures.push(`${fund.name}：${formatError(error)}`);
         }
       }
+      if (succeeded) setExportedFolder(folder);
+      const result = mode === "cover"
+        ? `已导出 ${succeeded} 只基金的封面`
+        : `已导出 ${succeeded} 只基金的视频（每页 ${pageSeconds} 秒）`;
       setStatus([
         succeeded
-          ? `已导出 ${succeeded} 只基金的${mode === "batch" ? "封面" : "视频"}至 ${folder}`
+          ? `${result}至 ${folder}`
           : "导出失败",
         ...failures
       ].join("\n"));
@@ -201,6 +295,15 @@ export default function TemperatureCardDialog({
     } finally {
       exporting.current = false;
       setBusy(false);
+    }
+  };
+
+  const openExportedFolder = async () => {
+    if (!exportedFolder) return;
+    try {
+      await api.openTemperatureFolder(exportedFolder);
+    } catch (error) {
+      setStatus((current) => [current, formatError(error)].filter(Boolean).join("\n"));
     }
   };
 
@@ -222,12 +325,56 @@ export default function TemperatureCardDialog({
         </div>
         <div className="temperature-controls">
           {batch && (
-            <label className="temperature-field">
-              选择基金
-              <select className="select" value={selected} disabled={busy} onChange={(event) => setSelected(event.target.value)}>
-                {funds.map(({ code, name }) => <option key={code} value={code}>{name} · {code}</option>)}
-              </select>
-            </label>
+            <>
+              <label className="temperature-field">
+                预览基金
+                <select className="select" value={selected} disabled={busy} onChange={(event) => setSelected(event.target.value)}>
+                  {funds.map(({ code, name }) => <option key={code} value={code}>{name} · {code}</option>)}
+                </select>
+              </label>
+              <div className="temperature-selection">
+                <div className="temperature-selection-head">
+                  <strong>导出基金</strong>
+                  <span>已选 {videoTargets.length} 只 · 封面可导 {coverTargets.length}/{ready.length}</span>
+                </div>
+                <div className="temperature-fund-list">
+                  {funds.map(({ code, name }) => {
+                    const item = entries[code];
+                    const available = Boolean(item && "reading" in item && item.reading);
+                    return (
+                      <div key={code} className={`temperature-fund${code === selected ? " current" : ""}`}>
+                        <input
+                          id={`temperature-fund-${code}`}
+                          type="checkbox"
+                          checked={available && checkedCodes.has(code)}
+                          disabled={loading || busy || !available}
+                          onChange={(event) => {
+                            const checked = event.target.checked;
+                            setCheckedCodes((current) => {
+                              const next = new Set(current);
+                              if (checked) next.add(code);
+                              else next.delete(code);
+                              return next;
+                            });
+                          }}
+                        />
+                        <label htmlFor={`temperature-fund-${code}`}>
+                          <strong>{name}</strong>
+                          <span>{code}</span>
+                          <em>{entryStatus(item)}</em>
+                        </label>
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="temperature-selection-actions">
+                  <button type="button" className="link" disabled={loading || busy || !videoReady.length}
+                    onClick={() => setCheckedCodes(new Set(videoReady.map(({ fund }) => fund.code)))}>全选</button>
+                  <button type="button" className="link" disabled={loading || busy || !checkedCodes.size}
+                    onClick={() => setCheckedCodes(new Set())}>清空</button>
+                </div>
+              </div>
+            </>
           )}
           <div className="temperature-actions">
             <button className="ghost" disabled={loading || busy} onClick={() => {
@@ -235,11 +382,13 @@ export default function TemperatureCardDialog({
               setRevision(revision + 1);
             }}>刷新净值</button>
             {batch && (
-              <button className="primary" disabled={loading || busy || ready.length === 0}
-                onClick={() => void exportAssets("batch")}>批量导出封面（{ready.length}/{funds.length}）</button>
+              <button className="primary" disabled={loading || busy || coverTargets.length === 0}
+                onClick={() => void exportAssets("cover")}>批量导出封面（{coverTargets.length}/{ready.length}）</button>
             )}
           </div>
-          {batch && !loading && ready.length < funds.length && <p className="temperature-meta">批量导出涵盖最新净值已到齐且温度可计算的基金。</p>}
+          {batch && !loading && (
+            <p className="temperature-meta">封面只导出最新净值已到齐的基金；下方「导出」会把勾选基金按列表顺序合成为一个视频，每只 {pageSeconds} 秒。</p>
+          )}
           {reading && (
             <>
               <p className="temperature-meta">
@@ -253,8 +402,45 @@ export default function TemperatureCardDialog({
                 说明
                 <textarea key={`${selected}-${reading.navDay}`} readOnly value={copy} rows={5} />
               </label>
+            </>
+          )}
+          {(batch || reading) && (
+            <>
+              <div className="temperature-video-options">
+                <label>
+                  <span>每页显示</span>
+                  <input
+                    type="number"
+                    min={MIN_PAGE_SECONDS}
+                    max={MAX_PAGE_SECONDS}
+                    step={1}
+                    inputMode="numeric"
+                    aria-label="每页显示时长（秒）"
+                    value={pageSecondsInput}
+                    disabled={busy}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      if (/^\d{0,2}$/.test(value)) setPageSecondsInput(value);
+                    }}
+                    onBlur={() => setPageSecondsInput(String(pageSeconds))}
+                  />
+                  <span>秒</span>
+                </label>
+                <span className="temperature-meta">
+                  {batch
+                    ? `${videoTargets.length} 页，共 ${videoTargets.length * pageSeconds} 秒`
+                    : `1 页，共 ${pageSeconds} 秒`}
+                </span>
+              </div>
               <div className="temperature-actions">
-                <button className="primary" disabled={busy} onClick={() => void exportAssets("video")}>导出</button>
+                <button className="primary"
+                  disabled={loading || busy || (batch ? videoTargets.length === 0 : !reading)}
+                  onClick={() => void exportAssets("video")}>导出</button>
+                {batch && videoTargets.length > 0 && (
+                  <span className="temperature-meta">
+                    {videoTargets.length} 张封面 + 1 个 {videoTargets.length * pageSeconds} 秒合并视频
+                  </span>
+                )}
               </div>
             </>
           )}
@@ -264,6 +450,11 @@ export default function TemperatureCardDialog({
             <p>0–29° 按计划定投，30–69° 常规观察，70–89° 减少定投，90–100° 暂停定投。分档用于个人定投记录。</p>
           </details>
           <div role="status" className="temperature-meta temperature-status">{status}</div>
+          {exportedFolder && (
+            <div className="temperature-actions">
+              <button className="ghost" disabled={busy} onClick={() => void openExportedFolder()}>打开文件夹</button>
+            </div>
+          )}
         </div>
       </div>
     </Modal>

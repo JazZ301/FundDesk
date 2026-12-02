@@ -338,7 +338,10 @@ export type TemperatureAssets = {
   day: string;
   cover: string;
   video: boolean;
+  secondsPerScene: number;
 };
+
+export type TemperatureVideoCard = Pick<TemperatureAssets, "code" | "day" | "cover">;
 
 export type FundDetail = {
   code: string;
@@ -502,8 +505,14 @@ export const api = {
   fundTemperature: (code: string, force = false) =>
     invoke<TemperatureCard>("fund_temperature", { code, force }),
   chooseTemperatureFolder: () => invoke<string | null>("choose_temperature_folder"),
+  createTemperatureExportFolder: (parent: string) =>
+    invoke<string>("create_temperature_export_folder", { parent }),
   writeTemperatureAssets: (folder: string, assets: TemperatureAssets) =>
-    invoke<string>("write_temperature_assets", { folder, assets }),
+    invoke<string[]>("write_temperature_assets", { folder, assets }),
+  writeTemperatureVideo: (folder: string, cards: TemperatureVideoCard[], secondsPerScene: number) =>
+    invoke<string>("write_temperature_video", { folder, cards, secondsPerScene }),
+  openTemperatureFolder: (folder: string) =>
+    invoke<void>("open_temperature_folder", { folder }),
   chooseRedIndexPosterFolder: () => invoke<string | null>("choose_red_index_poster_folder"),
   writeRedIndexPosters: (folder: string, assets: RedIndexPosterAssets[]) =>
     invoke<RedIndexPosterBatch>("write_red_index_posters", { folder, assets }),

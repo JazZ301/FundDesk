@@ -1,5 +1,36 @@
 # FundDesk（基金看板）交接
 
+## 2026-12-03 v1.0.19 发布准备
+
+- `v1.0.19` 汇总温度卡多选导出、单批次目录与「打开文件夹」、多只基金合并为一个 MP4、每页默认 5 秒且可调 1–60 秒，以及 macOS 菜单栏点击切换主窗口。
+- 版本已统一为 1.0.19：`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 和 `Cargo.lock` 中的 `funddesk` 包一致；新增 `release-notes/v1.0.19.md`。
+- README、使用指南和移动端基线已同步到 1.0.19；使用指南中的 macOS/Windows 安装包校验文件名已更新，并移除温度卡功能的“本地开发版”边界。
+- 发布前验证：`cargo fmt --all -- --check` 通过；`cargo test --workspace --locked` 为 114 通过、4 项按配置忽略；`pnpm build` 通过，仅保留已知的 Vite 大包警告；`git diff --check` 通过。
+- 待标签流程重建成公开包后，执行 9 个资产哈希、更新清单、minisign 签名、双架构/PE 版本核验，以及 macOS 和 Windows x64 仿真的公开安装包实机验收。
+
+## 2026-12-02 温度卡多选、单视频合并与页时长
+
+- 用户反馈批量封面会为每只基金各建一个文件夹，且无法选择导出对象。现「批量生成温度卡」增加「导出基金」复选列表，默认勾选全部可计算温度的基金，可逐只勾选、全选或清空；「预览基金」仍单独用于切换左侧卡片。
+- 用户随后明确要求视频不能按基金分别生成，而是合成为一个文件；又指出每页节奏应在开发前先确认。现「批量导出封面」仍只处理已勾选且最新净值已到齐的基金；下方「导出」先保存每只基金的封面 PNG，再把全部勾选且已有温度的基金按列表顺序合成一个无字幕 MP4。
+- 视频导出新增「每页显示」秒数输入，默认 5 秒，允许 1–60 秒整数；总时长为所选时长 × 勾选基金数量。单只基金视频也使用同一设置。
+- 两次操作都在用户选择的父目录下新建唯一的 `红利定投温度_YYYY-MM-DD_HHMMSS` 批次目录。多只基金的视频命名为 `红利定投温度_合集_N只_日期.mp4`；只选 1 只时沿用单基金命名。
+- 后端新增 `create_temperature_export_folder`、`write_temperature_video` 和 `open_temperature_folder`。目录创建使用原子 `create_dir` 并在同一秒重名时追加序号；`write_temperature_assets` 写入已有批次目录并返回实际文件路径；`write_temperature_video` 校验每张 1080×1920 PNG 与 1–60 秒时长，在同一个 H.264 编码流中按场景强制关键帧后顺序写入。导出成功后显示「打开文件夹」。
+- 验证：`cargo fmt --all -- --check`、`cargo test --workspace --locked`（114 通过、4 项按配置忽略）、`pnpm build` 和 `git diff --check` 通过。新增回归覆盖多张卡片连续编码、场景边界关键帧、时长上下限、双卡 8 秒视频和合集命名。
+- 前端 Mock 回归使用 5 只虚构基金验证：默认每页 5 秒；取消 1 只后仅导出 2 张封面；清空后按钮禁用；改为 6 秒后全选，写 4 张封面并只调用一次合并视频接口，生成 24 秒视频任务。
+- macOS universal 安装版用 3 只虚构红利基金实测：弹窗默认显示每页 5 秒、共 15 秒；改为 6 秒后总时长变为 18 秒。导出仅生成 3 张 1080×1920 PNG 和 1 个 `红利定投温度_合集_3只_2026-12-02.mp4`；视频为 1080×1920、24 fps、18.000 秒、无音轨。抽取 1/7/13 秒画面依次显示 A/B/C；「打开文件夹」实际打开 Finder 到该目录。
+- macOS 本地包：`release/FundDesk-1.0.18-local-temperature-duration-macOS-universal.dmg`，SHA-256 `f6cf0b911a095cc2167b87171fa30d6974a7726d2c4ea664b0a3c7b59dd30c8a`，universal、ad-hoc 签名、未公证。已覆盖安装 `/Applications/基金看板.app`，旧版备份在 `~/Library/Application Support/FundDeskDesktop/app-backup.temperature-duration.20261203-001645`。
+- Windows x64 NSIS：`release/FundDesk-1.0.18-local-temperature-duration-Windows-x64-setup.exe`，SHA-256 `150ae39f715663e356881d98ea2c47ee8362db18f8c38158fa6697e6efb93c98`，安装器 `NotSigned`。在 Parallels Windows 10 ARM 的 x64 仿真中静默覆盖安装，安装后 `funddesk.exe` 版本 1.0.18、PE machine `0x8664`；UI Automation 实测默认每页 5 秒，全选后仅生成 3 张封面 + 1 个 15 秒 MP4，且「打开文件夹」打开资源管理器到对应批次目录。
+- README 和使用指南已写明本地开发版支持复选、同一目录、单视频合并、每页默认 5 秒可调 1–60 秒和「打开文件夹」。公开 `v1.0.18` 不含本次改动；当前本地包基于未提交工作树，同时包含此前菜单栏点击切换改动。对外发布前需升版本并重新跑双端发布流程。
+- 未覆盖：Windows 原生 x64 硬件（仅 ARM 虚拟机 x64 仿真）、Apple 公证、窄窗口像素级检查。
+
+## 2026-12-02 菜单栏点击切换主窗口
+
+- 用户反馈点击菜单栏上证报价后，主窗口仍占着前台。原因是左侧点击托盘图标一直调用 `show_main`，即使窗口已经在前台也只会再次聚焦。
+- macOS 托盘左键改为切换：主窗口可见且为当前焦点窗口时，保存窗口状态、隐藏窗口并调用 `app.hide()` 释放焦点；窗口已隐藏，或可见但已退到其他应用后面时，仍调用 `show_main` 打开并聚焦。托盘菜单「打开看板」、Dock/LaunchServices 重新打开仍只显示窗口，不参与收起逻辑。
+- 验证：安装本地 universal 构建后，用真实鼠标点击菜单栏「上证」区域：前台窗口时窗口数 1 → 0、`frontmost=false`；再次点击 0 → 1 并聚焦；Chrome 在前台、基金看板窗口可见但失焦时点击，记录 `focused=false` 后正常聚焦；隐藏后 `open` 应用可恢复；窗口关闭按钮仍隐藏主窗口并保留菜单栏。
+- 本地安装包：`release/FundDesk-1.0.18-local-menu-toggle-macOS-universal.dmg`，SHA-256 `e4099c77bbcc05f57cb63ea0f65951dcf7ab38233cd2d674241bbd698a62f67a`，universal、ad-hoc 签名、未公证。
+- 使用指南和 README 已说明菜单栏点击为切换显示。该修复目前已安装到 `/Applications/基金看板.app` 的本地 1.0.18 构建；公开 `v1.0.18` 尚未包含，如需对外分发应另发补丁版本。
+
 ## 2026-12-02 v1.0.18 发布准备与本地验收
 
 - `v1.0.18` 汇总两组已完成的开发功能：红利观察四指数估值与海报导出；红利观察行菜单定投温度卡、批量封面与单只 PNG + 15 秒无声 MP4。
