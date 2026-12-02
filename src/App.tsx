@@ -20,6 +20,8 @@ import {
   MenuBarItem
 } from "./api";
 import FundDetail from "./FundDetail";
+import TemperatureCardDialog from "./TemperatureCard";
+import { RedIndexPanel } from "./RedIndexPanel";
 import MarketCenter from "./MarketCenter";
 import { useVisibleRefresh } from "./useVisibleRefresh";
 import FuturesView from "./Futures";
@@ -646,7 +648,8 @@ function FundTable({
   group,
   emptyState,
   onRemoveFund,
-  onSetGroups
+  onSetGroups,
+  onTemperature
 }: {
   board: BoardView;
   rows: FundRow[];
@@ -662,6 +665,7 @@ function FundTable({
   emptyState?: ReactNode;
   onRemoveFund: (row: FundRow) => void;
   onSetGroups: (row: FundRow, groups: FundGroup[]) => void;
+  onTemperature?: (code: string) => void;
 }) {
   const columns = board.visibleColumns;
   const [dragColumn, setDragColumn] = useState<string | null>(null);
@@ -856,6 +860,12 @@ function FundTable({
             onSelect(contextMenu.row.code);
             setContextMenu(null);
           }}>查看基金详情</button>
+          {onTemperature && (
+            <button role="menuitem" onClick={() => {
+              onTemperature(contextMenu.row.code);
+              setContextMenu(null);
+            }}>生成温度卡</button>
+          )}
           <div className="context-menu-separator" role="separator" />
           <p className="context-menu-label">分组</p>
           {FUND_GROUPS.map((item) => {
@@ -1222,6 +1232,10 @@ function SettingsDialog({
                   可能存在延迟、缺失、口径差异或错误。本软件不对数据的准确性、完整性和及时性作出保证，亦不承担因使用
                   这些数据而产生的责任。请以基金公司、交易所等官方披露为准，谨慎参考。
                 </p>
+                <p>
+                  第三方组件与数据来源许可说明见安装目录中的 THIRD_PARTY_NOTICES.md。温度卡视频使用 BSD-2-Clause
+                  许可的 OpenH264 在本机编码；H.264 专利许可需按实际分发场景自行评估。
+                </p>
               </section>
             )}
             {error && <p className="error">{error}</p>}
@@ -1287,6 +1301,13 @@ export default function App() {
   const [indexOpenedFromBoard, setIndexOpenedFromBoard] = useState(false);
   const [detailCode, setDetailCode] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [temperatureDialog, setTemperatureDialog] = useState<{ funds: Pick<FundRow, "code" | "name">[]; initialCode: string } | null>(null);
+  const openTemperature = (initialCode = "") => {
+    const funds = (board?.rows ?? [])
+      .filter((row) => row.groups.includes("red"))
+      .map(({ code, name }) => ({ code, name }));
+    if (funds.length) setTemperatureDialog((current) => current ?? { funds, initialCode });
+  };
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
   const guideButtonRef = useRef<HTMLButtonElement>(null);
@@ -1716,6 +1737,10 @@ export default function App() {
                 <Icon name="refresh" />{refreshing ? "刷新中…" : "刷新"}
               </button>
             )}
+            {showBoard && section === "red" && (
+              <button className="ghost" disabled={!board.rows.some((row) => row.groups.includes("red"))}
+                onClick={() => openTemperature()}>批量生成温度卡</button>
+            )}
             {showBoard && <button className="primary" onClick={(event) => { event.currentTarget.focus(); setAddOpen(true); }}><Icon name="add" />添加基金</button>}
           </div>
         </header>}
@@ -1765,6 +1790,7 @@ export default function App() {
               onError={setError}
               group={section === "macd" ? "macd" : section === "red" ? "red" : null}
               emptyState={emptyState}
+              onTemperature={section === "red" ? openTemperature : undefined}
               onRemoveFund={(row) => {
                 if (!window.confirm(`将从自选中移除 ${row.name} 及本地持仓。`)) return;
                 api.removeFund(row.code).then(updateBoard).catch((reason) => setError(formatError(reason)));
@@ -1776,6 +1802,7 @@ export default function App() {
                   .catch((reason) => setError(formatError(reason)));
               }}
             />
+            {section === "red" && <RedIndexPanel />}
             <footer className="table-foot">
               <span>
                 <span
@@ -1828,6 +1855,9 @@ export default function App() {
         )}
       </main>
 
+      {temperatureDialog && (
+        <TemperatureCardDialog {...temperatureDialog} onClose={() => setTemperatureDialog(null)} />
+      )}
       {addOpen && (
         <AddFundModal
           existing={existing}

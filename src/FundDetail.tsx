@@ -21,6 +21,7 @@ import {
 } from "./api";
 import { MacdObservation } from "./MacdObservation";
 import { RedObservation } from "./RedObservation";
+import { RedIndexPanel, indexForFund } from "./RedIndexPanel";
 import StockDetail from "./StockDetail";
 import { EstimateIntradayChart, LineChart } from "./chart";
 
@@ -1025,6 +1026,9 @@ export default function FundDetail({
                   source={observation.source}
                   updatedDay={observation.updatedDay}
                 />
+              )}
+              {row?.groups.includes("red") && (
+                <RedIndexPanel compact fundName={row.name} initialCode={indexForFund(row.name)} />
               )}
               {Boolean(observation?.metrics.length) && (
                 <div className="observation-metrics">

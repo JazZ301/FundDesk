@@ -5,6 +5,7 @@ edition = "2021"
 license = "MIT"
 
 [dependencies]
+calamine = "0.39"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 encoding_rs = "0.8"
