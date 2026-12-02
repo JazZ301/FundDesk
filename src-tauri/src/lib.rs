@@ -1,4 +1,6 @@
+mod red_index_poster;
 mod service;
+mod temperature_card;
 #[cfg(target_os = "macos")]
 mod tray_quotes;
 
@@ -86,6 +88,14 @@ async fn asian_indices(state: State<'_, AppState>) -> Result<Vec<IndexQuote>, St
         return Err("暂未取得日韩指数报价".to_string());
     }
     Ok(quotes)
+}
+
+#[tauri::command]
+async fn red_index_valuation(
+    state: State<'_, AppState>,
+    force: bool,
+) -> Result<funddesk_core::red_index::RedIndexBoard, String> {
+    service::red_index_valuation(&state, force).await
 }
 
 #[derive(serde::Serialize)]
@@ -446,6 +456,15 @@ fn move_detail_tab(app: AppHandle, source: String, target: String) -> Result<Boa
     let view = service::move_detail_tab(&state, &source, &target)?;
     let _ = app.emit("board://updated", &view);
     Ok(view)
+}
+
+#[tauri::command]
+async fn fund_temperature(
+    app: AppHandle,
+    code: String,
+    force: bool,
+) -> Result<temperature_card::TemperatureCard, String> {
+    service::fund_temperature(&app.state::<AppState>(), &code, force).await
 }
 
 #[tauri::command]
@@ -849,6 +868,7 @@ pub fn run() {
             board_refresh_remaining,
             indices,
             asian_indices,
+            red_index_valuation,
             index_trend,
             index_history,
             search_funds,
@@ -872,6 +892,11 @@ pub fn run() {
             set_groups,
             move_detail_tab,
             fund_detail,
+            fund_temperature,
+            temperature_card::choose_temperature_folder,
+            temperature_card::write_temperature_assets,
+            red_index_poster::choose_red_index_poster_folder,
+            red_index_poster::write_red_index_posters,
             stock_history,
             fund_disclosure,
             market_center,
