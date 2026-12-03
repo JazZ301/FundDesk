@@ -25,5 +25,5 @@ if errorlevel 1 exit /b 1
 if not "%WINDOWS_CERT_THUMBPRINT%"=="" del tauri.signing.conf.json
 
 if not exist release mkdir release
-for %%F in ("target\x86_64-pc-windows-msvc\release\bundle\nsis\*-setup.exe") do copy /Y "%%~fF" "release\" >nul
+for %%F in ("target\x86_64-pc-windows-msvc\release\bundle\nsis\*-setup.exe") do powershell -NoProfile -Command "Copy-Item -LiteralPath '%%~fF' -Destination 'release' -Force" >nul
 echo Installer created in %CD%\release

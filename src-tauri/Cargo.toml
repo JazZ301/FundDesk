@@ -1,6 +1,6 @@
 [package]
 name = "funddesk"
-version = "1.0.19"
+version = "1.0.20"
 description = "FundDesk（基金看板）"
 edition = "2021"
 license = "MIT"

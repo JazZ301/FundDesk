@@ -1,7 +1,7 @@
 use crate::clock::shanghai;
 use crate::provider::{read_response, MarketClient, ProviderError};
 use calamine::{open_workbook_auto_from_rs, Data, Reader};
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
 use futures::future::join_all;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -17,6 +17,10 @@ const TEN_YEAR_CURVE: &str = "2c9081e50a2f9606010a3068cae70001";
 
 const PERF_START: &str = "20140101";
 const BOND_START: &str = "2015-01-01";
+const RSI_PERIOD: usize = 14;
+const RSI_ENTRY: f64 = 40.0;
+const RSI_EXIT: f64 = 70.0;
+const RSI_START: &str = "20190101";
 
 #[derive(Clone, Copy)]
 struct IndexSpec {
@@ -72,6 +76,42 @@ pub struct RedIndexPoint {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RedIndexRsiPoint {
+    pub day: String,
+    pub close: f64,
+    pub rsi: f64,
+    #[serde(default)]
+    pub provisional: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedIndexRsiSignal {
+    pub day: String,
+    pub action: String,
+    pub rsi: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RedIndexRsiBacktest {
+    pub start: String,
+    pub end: String,
+    pub price_only: bool,
+    pub annualized: f64,
+    pub buy_hold_annualized: f64,
+    pub max_drawdown: f64,
+    pub buy_hold_max_drawdown: f64,
+    pub rounds: usize,
+    pub win_rate: f64,
+    pub time_in_market: f64,
+    pub open_position: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_return: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RedIndexValuation {
     pub code: String,
     pub name: String,
@@ -120,6 +160,20 @@ pub struct RedIndexValuation {
     pub pb_source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dividend_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rsi: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rsi_as_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rsi_zone: Option<String>,
+    #[serde(default)]
+    pub rsi_provisional: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rsi_history: Vec<RedIndexRsiPoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rsi_signals: Vec<RedIndexRsiSignal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rsi_backtest: Option<RedIndexRsiBacktest>,
     #[serde(default)]
     pub history: Vec<RedIndexPoint>,
 }
@@ -143,6 +197,51 @@ struct PerfRow {
     close: f64,
     change_pct: f64,
     pe: f64,
+}
+
+#[derive(Clone, Debug)]
+struct CloseRow {
+    day: String,
+    close: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+struct PerfSeries {
+    rows: Vec<PerfRow>,
+    closes: Vec<CloseRow>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RsiAction {
+    Layout,
+    TakeProfit,
+}
+
+impl RsiAction {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Layout => "layout",
+            Self::TakeProfit => "takeProfit",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct WeeklyClose {
+    day: String,
+    close: f64,
+    complete: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct RsiSnapshot {
+    current: Option<f64>,
+    as_of: Option<String>,
+    zone: Option<&'static str>,
+    provisional: bool,
+    history: Vec<RedIndexRsiPoint>,
+    signals: Vec<RedIndexRsiSignal>,
+    backtest: Option<RedIndexRsiBacktest>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -237,7 +336,7 @@ impl MarketClient {
         let mut indices = Vec::new();
         for (position, spec) in INDICES.iter().enumerate() {
             let perf = perf_results[position].as_ref().map_err(Clone::clone);
-            let Ok(rows) = perf else {
+            let Ok(series) = perf else {
                 warnings.push(format!("{}：{}", spec.name, perf.err().unwrap_or_default()));
                 continue;
             };
@@ -258,7 +357,14 @@ impl MarketClient {
             if indicator.dp1.is_none() && indicator.dp2.is_none() {
                 warnings.push(format!("{}：官方股息率暂未取得", spec.name));
             }
-            indices.push(build_index(spec, rows, &indicator, &danjuan, &bond));
+            indices.push(build_index(
+                spec,
+                &series.rows,
+                &series.closes,
+                &indicator,
+                &danjuan,
+                &bond,
+            ));
         }
         if indices.is_empty() {
             return Err(ProviderError::Parse("红利指数数据全部获取失败".to_string()));
@@ -282,7 +388,7 @@ impl MarketClient {
         })
     }
 
-    async fn fetch_perf(&self, code: &str, start: &str, end: &str) -> Result<Vec<PerfRow>, String> {
+    async fn fetch_perf(&self, code: &str, start: &str, end: &str) -> Result<PerfSeries, String> {
         let response = self
             .http()
             .get(CSINDEX_PERF)
@@ -299,13 +405,24 @@ impl MarketClient {
         let parsed: PerfResponse =
             serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
         let mut rows = BTreeMap::new();
+        let mut closes = BTreeMap::new();
         for row in parsed.data {
-            let (Some(close), Some(pe)) = (row.close, row.peg) else {
+            let Some(close) = row.close else {
                 continue;
             };
-            if close <= 0.0 || pe <= 0.0 || row.trade_date.len() != 8 {
+            if close <= 0.0 || row.trade_date.len() != 8 {
                 continue;
             }
+            closes.insert(
+                row.trade_date.clone(),
+                CloseRow {
+                    day: row.trade_date.clone(),
+                    close,
+                },
+            );
+            let Some(pe) = row.peg.filter(|value| *value > 0.0) else {
+                continue;
+            };
             rows.insert(
                 row.trade_date.clone(),
                 PerfRow {
@@ -319,7 +436,13 @@ impl MarketClient {
         if rows.len() < 2 {
             return Err("官方指数日线为空".to_string());
         }
-        Ok(rows.into_values().collect())
+        if closes.len() < 2 {
+            return Err("官方指数收盘价为空".to_string());
+        }
+        Ok(PerfSeries {
+            rows: rows.into_values().collect(),
+            closes: closes.into_values().collect(),
+        })
     }
 
     async fn fetch_indicator(&self, code: &str) -> Result<IndicatorRow, String> {
@@ -491,6 +614,7 @@ fn data_f64(cell: &Data) -> Option<f64> {
 fn build_index(
     spec: &IndexSpec,
     perf: &[PerfRow],
+    closes: &[CloseRow],
     indicator: &IndicatorRow,
     danjuan: &DanjuanRow,
     bond: &[(String, f64)],
@@ -548,6 +672,7 @@ fn build_index(
     let (temperature_value, temperature_label, temperature_coverage) = temperature
         .map(|(value, label, coverage)| (Some(value), label.to_string(), coverage))
         .unwrap_or((None, "数据不足".to_string(), 0.0));
+    let rsi = rsi_snapshot(closes);
 
     RedIndexValuation {
         code: spec.code.to_string(),
@@ -582,6 +707,13 @@ fn build_index(
             .or(indicator.dp2)
             .map(|_| "中证指数官方估值表".to_string())
             .or_else(|| danjuan.dividend_yield.map(|_| "蛋卷基金".to_string())),
+        rsi: rsi.current,
+        rsi_as_of: rsi.as_of,
+        rsi_zone: rsi.zone.map(str::to_string),
+        rsi_provisional: rsi.provisional,
+        rsi_history: rsi.history,
+        rsi_signals: rsi.signals,
+        rsi_backtest: rsi.backtest,
         history: sampled_history(perf, &spread_series),
     }
 }
@@ -788,6 +920,296 @@ fn price_position_series(perf: &[PerfRow], window: usize) -> Vec<ValuePoint> {
     values
 }
 
+fn rsi_snapshot(closes: &[CloseRow]) -> RsiSnapshot {
+    let now = Utc::now().with_timezone(&shanghai());
+    rsi_snapshot_at(closes, now.date_naive(), current_week_is_closed(now))
+}
+
+fn rsi_snapshot_at(
+    closes: &[CloseRow],
+    today: NaiveDate,
+    current_week_closed: bool,
+) -> RsiSnapshot {
+    let weekly = weekly_closes(closes, today, current_week_closed);
+    if weekly.len() <= RSI_PERIOD {
+        return RsiSnapshot::default();
+    }
+    let values = wilder_rsi(&weekly, RSI_PERIOD);
+    let start = NaiveDate::parse_from_str(RSI_START, "%Y%m%d").unwrap();
+    let mut history = Vec::new();
+    for (index, week) in weekly.iter().enumerate() {
+        let Some(rsi) = values[index] else {
+            continue;
+        };
+        let Ok(day) = NaiveDate::parse_from_str(&week.day, "%Y%m%d") else {
+            continue;
+        };
+        if day < start {
+            continue;
+        }
+        history.push(RedIndexRsiPoint {
+            day: week.day.clone(),
+            close: week.close,
+            rsi,
+            provisional: !week.complete,
+        });
+    }
+    if history.is_empty() {
+        return RsiSnapshot::default();
+    }
+    let current = history.last().cloned().unwrap();
+    let signals = build_rsi_signals(&history);
+    let backtest = rsi_backtest(closes, &signals);
+    RsiSnapshot {
+        current: Some(current.rsi),
+        as_of: Some(current.day),
+        zone: Some(rsi_zone(current.rsi)),
+        provisional: current.provisional,
+        history,
+        signals,
+        backtest,
+    }
+}
+
+fn current_week_is_closed<Tz: TimeZone>(now: DateTime<Tz>) -> bool {
+    match now.weekday() {
+        Weekday::Sat | Weekday::Sun => true,
+        Weekday::Fri => now.time() >= NaiveTime::from_hms_opt(15, 0, 0).unwrap(),
+        _ => false,
+    }
+}
+
+fn weekly_closes(
+    closes: &[CloseRow],
+    today: NaiveDate,
+    current_week_closed: bool,
+) -> Vec<WeeklyClose> {
+    let mut weeks: BTreeMap<(i32, u32), Vec<&CloseRow>> = BTreeMap::new();
+    for row in closes {
+        let Ok(day) = NaiveDate::parse_from_str(&row.day, "%Y%m%d") else {
+            continue;
+        };
+        let week = day.iso_week();
+        weeks
+            .entry((week.year(), week.week()))
+            .or_default()
+            .push(row);
+    }
+    let current = today.iso_week();
+    let current_key = (current.year(), current.week());
+    let mut result = Vec::with_capacity(weeks.len());
+    for (key, rows) in weeks {
+        let Some(last) = rows.last() else {
+            continue;
+        };
+        let complete = if key < current_key {
+            true
+        } else if key > current_key {
+            false
+        } else {
+            current_week_closed
+        };
+        result.push(WeeklyClose {
+            day: last.day.clone(),
+            close: last.close,
+            complete,
+        });
+    }
+    result
+}
+
+fn wilder_rsi(weeks: &[WeeklyClose], period: usize) -> Vec<Option<f64>> {
+    let mut result = vec![None; weeks.len()];
+    if period == 0 || weeks.len() <= period {
+        return result;
+    }
+    let mut gain = 0.0;
+    let mut loss = 0.0;
+    for index in 1..=period {
+        let delta = weeks[index].close - weeks[index - 1].close;
+        if delta > 0.0 {
+            gain += delta;
+        } else {
+            loss -= delta;
+        }
+    }
+    let mut average_gain = gain / period as f64;
+    let mut average_loss = loss / period as f64;
+    result[period] = Some(rsi_value(average_gain, average_loss));
+    for index in period + 1..weeks.len() {
+        let delta = weeks[index].close - weeks[index - 1].close;
+        let gain = delta.max(0.0);
+        let loss = (-delta).max(0.0);
+        average_gain = (average_gain * (period - 1) as f64 + gain) / period as f64;
+        average_loss = (average_loss * (period - 1) as f64 + loss) / period as f64;
+        result[index] = Some(rsi_value(average_gain, average_loss));
+    }
+    result
+}
+
+fn rsi_value(average_gain: f64, average_loss: f64) -> f64 {
+    if average_loss <= f64::EPSILON {
+        return if average_gain <= f64::EPSILON {
+            50.0
+        } else {
+            100.0
+        };
+    }
+    100.0 - 100.0 / (1.0 + average_gain / average_loss)
+}
+
+fn rsi_zone(value: f64) -> &'static str {
+    if value <= RSI_ENTRY {
+        "layout"
+    } else if value >= RSI_EXIT {
+        "takeProfit"
+    } else {
+        "neutral"
+    }
+}
+
+fn build_rsi_signals(history: &[RedIndexRsiPoint]) -> Vec<RedIndexRsiSignal> {
+    let mut signals = Vec::new();
+    let mut position = false;
+    for point in history {
+        if point.provisional {
+            continue;
+        }
+        if !position && point.rsi <= RSI_ENTRY {
+            signals.push(RedIndexRsiSignal {
+                day: point.day.clone(),
+                action: RsiAction::Layout.as_str().to_string(),
+                rsi: point.rsi,
+            });
+            position = true;
+        } else if position && point.rsi >= RSI_EXIT {
+            signals.push(RedIndexRsiSignal {
+                day: point.day.clone(),
+                action: RsiAction::TakeProfit.as_str().to_string(),
+                rsi: point.rsi,
+            });
+            position = false;
+        }
+    }
+    signals
+}
+
+fn rsi_backtest(closes: &[CloseRow], signals: &[RedIndexRsiSignal]) -> Option<RedIndexRsiBacktest> {
+    let start_day = NaiveDate::parse_from_str(RSI_START, "%Y%m%d").ok()?;
+    let daily = closes
+        .iter()
+        .filter_map(|row| {
+            NaiveDate::parse_from_str(&row.day, "%Y%m%d")
+                .ok()
+                .map(|day| (day, row.close))
+        })
+        .collect::<Vec<_>>();
+    let start_index = daily.partition_point(|(day, _)| *day < start_day);
+    if daily.len() < start_index + 2 {
+        return None;
+    }
+
+    let mut events = Vec::new();
+    for signal in signals {
+        let Ok(day) = NaiveDate::parse_from_str(&signal.day, "%Y%m%d") else {
+            continue;
+        };
+        let index = daily.partition_point(|(row_day, _)| *row_day <= day);
+        if index < start_index || index >= daily.len() {
+            continue;
+        }
+        let action = match signal.action.as_str() {
+            "layout" => RsiAction::Layout,
+            "takeProfit" => RsiAction::TakeProfit,
+            _ => continue,
+        };
+        events.push((index, action));
+    }
+    events.sort_by_key(|(index, _)| *index);
+
+    let start_date = daily[start_index].0;
+    let end_date = daily[daily.len() - 1].0;
+    let days = (end_date - start_date).num_days().max(1) as f64;
+    let mut equity: f64 = 1.0;
+    let mut peak: f64 = 1.0;
+    let mut max_drawdown: f64 = 0.0;
+    let mut position = false;
+    let mut entry_price: f64 = 0.0;
+    let mut rounds = 0usize;
+    let mut wins = 0usize;
+    let mut time_in_market = 0usize;
+    let mut total_days = 0usize;
+    let mut event_index = 0usize;
+    let mut previous_close = daily[start_index].1;
+
+    for index in start_index..daily.len() {
+        let close = daily[index].1;
+        if index > start_index && position {
+            equity *= close / previous_close;
+        }
+        peak = peak.max(equity);
+        max_drawdown = max_drawdown.min(equity / peak - 1.0);
+        if position {
+            time_in_market += 1;
+        }
+        total_days += 1;
+
+        while event_index < events.len() && events[event_index].0 == index {
+            match events[event_index].1 {
+                RsiAction::Layout if !position => {
+                    position = true;
+                    entry_price = close;
+                }
+                RsiAction::TakeProfit if position => {
+                    let round_return = close / entry_price - 1.0;
+                    rounds += 1;
+                    if round_return > 0.0 {
+                        wins += 1;
+                    }
+                    position = false;
+                }
+                _ => {}
+            }
+            event_index += 1;
+        }
+        previous_close = close;
+    }
+
+    let buy_hold_first = daily[start_index].1;
+    let mut buy_hold_peak: f64 = 1.0;
+    let mut buy_hold_max_drawdown: f64 = 0.0;
+    for (_, close) in &daily[start_index..] {
+        let value = close / buy_hold_first;
+        buy_hold_peak = buy_hold_peak.max(value);
+        buy_hold_max_drawdown = buy_hold_max_drawdown.min(value / buy_hold_peak - 1.0);
+    }
+
+    let last_close = daily[daily.len() - 1].1;
+    let annualized = (equity.powf(365.0 / days) - 1.0) * 100.0;
+    let buy_hold_annualized = ((last_close / buy_hold_first).powf(365.0 / days) - 1.0) * 100.0;
+    let win_rate = if rounds == 0 {
+        0.0
+    } else {
+        wins as f64 / rounds as f64 * 100.0
+    };
+    let open_return = position.then(|| (last_close / entry_price - 1.0) * 100.0);
+
+    Some(RedIndexRsiBacktest {
+        start: start_date.format("%Y%m%d").to_string(),
+        end: end_date.format("%Y%m%d").to_string(),
+        price_only: true,
+        annualized,
+        buy_hold_annualized,
+        max_drawdown: max_drawdown * 100.0,
+        buy_hold_max_drawdown: buy_hold_max_drawdown * 100.0,
+        rounds,
+        win_rate,
+        time_in_market: time_in_market as f64 / total_days as f64 * 100.0,
+        open_position: position,
+        open_return,
+    })
+}
+
 fn spread_series(perf: &[PerfRow], bond: &[(String, f64)]) -> Vec<PerfRow> {
     let bond = bond.iter().cloned().collect::<BTreeMap<_, _>>();
     let mut previous = None;
@@ -842,5 +1264,139 @@ mod tests {
         assert!(value > 80.0);
         assert_eq!(label, "高估");
         assert!((coverage - 0.55).abs() < 1e-9);
+    }
+
+    fn close_rows(values: &[(&str, f64)]) -> Vec<CloseRow> {
+        values
+            .iter()
+            .map(|(day, close)| CloseRow {
+                day: (*day).to_string(),
+                close: *close,
+            })
+            .collect()
+    }
+
+    fn weekly(values: &[f64]) -> Vec<WeeklyClose> {
+        values
+            .iter()
+            .enumerate()
+            .map(|(index, close)| WeeklyClose {
+                day: format!("2024{:02}01", index + 1),
+                close: *close,
+                complete: true,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn rsi_handles_flat_up_and_down_series() {
+        assert_eq!(rsi_value(0.0, 0.0), 50.0);
+        assert_eq!(rsi_value(1.0, 0.0), 100.0);
+        assert_eq!(rsi_value(0.0, 1.0), 0.0);
+
+        let flat = weekly(&[100.0; 20]);
+        assert_eq!(wilder_rsi(&flat, 14).last().copied().flatten(), Some(50.0));
+
+        let rising = weekly(&(1..=20).map(|value| value as f64).collect::<Vec<_>>());
+        assert_eq!(
+            wilder_rsi(&rising, 14).last().copied().flatten(),
+            Some(100.0)
+        );
+
+        let falling = weekly(&(1..=20).rev().map(|value| value as f64).collect::<Vec<_>>());
+        assert_eq!(
+            wilder_rsi(&falling, 14).last().copied().flatten(),
+            Some(0.0)
+        );
+    }
+
+    #[test]
+    fn weekly_closes_group_by_iso_week_and_mark_current_week() {
+        let rows = close_rows(&[
+            ("20240101", 100.0),
+            ("20240102", 101.0),
+            ("20240105", 102.0),
+            ("20240108", 103.0),
+            ("20240112", 104.0),
+        ]);
+        let today = NaiveDate::from_ymd_opt(2024, 1, 10).unwrap();
+        let weeks = weekly_closes(&rows, today, false);
+        assert_eq!(weeks.len(), 2);
+        assert_eq!(weeks[0].day, "20240105");
+        assert!(weeks[0].complete);
+        assert_eq!(weeks[1].day, "20240112");
+        assert!(!weeks[1].complete);
+    }
+
+    #[test]
+    fn rsi_signals_trigger_at_thresholds_without_duplicates() {
+        let point = |day: &str, rsi: f64, provisional: bool| RedIndexRsiPoint {
+            day: day.to_string(),
+            close: 100.0,
+            rsi,
+            provisional,
+        };
+        let signals = build_rsi_signals(&[
+            point("20240105", 50.0, false),
+            point("20240112", 39.0, false),
+            point("20240119", 35.0, false),
+            point("20240126", 70.0, false),
+            point("20240202", 75.0, false),
+            point("20240209", 38.0, true),
+        ]);
+        assert_eq!(signals.len(), 2);
+        assert_eq!(signals[0].action, "layout");
+        assert_eq!(signals[0].rsi, 39.0);
+        assert_eq!(signals[1].action, "takeProfit");
+        assert_eq!(signals[1].rsi, 70.0);
+    }
+
+    #[test]
+    fn rsi_backtest_executes_after_signal_day() {
+        let rows = close_rows(&[
+            ("20190102", 100.0),
+            ("20190103", 110.0),
+            ("20190104", 120.0),
+        ]);
+        let signals = vec![
+            RedIndexRsiSignal {
+                day: "20190102".to_string(),
+                action: "layout".to_string(),
+                rsi: 39.0,
+            },
+            RedIndexRsiSignal {
+                day: "20190103".to_string(),
+                action: "takeProfit".to_string(),
+                rsi: 70.0,
+            },
+        ];
+        let result = rsi_backtest(&rows, &signals).unwrap();
+        assert_eq!(result.rounds, 1);
+        assert_eq!(result.win_rate, 100.0);
+        assert!(!result.open_position);
+        assert!(
+            (result.annualized - ((1.2f64 / 1.1).powf(365.0 / 2.0) - 1.0) * 100.0).abs() < 1e-9
+        );
+    }
+
+    #[test]
+    fn rsi_fields_default_for_old_cache() {
+        let mut value = serde_json::to_value(RedIndexValuation::default()).unwrap();
+        let object = value.as_object_mut().unwrap();
+        for field in [
+            "rsi",
+            "rsiAsOf",
+            "rsiZone",
+            "rsiProvisional",
+            "rsiHistory",
+            "rsiSignals",
+            "rsiBacktest",
+        ] {
+            object.remove(field);
+        }
+        let parsed: RedIndexValuation = serde_json::from_value(value).unwrap();
+        assert!(parsed.rsi.is_none());
+        assert!(parsed.rsi_history.is_empty());
+        assert!(parsed.rsi_backtest.is_none());
     }
 }

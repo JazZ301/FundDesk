@@ -4995,7 +4995,7 @@ select {
 
 .red-index-kpis {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 6px;
 }
 
@@ -5172,11 +5172,22 @@ select {
   font-variant-numeric: tabular-nums;
 }
 
+.red-index-chart-head strong em {
+  margin-left: 6px;
+  color: var(--zone-color);
+  font-size: 8.5px;
+  font-style: normal;
+}
+
 .red-index-chart {
   display: block;
   width: 100%;
   height: 108px;
   overflow: visible;
+}
+
+.red-index-chart-frame {
+  width: 100%;
 }
 
 .red-index-chart-axis {
@@ -5202,11 +5213,176 @@ select {
   font-size: 8px;
 }
 
+.red-index-rsi-chart {
+  height: 150px;
+}
+
+.red-index-spread-chart {
+  height: 150px;
+}
+
+.red-index-chart-grid {
+  stroke: var(--line);
+  stroke-width: 0.8;
+  opacity: 0.55;
+}
+
+.red-index-chart-tick {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.red-index-rsi-band {
+  pointer-events: none;
+}
+
+.red-index-rsi-band.layout {
+  fill: var(--down);
+  opacity: 0.08;
+}
+
+.red-index-rsi-band.take {
+  fill: var(--up);
+  opacity: 0.08;
+}
+
+.red-index-rsi-guide {
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.red-index-rsi-guide.layout {
+  stroke: var(--down);
+}
+
+.red-index-rsi-guide.take {
+  stroke: var(--up);
+}
+
+.red-index-rsi-line {
+  fill: none;
+  stroke: var(--warning);
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+}
+
+.red-index-rsi-marker {
+  stroke: var(--panel);
+  stroke-width: 1.2;
+}
+
+.red-index-rsi-marker.layout {
+  fill: var(--down);
+}
+
+.red-index-rsi-marker.takeProfit {
+  fill: var(--up);
+}
+
+.red-index-rsi-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 3px;
+  color: var(--muted);
+  font-size: 8.5px;
+}
+
+.red-index-rsi-legend i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 4px;
+  border-radius: 50%;
+}
+
+.red-index-rsi-legend i.layout {
+  background: var(--down);
+}
+
+.red-index-rsi-legend i.take {
+  background: var(--up);
+}
+
+.red-index-rsi-backtest {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+
+.red-index-rsi-backtest-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.red-index-rsi-backtest-head span {
+  color: var(--muted);
+  font-size: 9.5px;
+}
+
+.red-index-rsi-backtest-head strong {
+  color: var(--muted);
+  font-size: 8.5px;
+  font-weight: 500;
+}
+
+.red-index-rsi-backtest-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.red-index-rsi-backtest-grid > div {
+  display: grid;
+  gap: 2px;
+  padding: 6px 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel-raised);
+}
+
+.red-index-rsi-backtest-grid span {
+  color: var(--muted);
+  font-size: 8.5px;
+}
+
+.red-index-rsi-backtest-grid strong {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.red-index-rsi-backtest-grid em {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 8.5px;
+  font-style: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.red-index-rsi-backtest p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 8.5px;
+  line-height: 1.5;
+}
+
 .red-index-source {
   margin: 0;
   color: var(--muted);
   font-size: 8.5px;
   line-height: 1.5;
+}
+
+@media (max-width: 1100px) {
+  .red-index-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 760px) {
