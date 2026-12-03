@@ -89,6 +89,20 @@ async fn live_red_index_valuation() {
     assert!(low_vol.spread.unwrap() > 0.0);
     assert!(low_vol.pe_percentiles.ten_year.unwrap() >= 0.0);
     assert!(low_vol.pb.is_some());
+    for index in &board.indices {
+        let rsi = index.rsi.expect("每日收盘价应能计算周线 RSI");
+        assert!((0.0..=100.0).contains(&rsi));
+        assert!(index.rsi_history.len() > 100);
+        let backtest = index.rsi_backtest.as_ref().expect("应生成周线 RSI 回测");
+        assert!(backtest.rounds > 0);
+        let last_complete = index
+            .rsi_history
+            .iter()
+            .rev()
+            .find(|point| !point.provisional)
+            .expect("应有完整周线点");
+        assert!((0.0..=100.0).contains(&last_complete.rsi));
+    }
 }
 
 #[tokio::test]

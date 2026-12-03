@@ -249,6 +249,34 @@ export type RedIndexPoint = {
   spread?: number;
 };
 
+export type RedIndexRsiPoint = {
+  day: string;
+  close: number;
+  rsi: number;
+  provisional: boolean;
+};
+
+export type RedIndexRsiSignal = {
+  day: string;
+  action: "layout" | "takeProfit";
+  rsi: number;
+};
+
+export type RedIndexRsiBacktest = {
+  start: string;
+  end: string;
+  priceOnly: boolean;
+  annualized: number;
+  buyHoldAnnualized: number;
+  maxDrawdown: number;
+  buyHoldMaxDrawdown: number;
+  rounds: number;
+  winRate: number;
+  timeInMarket: number;
+  openPosition: boolean;
+  openReturn?: number;
+};
+
 export type RedIndexValuation = {
   code: string;
   name: string;
@@ -278,6 +306,13 @@ export type RedIndexValuation = {
   temperatureCoverage: number;
   pbSource?: string;
   dividendSource?: string;
+  rsi?: number;
+  rsiAsOf?: string;
+  rsiZone?: "layout" | "neutral" | "takeProfit";
+  rsiProvisional?: boolean;
+  rsiHistory?: RedIndexRsiPoint[];
+  rsiSignals?: RedIndexRsiSignal[];
+  rsiBacktest?: RedIndexRsiBacktest;
   history: RedIndexPoint[];
 };
 

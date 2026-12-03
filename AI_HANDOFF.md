@@ -1,5 +1,27 @@
 # FundDesk（基金看板）交接
 
+## 2026-12-03 红利指数周线 RSI 观察（v1.0.20 发布准备）
+
+- 发布准备：版本统一为 1.0.20（`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`Cargo.lock`），新增 `release-notes/v1.0.20.md`；README、使用指南、数据源说明和移动端基线已同步。以下为本地验收包，公开包由 `v1.0.20` 标签流程重建，发布后补充公开资产哈希。
+- 「红利观察」四指数新增周线 RSI(14)：横评表增加 RSI 列，详情增加当前值、40 附近布局参考区、70 附近止盈参考区、2019 年以来 RSI 走势、布局/止盈标记、最近信号和回测摘要。基金详情「观察数据」的紧凑面板同步显示 RSI 卡和走势，不显示回测摘要。
+- RSI 口径固定为 Wilder RSI(14)，按中证指数 `index-perf` 的完整日线收盘价聚合为 ISO 周线；本周未走完时显示带 `*` 的暂定值，信号和回测只使用完整周线。40/70 为观察阈值，不构成买卖建议。
+- 回测从 2019-01-02 起，周线收盘产生布局/止盈信号，下一个交易日收盘模拟成交；收益按价格指数计算，不含分红、费用和税费。摘要显示策略年化、躺平年化、最大回撤、已平仓轮次、胜率和持仓时间。
+- 修复数据缺口：`fetch_perf` 现在同时保留完整收盘价序列，缺少 PE 的交易日不再从 RSI/价格序列中消失；930955 的 2014–2017 缺口和 931446 的 2014–2020 缺口不再影响周线 RSI。原估值序列继续按有 PE 的交易日计算，10 年分位起算说明保持不变。
+- 新增 `RedIndexRsiPoint`、`RedIndexRsiSignal`、`RedIndexRsiBacktest`；`RedIndexValuation` 增加 `rsi`、`rsiAsOf`、`rsiZone`、`rsiProvisional`、`rsiHistory`、`rsiSignals`、`rsiBacktest`，均带 serde 默认值，旧缓存可解码。
+- 旧版 6 小时缓存不含 RSI 时不会直接命中；会先联网刷新一次，刷新失败仍回退旧缓存并在面板显示警告。
+- RSI 走势图和股债利差走势图改为按容器实际宽度生成 viewBox，宽度 100%，去掉两侧留白；文字和标记不再被横向拉伸。
+- RSI 走势图和股债利差走势图补充年度刻度、刻度线和纵向参考线；全页和基金详情紧凑面板使用同一组件。
+- 验证：`cargo fmt --all -- --check`、`cargo test -p funddesk-core red_index --lib`（7 项通过）、联网 `live_red_index_valuation`、`pnpm build` 和 `cargo check -p funddesk --features funddesk/custom-protocol` 通过。联网结果：四只指数完整周线 RSI 为 47.8 / 56.5 / 54.8 / 59.7，均为中性区；暂定周值为 47.0 / 54.1 / 54.1 / 57.3。H30269 回测为策略 7.6% vs 躺平 5.9%，最大回撤 -16.9% vs -23.0%，已平仓 2 轮、当前持有。
+- 隔离演示数据下已在 macOS 开发版 1160×810 和 980×700 窗口检查布局；RSI 卡、横评列、走势、回测摘要和紧凑基金详情均正常，图表占满容器宽度。
+- macOS universal DMG：`release/FundDesk-1.0.20-macOS-universal.dmg`，SHA-256 `b29fc5f5a4887cb75bbe57facf9fa708e9eb54c36d39f7dca6362bade885843c`，`hdiutil verify` 通过；App 为 1.0.20、`x86_64 arm64`、ad-hoc 签名有效。已从 DMG 覆盖安装 `/Applications/基金看板.app`，旧安装备份在 `~/Library/Application Support/FundDeskDesktop/app-backup.rsi-ticks.20261203-151434`。
+- macOS 安装版用隔离虚构持仓实测：1160×810 和 980×700 下 RSI 横评列、RSI KPI、走势、40/70 标记、年度刻度、最近信号和回测摘要均显示；走势图按容器宽度铺满，无左右留白。基金详情「观察数据」紧凑面板也显示 RSI 卡、年度刻度与走势。设置页显示 1.0.20，检查更新为「已是最新版本」。
+- 升级兼容实测：把 v1.0.19 的四指数缓存原样复制到隔离目录（无 RSI 字段），打开红利观察后缓存被重写为含 RSI 的新数据，界面正常显示 RSI；说明旧缓存不会阻塞新功能，刷新失败仍有旧值回退。
+- Windows x64 NSIS：`release/FundDesk-1.0.20-local-rsi-Windows-x64-setup.exe`，5,385,718 字节，SHA-256 `a1e311e1fc39ed5a8238bd41aa6fbce35105a01988a80e9dab32cefef218c5cb`。NSIS 安装器为 x86 引导程序、ProductVersion 1.0.20、`NotSigned`；安装后的 `funddesk.exe` 为 17,508,864 字节、x86_64、1.0.20、`NotSigned`。
+- Windows 在 Parallels Windows 10 ARM 的 x64 仿真中覆盖安装，用隔离演示数据实测：红利观察横评 RSI 列为 47* / 54* / 54* / 57*，H30269 详情显示 54.1、中性区、RSI 走势、40/70 标记、年度刻度和回测 7.6% vs 5.9%、-16.9% vs -23.0%、2 轮；图表铺满卡片宽度。截图见 `qa/2026-12-03-red-index-rsi/windows-rsi-1160.png`。验收后已重启常规安装版并挂起虚拟机。
+- Windows 构建环境发现当前 `cmd copy` 会把未签名 exe 截断成 2,582 字节；本次用 PowerShell `Copy-Item` 取得完整安装包，`scripts/build-win-x64.bat` 已改为 PowerShell 复制，避免后续产出损坏的 NSIS。
+- 未覆盖：Windows 原生 x64 硬件（仅 ARM 虚拟机 x64 仿真）、Apple 公证、深色模式和窄窗口像素级检查；公开包由 `v1.0.20` 标签流程重建，发布后补充公开资产复核结果。
+- 风险：RSI 是滞后指标，40/70 阈值在震荡市会反复；2019 年以来只有 2–4 个已平仓轮次，统计样本小；回测为价格指数口径，未计分红、费用、税费和跟踪误差；不同数据源的周切分和 RSI 初始化可能带来小数点差异。
+
 ## 2026-12-03 v1.0.19 正式发布验收
 
 - `v1.0.19` 已公开发布：<https://github.com/JazZ301/FundDesk/releases/tag/v1.0.19>，Release ID `466607694`，发布时间为北京时间 2026-12-03 00:40。发布提交 `7b067f0da889940ce58f1e5fb1e8eb2f38df5561`，annotated tag `v1.0.19` 指向同一提交，远端 `main` 已同步。
