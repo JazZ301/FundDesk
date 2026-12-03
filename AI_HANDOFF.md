@@ -1,5 +1,16 @@
 # FundDesk（基金看板）交接
 
+## 2026-12-03 v1.0.20 正式发布验收
+
+- `v1.0.20` 已公开发布：<https://github.com/JazZ301/FundDesk/releases/tag/v1.0.20>，Release ID `467396018`，发布时间为北京时间 2026-12-03 15:38。发布提交 `0e275b58a9827701216900e5f7bd9527eb469754`，annotated tag `v1.0.20` 指向同一提交，远端 `main` 已同步。
+- 发布流程 `47058299653` 的 meta、test-core、macOS bundle、Windows bundle 和 publish 五项全部成功；公开地址为 <https://github.com/JazZ301/FundDesk/actions/runs/47058299653>。
+- 下载 9 个公开资产，`SHA256SUMS.txt` 中 8 项全部匹配；3 份更新清单均声明 1.0.20，线上 `latest` 指向 v1.0.20。macOS updater 归档和 Windows 安装包的 minisign 文件签名及 trusted comment 均验证通过。
+- macOS universal DMG SHA-256 `325e8cfa089b7a41c8e8fa7df386969c0d7d839f33d803c1b7197964da5c8244`，`hdiutil verify` 通过；公开 App 为 1.0.20、`x86_64 arm64`、ad-hoc 签名，许可资源随包。已从公开 DMG 覆盖安装 `/Applications/基金看板.app`，旧安装备份在 `~/Library/Application Support/FundDeskDesktop/app-backup.public-1.0.20.20261203-153928`。
+- macOS 公开安装版实测：红利观察四指数、RSI 横评列、RSI KPI、走势、40/70 标记、年度刻度和回测摘要正常，图表按容器宽度铺满；设置页显示 1.0.20，检查更新为“已是最新版本”。
+- Windows x64 NSIS SHA-256 `dc9379c62ba7355b77a27c091f0b8c54a18d09567ef7cf9b88f74721fcb08961`，安装器与程序均为 `NotSigned`。在 Windows 虚拟机内从 GitHub 公开地址重新下载，哈希与发布清单一致；覆盖安装后 `funddesk.exe` 为 17,508,864 字节、x86_64、1.0.20。
+- Windows 公开包在 Parallels Windows 10 ARM 的 x64 仿真中实测：红利观察横评 RSI 列为 47* / 54* / 54* / 57*，H30269 详情显示 54.1、中性区、RSI 走势、40/70 标记、2019–2026 年度刻度和回测 7.6% vs 5.9%、-16.9% vs -23.0%、2 轮；设置页显示 1.0.20，检查更新为“已是最新版本”。截图见 `qa/2026-12-03-red-index-rsi/windows-public-rsi.png` 和 `windows-public-update.png`。
+- 未覆盖：Windows 原生 x64 硬件（仅 ARM 虚拟机 x64 仿真）、Apple 公证、公开包深色模式和窄窗口像素级检查。
+
 ## 2026-12-03 红利指数周线 RSI 观察（v1.0.20 发布准备）
 
 - 发布准备：版本统一为 1.0.20（`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`Cargo.lock`），新增 `release-notes/v1.0.20.md`；README、使用指南、数据源说明和移动端基线已同步。以下为本地验收包，公开包由 `v1.0.20` 标签流程重建，发布后补充公开资产哈希。
