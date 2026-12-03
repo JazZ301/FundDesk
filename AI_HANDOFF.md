@@ -1,5 +1,17 @@
 # FundDesk（基金看板）交接
 
+## 2026-12-03 温度卡按最新可得净值导出（v1.0.21 发布准备）
+
+- 用户反馈：当天净值尚未发布时，`批量导出封面` 显示 `0/0` 并禁用，按钮失去意义；要求允许导出并写清按哪天的估值。现批量封面改为导出所有已勾选且已有温度读数的基金，使用各基金最新可得净值，不再等待当天净值。
+- `src/TemperatureCard.tsx` 统一用 `exportTargets` 作为封面和视频的导出集合；列表状态显示实际净值日，例如 `4° · 2026-12-02（待 12-03）`；选择区显示 `已选 3 只 · 净值日 2026-12-02`；按钮改为 `批量导出封面（3 只）`；说明和完成提示都带实际净值日。多只基金净值日不一致时显示最早至最晚日期范围。
+- 发布准备：版本统一为 `1.0.21`（`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`Cargo.lock`），新增 `release-notes/v1.0.21.md`；README、使用指南、移动端方案、移动端开发计划和移动端原型版本基线已同步到 1.0.21。
+- 验证：`pnpm build`、`cargo fmt --all -- --check`、`cargo test --workspace --locked`（119 通过、4 项按配置忽略）和 `git diff --check` 通过。
+- macOS universal DMG：`release/FundDesk-1.0.21-macOS-universal.dmg`，SHA-256 `969e2f9c2a50117da6b3b47c8dc923313800f73b3b8ddc7a8688ef3f71c0327d`；App 为 1.0.21、`x86_64 arm64`、ad-hoc 签名有效、未公证。已覆盖安装 `/Applications/基金看板.app`，旧版备份在 `~/Library/Application Support/FundDeskDesktop/app-backup.temp-export.20261203-174557`。
+- macOS 安装版用隔离的 3 只虚构红利基金实测：历史净值截至 2026-12-02、当天为 2026-12-03 时，按钮 `批量导出封面（3 只）` 可用；实际导出 3 张 1080×1920 PNG，文件名和卡片均标明 `2026-12-02`；完成提示为 `已导出 3 只基金的封面（净值日 2026-12-02）`。设置/关于显示 1.0.21，验收后已恢复常规数据目录启动。证据在 `qa/2026-12-03-temperature-export/`。
+- Windows x64 NSIS 本地包：`release/FundDesk-1.0.21-local-temperature-export-Windows-x64-setup.exe`，SHA-256 `1dbf82fb9b832e678c96b54022ea616d3f427598789d9d295ab3e418a4abcf63`，ProductVersion 1.0.21、`NotSigned`。安装器外层为 NSIS 32 位存根（PE `0x014c`），安装后的 `funddesk.exe` 为 1.0.21、PE machine `0x8664`、`NotSigned`。
+- Windows 在 Parallels Windows 10 ARM 的 x64 仿真中用隔离数据实测相同场景：三行均显示 `2026-12-02（待 12-03）`，`批量导出封面（3 只）` 启用，实际生成 1 个批次目录、3 张 1080×1920 PNG，完成提示为 `已导出 3 只基金的封面（净值日 2026-12-02）`；设置/关于显示 1.0.21。验收后恢复常规安装版并挂起 VM。证据在 `qa/2026-12-03-temperature-export/windows-verification.md`。
+- 未覆盖：Apple 公证；Windows 原生 x64 硬件（仅 Parallels Windows 10 ARM 的 x64 仿真）；深色模式和窄窗口像素级检查。以下本地包用于发布前验收；公开包由 `v1.0.21` 标签流程重建，发布后补充资产哈希和公开安装验证。
+
 ## 2026-12-03 v1.0.20 正式发布验收
 
 - `v1.0.20` 已公开发布：<https://github.com/JazZ301/FundDesk/releases/tag/v1.0.20>，Release ID `467396018`，发布时间为北京时间 2026-12-03 15:38。发布提交 `0e275b58a9827701216900e5f7bd9527eb469754`，annotated tag `v1.0.20` 指向同一提交，远端 `main` 已同步。

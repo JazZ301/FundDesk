@@ -125,9 +125,18 @@ function entryStatus(entry?: CardEntry) {
   if ("error" in entry) return "暂不可用";
   if (!entry.reading) return entry.message ?? "暂无温度";
   if (entry.reading.navDay < entry.expectedDay) {
-    return `${entry.reading.temperature}° · 等待 ${entry.expectedDay}`;
+    return `${entry.reading.temperature}° · ${entry.reading.navDay}（待 ${entry.expectedDay.slice(5)}）`;
   }
-  return `${entry.reading.temperature}°`;
+  return `${entry.reading.temperature}° · ${entry.reading.navDay}`;
+}
+
+function dayRange(days: string[]) {
+  const unique = Array.from(new Set(days)).sort();
+  return unique.length === 0
+    ? ""
+    : unique.length === 1
+      ? unique[0]
+      : `${unique[0]} 至 ${unique[unique.length - 1]}`;
 }
 
 function normalizePageSeconds(value: string) {
@@ -184,18 +193,13 @@ export default function TemperatureCardDialog({
   const reading = entry && "reading" in entry ? entry.reading : null;
   const earlier = Boolean(entry && "expectedDay" in entry && reading && reading.navDay < entry.expectedDay);
   const copy = fund && reading ? script(fund, reading) : "";
-  const ready = funds.flatMap((item) => {
-    const card = entries[item.code];
-    return card && "reading" in card && card.reading && card.reading.navDay >= card.expectedDay
-      ? [{ fund: item, reading: card.reading }] : [];
-  });
-  const videoReady = funds.flatMap((item) => {
+  const exportable = funds.flatMap((item) => {
     const card = entries[item.code];
     return card && "reading" in card && card.reading
       ? [{ fund: item, reading: card.reading }] : [];
   });
-  const coverTargets = ready.filter(({ fund }) => checkedCodes.has(fund.code));
-  const videoTargets = videoReady.filter(({ fund }) => checkedCodes.has(fund.code));
+  const exportTargets = exportable.filter(({ fund }) => checkedCodes.has(fund.code));
+  const daySummary = dayRange(exportTargets.map(({ reading }) => reading.navDay));
   const pageSeconds = normalizePageSeconds(pageSecondsInput);
 
   useEffect(() => {
@@ -204,13 +208,11 @@ export default function TemperatureCardDialog({
 
   const exportAssets = async (mode: ExportMode) => {
     if (exporting.current) return;
-    const targets = mode === "cover"
-      ? coverTargets
-      : batch
-        ? videoTargets
-        : fund && reading
-          ? [{ fund, reading }]
-          : [];
+    const targets = batch
+      ? exportTargets
+      : fund && reading
+        ? [{ fund, reading }]
+        : [];
     if (!targets.length) return;
     exporting.current = true;
     setBusy(true);
@@ -249,7 +251,7 @@ export default function TemperatureCardDialog({
         try {
           await api.writeTemperatureVideo(folder, cards, pageSeconds);
           setStatus([
-            `已导出 ${cards.length} 张封面，并合成 1 个 ${cards.length * pageSeconds} 秒视频至 ${folder}`,
+            `已导出 ${cards.length} 张封面（净值日 ${dayRange(cards.map(({ day }) => day))}），并合成 1 个 ${cards.length * pageSeconds} 秒视频至 ${folder}`,
             ...failures
           ].join("\n"));
         } catch (error) {
@@ -262,6 +264,7 @@ export default function TemperatureCardDialog({
       }
 
       let succeeded = 0;
+      const succeededDays: string[] = [];
       for (const [index, target] of targets.entries()) {
         const { fund, reading } = target;
         setStatus(mode === "cover"
@@ -276,14 +279,15 @@ export default function TemperatureCardDialog({
             secondsPerScene: pageSeconds
           });
           succeeded += 1;
+          succeededDays.push(reading.navDay);
         } catch (error) {
           failures.push(`${fund.name}：${formatError(error)}`);
         }
       }
       if (succeeded) setExportedFolder(folder);
       const result = mode === "cover"
-        ? `已导出 ${succeeded} 只基金的封面`
-        : `已导出 ${succeeded} 只基金的视频（每页 ${pageSeconds} 秒）`;
+        ? `已导出 ${succeeded} 只基金的封面（净值日 ${dayRange(succeededDays)}）`
+        : `已导出 ${succeeded} 只基金的视频（净值日 ${dayRange(succeededDays)}，每页 ${pageSeconds} 秒）`;
       setStatus([
         succeeded
           ? `${result}至 ${folder}`
@@ -335,7 +339,7 @@ export default function TemperatureCardDialog({
               <div className="temperature-selection">
                 <div className="temperature-selection-head">
                   <strong>导出基金</strong>
-                  <span>已选 {videoTargets.length} 只 · 封面可导 {coverTargets.length}/{ready.length}</span>
+                  <span>已选 {exportTargets.length} 只{daySummary ? ` · 净值日 ${daySummary}` : ""}</span>
                 </div>
                 <div className="temperature-fund-list">
                   {funds.map(({ code, name }) => {
@@ -368,8 +372,8 @@ export default function TemperatureCardDialog({
                   })}
                 </div>
                 <div className="temperature-selection-actions">
-                  <button type="button" className="link" disabled={loading || busy || !videoReady.length}
-                    onClick={() => setCheckedCodes(new Set(videoReady.map(({ fund }) => fund.code)))}>全选</button>
+                  <button type="button" className="link" disabled={loading || busy || !exportable.length}
+                    onClick={() => setCheckedCodes(new Set(exportable.map(({ fund }) => fund.code)))}>全选</button>
                   <button type="button" className="link" disabled={loading || busy || !checkedCodes.size}
                     onClick={() => setCheckedCodes(new Set())}>清空</button>
                 </div>
@@ -382,12 +386,15 @@ export default function TemperatureCardDialog({
               setRevision(revision + 1);
             }}>刷新净值</button>
             {batch && (
-              <button className="primary" disabled={loading || busy || coverTargets.length === 0}
-                onClick={() => void exportAssets("cover")}>批量导出封面（{coverTargets.length}/{ready.length}）</button>
+              <button className="primary" disabled={loading || busy || exportTargets.length === 0}
+                onClick={() => void exportAssets("cover")}>批量导出封面（{exportTargets.length} 只）</button>
             )}
           </div>
           {batch && !loading && (
-            <p className="temperature-meta">封面只导出最新净值已到齐的基金；下方「导出」会把勾选基金按列表顺序合成为一个视频，每只 {pageSeconds} 秒。</p>
+            <p className="temperature-meta">
+              封面按各基金最新可得净值生成，本批净值日 {daySummary || "—"}，当天净值未发布时直接使用最近净值；
+              下方「导出」会把勾选基金按列表顺序合成为一个视频，每只 {pageSeconds} 秒。
+            </p>
           )}
           {reading && (
             <>
@@ -395,7 +402,9 @@ export default function TemperatureCardDialog({
                 净值日 {reading.navDay} · 区间自 {reading.windowStart} · {reading.source}
               </p>
               {earlier && entry && "expectedDay" in entry && (
-                <p className="temperature-warning">等待 {entry.expectedDay} 净值 · 当前预览为 {reading.navDay}</p>
+                <p className="temperature-warning">
+                  当前按 {reading.navDay} 净值估值 · {entry.expectedDay} 净值尚未更新
+                </p>
               )}
               {entry && "message" in entry && entry.message && <p className="temperature-warning">{entry.message}</p>}
               <label className="temperature-field">
@@ -428,17 +437,17 @@ export default function TemperatureCardDialog({
                 </label>
                 <span className="temperature-meta">
                   {batch
-                    ? `${videoTargets.length} 页，共 ${videoTargets.length * pageSeconds} 秒`
+                    ? `${exportTargets.length} 页，共 ${exportTargets.length * pageSeconds} 秒`
                     : `1 页，共 ${pageSeconds} 秒`}
                 </span>
               </div>
               <div className="temperature-actions">
                 <button className="primary"
-                  disabled={loading || busy || (batch ? videoTargets.length === 0 : !reading)}
+                  disabled={loading || busy || (batch ? exportTargets.length === 0 : !reading)}
                   onClick={() => void exportAssets("video")}>导出</button>
-                {batch && videoTargets.length > 0 && (
+                {batch && exportTargets.length > 0 && (
                   <span className="temperature-meta">
-                    {videoTargets.length} 张封面 + 1 个 {videoTargets.length * pageSeconds} 秒合并视频
+                    {exportTargets.length} 张封面 + 1 个 {exportTargets.length * pageSeconds} 秒合并视频
                   </span>
                 )}
               </div>
