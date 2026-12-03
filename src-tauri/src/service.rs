@@ -159,12 +159,20 @@ fn write_red_index_cache(state: &AppState, board: &RedIndexBoard) {
     }
 }
 
+fn red_index_cache_has_rsi(board: &RedIndexBoard) -> bool {
+    board
+        .indices
+        .iter()
+        .any(|index| index.rsi.is_some() && !index.rsi_history.is_empty())
+}
+
 pub async fn red_index_valuation(state: &AppState, force: bool) -> Result<RedIndexBoard, String> {
     let cached = read_red_index_cache(state);
     if !force {
         if let Some((board, _age)) = cached
             .as_ref()
             .filter(|(_, age)| *age < RED_INDEX_CACHE_TTL)
+            .filter(|(board, _)| red_index_cache_has_rsi(board))
         {
             return Ok(board.clone());
         }
