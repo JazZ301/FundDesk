@@ -108,6 +108,7 @@ pub async fn choose_temperature_folder(
 #[serde(rename_all = "camelCase")]
 pub struct CardAssets {
     code: String,
+    name: String,
     day: String,
     cover: String,
     video: bool,
@@ -118,6 +119,7 @@ pub struct CardAssets {
 #[serde(rename_all = "camelCase")]
 pub struct TemperatureVideoCard {
     code: String,
+    name: String,
     day: String,
     cover: String,
 }
@@ -193,15 +195,16 @@ fn export(folder: PathBuf, assets: CardAssets) -> Result<Vec<PathBuf>, String> {
     }
 
     let cover = png_bytes(&assets.cover)?;
-    let stem = format!("红利定投温度_{}_{}", assets.code, assets.day);
+    let name = fund_name(&assets.name)?;
+    let stem = format!("红利定投温度_{}_{}", name, assets.day);
     let mut files = Vec::with_capacity(2);
-    let cover_path = folder.join(format!("{stem}.png"));
+    let cover_path = unique_path(&folder, &stem, "png");
     std::fs::write(&cover_path, cover).map_err(|error| format!("保存封面失败：{error}"))?;
     files.push(cover_path);
     if assets.video {
         let video = video(&[assets.cover], assets.seconds_per_scene)
             .map_err(|error| format!("生成 MP4 失败：{error}"))?;
-        let video_path = folder.join(format!("{stem}.mp4"));
+        let video_path = unique_path(&folder, &stem, "mp4");
         std::fs::write(&video_path, video).map_err(|error| format!("保存视频失败：{error}"))?;
         files.push(video_path);
     }
@@ -222,6 +225,7 @@ fn export_video(
     }
 
     let mut codes = Vec::with_capacity(cards.len());
+    let mut names = Vec::with_capacity(cards.len());
     let mut covers = Vec::with_capacity(cards.len());
     let mut latest_day = String::new();
     for card in cards {
@@ -235,24 +239,63 @@ fn export_video(
         if codes.contains(&card.code) {
             return Err("合并视频包含重复基金".into());
         }
+        let name = fund_name(&card.name)?;
         png_bytes(&card.cover)?;
         if card.day > latest_day {
             latest_day = card.day.clone();
         }
         codes.push(card.code);
+        names.push(name);
         covers.push(card.cover);
     }
 
     let movie =
         video(&covers, seconds_per_scene).map_err(|error| format!("合成 MP4 失败：{error}"))?;
     let stem = if covers.len() == 1 {
-        format!("红利定投温度_{}_{}", codes[0], latest_day)
+        format!("红利定投温度_{}_{}", names[0], latest_day)
     } else {
         format!("红利定投温度_合集_{}只_{}", covers.len(), latest_day)
     };
-    let path = folder.join(format!("{stem}.mp4"));
+    let path = unique_path(&folder, &stem, "mp4");
     std::fs::write(&path, movie).map_err(|error| format!("保存视频失败：{error}"))?;
     Ok(path)
+}
+
+fn fund_name(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() || value.chars().count() > 60 {
+        return Err("温度卡基金名称无效".into());
+    }
+    let name = value
+        .chars()
+        .map(|character| {
+            if character.is_control()
+                || matches!(
+                    character,
+                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+                )
+            {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect::<String>();
+    let name = name.trim_matches(|character| character == ' ' || character == '.');
+    if name.is_empty() {
+        return Err("温度卡基金名称无效".into());
+    }
+    Ok(name.to_string())
+}
+
+fn unique_path(folder: &Path, stem: &str, extension: &str) -> PathBuf {
+    let mut path = folder.join(format!("{stem}.{extension}"));
+    let mut suffix = 2;
+    while path.exists() {
+        path = folder.join(format!("{stem}_{suffix}.{extension}"));
+        suffix += 1;
+    }
+    path
 }
 
 fn validate_scene_seconds(seconds: u32) -> Result<(), String> {
@@ -502,11 +545,13 @@ mod tests {
             vec![
                 TemperatureVideoCard {
                     code: "008163".into(),
+                    name: "南方红利低波".into(),
                     day: "2026-11-30".into(),
                     cover: cover.clone(),
                 },
                 TemperatureVideoCard {
                     code: "012708".into(),
+                    name: "东方红红利低波".into(),
                     day: "2026-12-01".into(),
                     cover,
                 },
@@ -539,6 +584,7 @@ mod tests {
             folder.path().to_path_buf(),
             CardAssets {
                 code: "008163".into(),
+                name: "南方红利低波".into(),
                 day: "2026-11-30".into(),
                 cover: STANDARD.encode(png),
                 video: true,
@@ -556,6 +602,13 @@ mod tests {
         assert!(output
             .iter()
             .all(|path| path.parent() == Some(folder.path())));
+        let names = output
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert!(names.contains(&"红利定投温度_南方红利低波_2026-11-30.png".to_string()));
+        assert!(names.contains(&"红利定投温度_南方红利低波_2026-11-30.mp4".to_string()));
+        assert!(names.iter().all(|name| !name.contains("008163")));
     }
 
     #[test]
@@ -586,6 +639,7 @@ mod tests {
             folder.clone(),
             CardAssets {
                 code: "008163".into(),
+                name: "同名红利".into(),
                 day: "2026-11-30".into(),
                 cover: cover.clone(),
                 video: false,
@@ -597,6 +651,7 @@ mod tests {
             folder.clone(),
             CardAssets {
                 code: "012708".into(),
+                name: "同名红利".into(),
                 day: "2026-11-30".into(),
                 cover,
                 video: false,
@@ -613,6 +668,11 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
             .collect::<Vec<_>>();
         assert_eq!(names.len(), 2);
+        assert!(names.contains(&"红利定投温度_同名红利_2026-11-30.png".to_string()));
+        assert!(names.contains(&"红利定投温度_同名红利_2026-11-30_2.png".to_string()));
+        assert!(names
+            .iter()
+            .all(|name| !name.contains("008163") && !name.contains("012708")));
         assert_eq!(parent.path().read_dir().unwrap().count(), 1);
     }
 }

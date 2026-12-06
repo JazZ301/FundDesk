@@ -40,7 +40,7 @@ function script(fund: FundIdentity, reading: TemperatureReading) {
   const movement = rate === 0 ? "持平" : `${rate > 0 ? "上涨" : "下跌"} ${Math.abs(rate).toFixed(2)}%`;
   const high = fromHigh === 0 ? "位于近一年区间高点" : `距区间高点还有 ${Math.abs(fromHigh).toFixed(2)}%`;
   return [
-    `${fund.name}（${fund.code}），净值日 ${navDay}。`,
+    `${fund.name}，净值日 ${navDay}。`,
     `本期定投温度 ${temperature} 度。按我的栏目规则，当前是「${action}」。`,
     `当日净值${movement}，${high}。`,
     `温度取近 250 个交易日复权净值区间的位置。数据来源：${reading.source}。仅作个人定投观察记录。`
@@ -80,7 +80,6 @@ function paint(canvas: HTMLCanvasElement, fund: FundIdentity, reading: Temperatu
   text(characters.slice(0, split).join(""), x, 609, 52, 700);
   const wrapped = split < characters.length;
   if (wrapped) text(characters.slice(split).join(""), x, 666, 52, 700);
-  text(fund.code, x, wrapped ? 717 : 671, 36, 600, secondary);
   text(`${temperature}°`, x, 947, 206, 800, band.color, 485);
   text(band.label, 580, 919, 68, 750, band.color, 350);
 
@@ -232,12 +231,13 @@ export default function TemperatureCardDialog({
           try {
             await api.writeTemperatureAssets(folder, {
               code: fund.code,
+              name: fund.name,
               day: reading.navDay,
               cover,
               video: false,
               secondsPerScene: pageSeconds
             });
-            cards.push({ code: fund.code, day: reading.navDay, cover });
+            cards.push({ code: fund.code, name: fund.name, day: reading.navDay, cover });
           } catch (error) {
             failures.push(`${fund.name}：${formatError(error)}`);
           }
@@ -273,6 +273,7 @@ export default function TemperatureCardDialog({
         try {
           await api.writeTemperatureAssets(folder, {
             code: fund.code,
+            name: fund.name,
             day: reading.navDay,
             cover: imageData(fund, reading),
             video: mode === "video",

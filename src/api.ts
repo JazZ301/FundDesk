@@ -370,13 +370,14 @@ export type TemperatureCard = {
 
 export type TemperatureAssets = {
   code: string;
+  name: string;
   day: string;
   cover: string;
   video: boolean;
   secondsPerScene: number;
 };
 
-export type TemperatureVideoCard = Pick<TemperatureAssets, "code" | "day" | "cover">;
+export type TemperatureVideoCard = Pick<TemperatureAssets, "code" | "name" | "day" | "cover">;
 
 export type FundDetail = {
   code: string;

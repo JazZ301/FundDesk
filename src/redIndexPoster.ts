@@ -119,7 +119,6 @@ function paint(ctx: CanvasRenderingContext2D, index: RedIndexValuation, board: R
   text(ctx, `截至 ${day(index.asOf)}`, 1008, 138, 24, MUTED, 500, "right");
 
   text(ctx, index.name, 72, 254, 54, INK, 700);
-  text(ctx, index.code, 72 + ctx.measureText(index.name).width + 32, 251, 26, MUTED, 500);
   text(ctx, `10Y 国债 ${board.bondYield == null ? "—" : `${board.bondYield.toFixed(2)}%`}`, 1008, 251, 24, MUTED, 500, "right");
   ctx.strokeStyle = LINE;
   ctx.lineWidth = 2;
