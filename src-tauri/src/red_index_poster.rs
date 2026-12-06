@@ -60,6 +60,7 @@ fn export(
     }
     let mut posters = Vec::with_capacity(assets.len());
     let mut codes = Vec::with_capacity(assets.len());
+    let mut batch_day = String::new();
     for asset in assets {
         let name = asset.name.trim();
         if name.is_empty()
@@ -78,20 +79,17 @@ fn export(
         if codes.contains(&asset.code) {
             return Err("海报指数代码重复".into());
         }
+        if batch_day.is_empty() {
+            batch_day = asset.day.clone();
+        }
         codes.push(asset.code.clone());
         posters.push((
-            format!("红利指数估值_{}_{}_{}", name, asset.code, asset.day),
+            format!("红利指数估值_{}_{}", name, asset.day),
             png_bytes(&asset.cover)?,
         ));
     }
-    let day = posters[0]
-        .0
-        .rsplit('_')
-        .next()
-        .unwrap_or_default()
-        .to_string();
     let output = tempfile::Builder::new()
-        .prefix(&format!("红利指数估值_四指数_{day}_"))
+        .prefix(&format!("红利指数估值_四指数_{batch_day}_"))
         .tempdir_in(folder)
         .map_err(|error| format!("无法创建导出文件夹：{error}"))?;
     let mut files = Vec::with_capacity(posters.len());
@@ -180,7 +178,8 @@ mod tests {
             ("红利低波100", "930955"),
             ("东证红利低波", "931446"),
         ] {
-            assert!(names.contains(&format!("红利指数估值_{name}_{code}_2026-12-01.png")));
+            assert!(names.contains(&format!("红利指数估值_{name}_2026-12-01.png")));
+            assert!(!names.iter().any(|file| file.contains(code)));
         }
     }
 
