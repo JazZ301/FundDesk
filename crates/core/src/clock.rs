@@ -83,6 +83,27 @@ pub fn latest_trading_day(date: DateTime<Utc>) -> String {
     candidate.format("%Y-%m-%d").to_string()
 }
 
+/// The most recent trading day strictly before `date`'s Shanghai calendar day.
+pub fn previous_trading_day(date: DateTime<Utc>) -> String {
+    let local = date.with_timezone(&Shanghai);
+    let mut candidate = local
+        .date_naive()
+        .pred_opt()
+        .unwrap_or_else(|| local.date_naive());
+    for _ in 0..14 {
+        let noon = Shanghai
+            .from_local_datetime(&candidate.and_hms_opt(12, 0, 0).expect("valid noon"))
+            .single()
+            .expect("unambiguous Shanghai noon")
+            .with_timezone(&Utc);
+        if estimate_market_closure(noon).is_none() {
+            return candidate.format("%Y-%m-%d").to_string();
+        }
+        candidate = candidate.pred_opt().unwrap_or(candidate);
+    }
+    candidate.format("%Y-%m-%d").to_string()
+}
+
 pub fn is_a_share_trading(date: DateTime<Utc>) -> bool {
     let minute = minutes_of_day(date);
     estimate_market_closure(date).is_none()
@@ -200,6 +221,22 @@ mod tests {
         assert_eq!(latest_trading_day(at("2026-11-30", "08:00")), "2026-11-27");
         assert_eq!(latest_trading_day(at("2026-11-30", "10:00")), "2026-11-30");
         assert_eq!(latest_trading_day(at("2026-10-07", "10:00")), "2026-09-30");
+    }
+
+    #[test]
+    fn previous_trading_day_skips_weekends_and_holidays() {
+        assert_eq!(
+            previous_trading_day(at("2026-12-08", "14:00")),
+            "2026-12-07"
+        );
+        assert_eq!(
+            previous_trading_day(at("2026-12-07", "14:00")),
+            "2026-12-04"
+        );
+        assert_eq!(
+            previous_trading_day(at("2026-10-08", "14:00")),
+            "2026-09-30"
+        );
     }
 
     #[test]
