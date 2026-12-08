@@ -1,5 +1,17 @@
 # 基金做T助手 · 产品与功能设计 v1.0
 
+> **🛑 2026-12-08 功能已整体下线（v1.0.32）。**
+>
+> ju 决定把做T 相关功能全部移除：基金详情不再有「成本管理」标签，看板列表不再有「年化 vs 现金」列。
+> `src/DTab.tsx`、`t_view` / `t_averaging` / `t_save_plan` / `t_add_trade` / `t_delete_trade` 五个命令、
+> `FundDetailTab::TAssistant` 枚举、`FundRow.drift_*` 字段与全部 `.t-*` 样式已删除。
+>
+> **保留**：`crates/core/src/t_assistant.rs` 精简为 `TPlan` / `TCashEntry` / `TTrade` 三个纯数据结构，
+> `Board.t_plans` / `Board.t_trades` 字段不变，历史 `board.json` 仍可正常读写，1 条交易记录未丢。
+> `fund_detail_tab_order` 是 `Vec<String>`，未知的 `"t-assistant"` 会被 `filter_map` 静默丢弃，不影响旧文件反序列化。
+>
+> 本文档与 `qa/backtest_*.py`、`qa/averaging_analysis.py` 保留作历史记录与回测依据，不再对应任何线上功能。
+
 > **⚠️ 2026-12-07 复核后本设计已被 v1.1 取代。**
 >
 > 全历史回测（16 只持仓、3.5–14 年）证明：场外基金网格做T 的**择时贡献在 ±0.2pp 以内，接近零和**。
