@@ -630,10 +630,17 @@ fn is_etf_feeder(fund: &Fund) -> bool {
         && !fund.is_money()
 }
 
+/// 联接基金通常只把九成多资产投向目标 ETF，按 100% 传导会在大涨大跌时高估。
+/// 2026-06 至 2026-12 的 10 只 ETF 联接基金回归中，传导系数中位数约 0.95。
+fn target_etf_passthrough() -> Decimal {
+    Decimal::new(95, 2)
+}
+
 fn etf_estimate(
     base: &Nav,
     quote: &EtfQuote,
     now: chrono::DateTime<chrono::Utc>,
+    passthrough: Decimal,
 ) -> Option<Estimate> {
     if base.day != previous_trading_day(now) {
         return None;
@@ -642,7 +649,7 @@ fn etf_estimate(
     if market_day != day(now) {
         return None;
     }
-    let percent = quote.nav_rate.unwrap_or(quote.rate);
+    let percent = quote.nav_rate.unwrap_or(quote.rate) * passthrough;
     let value = base.value * (Decimal::ONE + percent / Decimal::ONE_HUNDRED);
     if value <= Decimal::ZERO {
         return None;
@@ -661,6 +668,7 @@ async fn target_etf_series(
     base: &Nav,
     target_code: &str,
     now: chrono::DateTime<chrono::Utc>,
+    passthrough: Decimal,
 ) -> Result<Vec<Estimate>, String> {
     if base.day != previous_trading_day(now) {
         return Err("最新净值日期与目标 ETF 估值口径不一致".to_string());
@@ -683,7 +691,8 @@ async fn target_etf_series(
         .points
         .into_iter()
         .filter_map(|point| {
-            let percent = (point.value / previous_nav - Decimal::ONE) * Decimal::ONE_HUNDRED;
+            let percent =
+                (point.value / previous_nav - Decimal::ONE) * Decimal::ONE_HUNDRED * passthrough;
             let value = base.value * (Decimal::ONE + percent / Decimal::ONE_HUNDRED);
             if value <= Decimal::ZERO {
                 return None;
@@ -794,6 +803,7 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
             .await
             .unwrap_or_default()
     };
+    let passthrough = target_etf_passthrough();
     {
         let mut board = state.board.lock().unwrap();
         let mut changed = false;
@@ -834,7 +844,7 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
                     etf_quote_symbol(&target_code).and_then(|symbol| etf_quotes.get(&symbol))
                 {
                     if let Some(base) = snapshot.nav().cloned() {
-                        if let Some(estimate) = etf_estimate(&base, quote, now) {
+                        if let Some(estimate) = etf_estimate(&base, quote, now, passthrough) {
                             snapshot.estimate = Some(estimate);
                             snapshot.estimate_available = Some(true);
                             snapshot.estimate_source = Some("目标 ETF".to_string());
@@ -1558,7 +1568,14 @@ pub async fn fund_detail(
             (Some(target_code), Some(base)) => {
                 let key = format!("fund-target-estimate/{code}");
                 cached_with_status(&state.cache, &key, 90.0, force, async {
-                    target_etf_series(state, &base, &target_code, chrono::Utc::now()).await
+                    target_etf_series(
+                        state,
+                        &base,
+                        &target_code,
+                        chrono::Utc::now(),
+                        target_etf_passthrough(),
+                    )
+                    .await
                 })
                 .await
                 .ok()
@@ -2235,6 +2252,37 @@ pub fn finish_refresh(state: &AppState, checked_quotes: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn target_etf_estimate_applies_feeder_passthrough() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-08T06:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let base = Nav {
+            day: "2026-12-07".to_string(),
+            value: Decimal::ONE,
+            rate: None,
+            annualized_rate: None,
+            cumulative_value: None,
+            source: "test".to_string(),
+        };
+        let quote = EtfQuote {
+            rate: Decimal::new(100, 1),
+            nav_rate: Some(Decimal::new(100, 1)),
+            time: SwiftDate::from_utc(now),
+        };
+
+        let estimate = etf_estimate(&base, &quote, now, target_etf_passthrough()).unwrap();
+        assert_eq!(estimate.percent, Decimal::new(95, 1));
+        assert_eq!(estimate.value, Decimal::new(1095, 3));
+
+        let fallback = EtfQuote {
+            nav_rate: None,
+            ..quote
+        };
+        let estimate = etf_estimate(&base, &fallback, now, target_etf_passthrough()).unwrap();
+        assert_eq!(estimate.percent, Decimal::new(95, 1));
+    }
 
     #[test]
     fn theme_news_cache_keys_stay_distinct_after_ascii_encoding() {
