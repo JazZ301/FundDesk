@@ -389,6 +389,22 @@ pub struct StockQuote {
     pub time: SwiftDate,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct EtfQuote {
+    /// 二级市场涨跌幅（%），用于 IOPV 缺失时兜底。
+    pub rate: Decimal,
+    /// 按 IOPV 相对基金单位净值计算的涨跌幅（%）。
+    pub nav_rate: Option<Decimal>,
+    pub time: SwiftDate,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EtfIntraday {
+    pub day: String,
+    pub points: Vec<PlotPoint>,
+    pub previous_nav: Option<Decimal>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StockHistory {
@@ -1376,6 +1392,27 @@ pub fn decode_sina(value: &Value, fund: &Fund) -> Result<SinaSnapshot, ProviderE
                 standby = Some((instant, market_day, raw));
                 continue;
             }
+            // 新浪有时只冻结其中一路：数值贴住基准净值、涨跌幅接近 0，
+            // 另一路仍在正常跳动。此时把冻结的一路当作缺失，避免 0.0% 被合成进来。
+            let primary = primary.filter(|(value, percent)| {
+                !base_value.is_some_and(|base| {
+                    frozen_at_base(*value, *percent, base)
+                        && fallback.is_some_and(|(right_value, right_percent)| {
+                            !frozen_at_base(right_value, right_percent, base)
+                        })
+                })
+            });
+            let fallback = fallback.filter(|(value, percent)| {
+                !base_value.is_some_and(|base| {
+                    frozen_at_base(*value, *percent, base)
+                        && primary.is_some_and(|(left_value, left_percent)| {
+                            !frozen_at_base(left_value, left_percent, base)
+                        })
+                })
+            });
+            if primary.is_none() && fallback.is_none() {
+                continue;
+            }
             points.push((instant, market_day, primary, fallback));
         }
     }
@@ -1425,7 +1462,8 @@ pub fn decode_sina(value: &Value, fund: &Fund) -> Result<SinaSnapshot, ProviderE
         }
         sample.sort_by(|left, right| left.0.cmp(&right.0));
         let median = sample[sample.len() / 2];
-        let (value, percent) = if (percent - median.0).abs() > spike_threshold && strikes < 2 {
+        // 比较的必须是涨跌幅，不能拿涨跌幅去减中位数的净值（两者单位不同）。
+        let (value, percent) = if (percent - median.1).abs() > spike_threshold && strikes < 2 {
             strikes += 1;
             median
         } else {
@@ -1462,6 +1500,12 @@ pub fn decode_sina(value: &Value, fund: &Fund) -> Result<SinaSnapshot, ProviderE
         estimate,
         series,
     })
+}
+
+fn frozen_at_base(value: Decimal, percent: Decimal, base: Decimal) -> bool {
+    base > Decimal::ZERO
+        && (value - base).abs() <= base * Decimal::new(4, 4)
+        && percent.abs() <= Decimal::new(6, 2)
 }
 
 pub fn decode_indices(text: &str) -> Result<Vec<IndexQuote>, ProviderError> {
@@ -1557,6 +1601,57 @@ pub fn decode_stock_quotes(text: &str, symbols: &HashSet<String>) -> HashMap<Str
             symbol.to_string(),
             StockQuote {
                 rate,
+                time: SwiftDate::from_utc(instant),
+            },
+        );
+    }
+    quotes
+}
+
+pub fn decode_etf_quotes(text: &str, symbols: &HashSet<String>) -> HashMap<String, EtfQuote> {
+    let mut quotes = HashMap::new();
+    for row in text.split(';') {
+        let Some((key, payload)) = row.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let Some(symbol) = key.strip_prefix("v_") else {
+            continue;
+        };
+        if !symbols.contains(symbol) {
+            continue;
+        }
+        let fields = payload
+            .trim_matches(|character| character == '"' || character == '\n' || character == '\r')
+            .split('~')
+            .collect::<Vec<_>>();
+        if fields.len() < 83 {
+            continue;
+        }
+        let (Some(price), Some(rate)) = (decimal(fields[3]), decimal(fields[32])) else {
+            continue;
+        };
+        if price <= Decimal::ZERO {
+            continue;
+        }
+        let Some(instant) = stock_timestamp(fields[30], symbol) else {
+            continue;
+        };
+        let iopv = decimal(fields[78]).filter(|value| *value > Decimal::ZERO);
+        let previous_nav = decimal(fields[81]).filter(|value| *value > Decimal::ZERO);
+        let nav_rate = match (iopv, previous_nav) {
+            (Some(iopv), Some(nav))
+                if iopv >= nav * Decimal::new(5, 1) && iopv <= nav * Decimal::new(15, 1) =>
+            {
+                Some((iopv / nav - Decimal::ONE) * Decimal::ONE_HUNDRED)
+            }
+            _ => None,
+        };
+        quotes.insert(
+            symbol.to_string(),
+            EtfQuote {
+                rate,
+                nav_rate,
                 time: SwiftDate::from_utc(instant),
             },
         );
@@ -2764,6 +2859,54 @@ impl MarketClient {
         Ok(quotes)
     }
 
+    pub async fn etf_quotes(
+        &self,
+        symbols: &HashSet<String>,
+    ) -> Result<HashMap<String, EtfQuote>, ProviderError> {
+        let sources = self.sources();
+        let mut symbols = symbols
+            .iter()
+            .filter(|symbol| valid_quote_symbol(symbol))
+            .cloned()
+            .collect::<Vec<_>>();
+        symbols.sort();
+        if symbols.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut quotes = HashMap::new();
+        for batch in symbols.chunks(60) {
+            let url = self.endpoint(
+                &sources.tencent.qt,
+                "tencent.qt",
+                &format!("/q={}", batch.join(",")),
+            )?;
+            let data = self.fetch(&url, &[], None).await?;
+            let text = String::from_utf8_lossy(&data);
+            let wanted = batch.iter().cloned().collect::<HashSet<_>>();
+            quotes.extend(decode_etf_quotes(&text, &wanted));
+        }
+        if quotes.is_empty() {
+            return Err(ProviderError::Missing("ETF 报价"));
+        }
+        Ok(quotes)
+    }
+
+    pub async fn etf_intraday(&self, symbol: &str) -> Result<EtfIntraday, ProviderError> {
+        if !valid_quote_symbol(symbol) {
+            return Err(ProviderError::Missing("ETF 代码"));
+        }
+        let sources = self.sources();
+        let url = self.endpoint(
+            &sources.tencent.ifzq,
+            "tencent.ifzq",
+            "/appstock/app/minute/query",
+        )?;
+        let data = self.fetch(&url, &[("code", symbol)], None).await?;
+        let value: Value = serde_json::from_slice(&data)
+            .map_err(|error| ProviderError::Parse(error.to_string()))?;
+        decode_etf_intraday(&value, symbol)
+    }
+
     pub async fn futures_quotes(&self) -> Result<Vec<FuturesQuote>, ProviderError> {
         let sources = self.sources();
         let symbols = FuturesInstrument::ALL
@@ -3323,6 +3466,17 @@ pub fn valid_quote_symbol(symbol: &str) -> bool {
     false
 }
 
+pub fn etf_quote_symbol(code: &str) -> Option<String> {
+    if !Fund::valid_code(code) {
+        return None;
+    }
+    match code.as_bytes().first().copied()? {
+        b'5' | b'6' => Some(format!("sh{code}")),
+        b'0' | b'1' | b'3' => Some(format!("sz{code}")),
+        _ => None,
+    }
+}
+
 pub fn decode_tencent_index_trend(
     value: &Value,
     index: MarketIndex,
@@ -3393,6 +3547,66 @@ pub fn decode_tencent_index_trend(
         points,
         previous_close,
         volumes: (!volumes.is_empty()).then_some(volumes),
+    })
+}
+
+pub fn decode_etf_intraday(value: &Value, symbol: &str) -> Result<EtfIntraday, ProviderError> {
+    let source = value
+        .get("data")
+        .and_then(|data| data.get(symbol))
+        .ok_or(ProviderError::Missing("腾讯 ETF 分时"))?;
+    let series = source
+        .get("data")
+        .ok_or(ProviderError::Missing("ETF 分时数据"))?;
+    let raw_day = series
+        .get("date")
+        .and_then(Value::as_str)
+        .filter(|day| day.len() == 8)
+        .ok_or(ProviderError::Missing("ETF 分时日期"))?;
+    let day_text = format!("{}-{}-{}", &raw_day[0..4], &raw_day[4..6], &raw_day[6..8]);
+    let rows = series
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or(ProviderError::Missing("ETF 分时行"))?;
+    let mut points = Vec::new();
+    for row in rows {
+        let Some(row) = row.as_str() else {
+            continue;
+        };
+        let parts = row.split_whitespace().collect::<Vec<_>>();
+        if parts.len() < 2 || parts[0].len() != 4 {
+            continue;
+        }
+        let time = format!("{}:{}", &parts[0][0..2], &parts[0][2..4]);
+        let Some(instant) = timestamp(&day_text, &time) else {
+            continue;
+        };
+        let Some(price) = decimal(parts[1]) else {
+            continue;
+        };
+        if price <= Decimal::ZERO {
+            continue;
+        }
+        points.push(PlotPoint {
+            time: SwiftDate::from_utc(instant),
+            value: price,
+        });
+    }
+    if points.is_empty() {
+        return Err(ProviderError::Missing("ETF 分时"));
+    }
+    let quote = source
+        .get("qt")
+        .and_then(|quotes| quotes.get(symbol))
+        .and_then(Value::as_array);
+    let previous_nav = quote
+        .and_then(|quote| quote.get(81))
+        .and_then(number)
+        .filter(|value| *value > Decimal::ZERO);
+    Ok(EtfIntraday {
+        day: day_text,
+        points,
+        previous_nav,
     })
 }
 

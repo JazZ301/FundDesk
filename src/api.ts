@@ -20,6 +20,7 @@ export type FundRow = {
   estimateTime?: string;
   estimateTimestamp?: number;
   estimateMarketDay?: string;
+  estimateSource?: string;
   estimateFresh: boolean;
   dayProfit?: number;
   dayProfitDay?: string;
@@ -143,6 +144,7 @@ export type Estimate = {
 export type Snapshot = {
   history: Nav[];
   estimate?: Estimate;
+  estimateSource?: string;
   navCheckedAt?: number;
   estimateCheckedAt?: number;
   estimateAvailable?: boolean;
@@ -392,6 +394,7 @@ export type FundDetail = {
   };
   returns: Record<string, PlotPoint[]>;
   estimateSeries: Estimate[];
+  estimateSource?: string;
   estimateFailed: boolean;
   stockQuotes: Record<string, StockQuote>;
   stockQuoteFailed: boolean;

@@ -2,13 +2,14 @@ use funddesk_core::board_ops::{FundDetailTab, FundTableColumn, HoldingPlacement}
 use funddesk_core::cache::ResearchCache;
 use funddesk_core::clock::{
     can_poll_estimates, day, estimate_market_closure, is_a_share_after_close, is_a_share_trading,
+    previous_trading_day,
 };
 use funddesk_core::import::{HoldingsImport, HoldingsImportReport, HoldingsImportRow};
 use funddesk_core::market::{
-    filter_index_history, CustomFuturesQuote, FuturesCandle, FuturesFiveSessions,
-    FuturesInstrument, FuturesIntraday, FuturesQuote, FuturesSessionPrices, FuturesSuggestion,
-    IndexHistoryInterval, IndexQuote, IndexTrendData, MarketBreadth, MarketFlowSeries, MarketIndex,
-    SectorCategory, SectorFlow, SectorPeriod, StockQuote,
+    etf_quote_symbol, filter_index_history, CustomFuturesQuote, EtfQuote, FuturesCandle,
+    FuturesFiveSessions, FuturesInstrument, FuturesIntraday, FuturesQuote, FuturesSessionPrices,
+    FuturesSuggestion, IndexHistoryInterval, IndexQuote, IndexTrendData, MarketBreadth,
+    MarketFlowSeries, MarketIndex, SectorCategory, SectorFlow, SectorPeriod, StockQuote,
 };
 use funddesk_core::metrics::{DayProfitExclusion, EstimateHealth, FundMetrics, Portfolio};
 use funddesk_core::model::{
@@ -300,6 +301,7 @@ pub struct FundRow {
     pub estimate_time: Option<String>,
     pub estimate_timestamp: Option<SwiftDate>,
     pub estimate_market_day: Option<String>,
+    pub estimate_source: Option<String>,
     pub estimate_fresh: bool,
     pub day_profit: Option<f64>,
     pub day_profit_day: Option<String>,
@@ -463,6 +465,7 @@ pub fn build_view(
                 estimate_time: sw_date_text(estimate.map(|estimate| estimate.timestamp)),
                 estimate_timestamp: estimate.map(|estimate| estimate.timestamp),
                 estimate_market_day: estimate.map(|estimate| estimate.market_day.clone()),
+                estimate_source: estimate.and(snapshot.estimate_source.clone()),
                 estimate_fresh: effective.is_some(),
                 day_profit: to_f64(metrics.display_day_profit(closure)),
                 day_profit_day: metrics.display_day(&today, closure),
@@ -621,13 +624,131 @@ pub fn bootstrap(state: &AppState) -> BootstrapView {
     }
 }
 
+fn is_etf_feeder(fund: &Fund) -> bool {
+    fund.name.contains("联接")
+        && (fund.name.contains("ETF") || fund.name.contains("指数"))
+        && !fund.is_money()
+}
+
+fn etf_estimate(
+    base: &Nav,
+    quote: &EtfQuote,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<Estimate> {
+    if base.day != previous_trading_day(now) {
+        return None;
+    }
+    let market_day = day(quote.time.to_utc()?);
+    if market_day != day(now) {
+        return None;
+    }
+    let percent = quote.nav_rate.unwrap_or(quote.rate);
+    let value = base.value * (Decimal::ONE + percent / Decimal::ONE_HUNDRED);
+    if value <= Decimal::ZERO {
+        return None;
+    }
+    Some(Estimate {
+        timestamp: quote.time,
+        market_day,
+        base_day: Some(base.day.clone()),
+        value,
+        percent,
+    })
+}
+
+async fn target_etf_series(
+    state: &AppState,
+    base: &Nav,
+    target_code: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<Estimate>, String> {
+    if base.day != previous_trading_day(now) {
+        return Err("最新净值日期与目标 ETF 估值口径不一致".to_string());
+    }
+    let symbol =
+        etf_quote_symbol(target_code).ok_or_else(|| "目标 ETF 代码不可识别".to_string())?;
+    let intraday = state
+        .market
+        .etf_intraday(&symbol)
+        .await
+        .map_err(|error| error.to_string())?;
+    if intraday.day != day(now) {
+        return Err("目标 ETF 分时不属于当前交易日".to_string());
+    }
+    let previous_nav = intraday
+        .previous_nav
+        .ok_or_else(|| "目标 ETF 缺少昨日净值".to_string())?;
+    let market_day = intraday.day.clone();
+    let series = intraday
+        .points
+        .into_iter()
+        .filter_map(|point| {
+            let percent = (point.value / previous_nav - Decimal::ONE) * Decimal::ONE_HUNDRED;
+            let value = base.value * (Decimal::ONE + percent / Decimal::ONE_HUNDRED);
+            if value <= Decimal::ZERO {
+                return None;
+            }
+            Some(Estimate {
+                timestamp: point.time,
+                market_day: market_day.clone(),
+                base_day: Some(base.day.clone()),
+                value,
+                percent,
+            })
+        })
+        .collect::<Vec<_>>();
+    if series.is_empty() {
+        return Err("目标 ETF 分时为空".to_string());
+    }
+    Ok(series)
+}
+
 pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
     let board = state.board.lock().unwrap().clone();
     let now = chrono::Utc::now();
+    let mut targets = HashMap::new();
+    let mut target_tasks = JoinSet::new();
+    for holding in &board.holdings {
+        if !is_etf_feeder(&holding.fund) {
+            continue;
+        }
+        let snapshot = board
+            .snapshots
+            .get(holding.id())
+            .cloned()
+            .unwrap_or_default();
+        if snapshot.target_etf_code.is_some() {
+            targets.insert(holding.id().to_string(), snapshot.target_etf_code);
+            continue;
+        }
+        let id = holding.id().to_string();
+        let code = holding.fund.code.clone();
+        let market = state.market.clone();
+        let cache = state.cache.clone();
+        target_tasks.spawn(async move {
+            let key = format!("fund-disclosure/{id}");
+            let resolved = cached(&cache, &key, 604_800.0, async {
+                market
+                    .fund_disclosure(&code)
+                    .await
+                    .map_err(|error| error.to_string())
+            })
+            .await
+            .ok()
+            .and_then(|disclosure| disclosure.target_code);
+            (id, resolved)
+        });
+    }
+    while let Some(result) = target_tasks.join_next().await {
+        if let Ok((id, resolved)) = result {
+            targets.insert(id, resolved);
+        }
+    }
     let semaphore = Arc::new(Semaphore::new(4));
     let mut tasks = JoinSet::new();
     for holding in board.holdings.clone() {
         let market = state.market.clone();
+        let target_code = targets.get(holding.id()).cloned().flatten();
         let snapshot = board
             .snapshots
             .get(holding.id())
@@ -651,7 +772,7 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
             } else {
                 None
             };
-            (holding.id().to_string(), nav_due, navs, sina)
+            (holding.id().to_string(), nav_due, navs, sina, target_code)
         });
     }
     let mut updates = Vec::new();
@@ -660,10 +781,23 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
             updates.push(update);
         }
     }
+    let etf_symbols = updates
+        .iter()
+        .filter_map(|(_, _, _, _, target_code)| target_code.as_deref().and_then(etf_quote_symbol))
+        .collect::<HashSet<_>>();
+    let etf_quotes = if etf_symbols.is_empty() {
+        HashMap::new()
+    } else {
+        state
+            .market
+            .etf_quotes(&etf_symbols)
+            .await
+            .unwrap_or_default()
+    };
     {
         let mut board = state.board.lock().unwrap();
         let mut changed = false;
-        for (code, nav_due, navs, sina) in updates {
+        for (code, nav_due, navs, sina, target_code) in updates {
             if !board.holdings.iter().any(|holding| holding.id() == code) {
                 continue;
             }
@@ -686,9 +820,29 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
                 if let Some(estimate) = sina.estimate {
                     snapshot.merge_estimate(&estimate);
                     snapshot.estimate_available = Some(true);
+                    snapshot.estimate_source = Some("新浪财经".to_string());
                 }
                 snapshot.estimate_checked_at = Some(SwiftDate::now());
                 changed = true;
+            }
+            if let Some(target_code) = target_code {
+                if snapshot.target_etf_code.as_deref() != Some(target_code.as_str()) {
+                    snapshot.target_etf_code = Some(target_code.clone());
+                    changed = true;
+                }
+                if let Some(quote) =
+                    etf_quote_symbol(&target_code).and_then(|symbol| etf_quotes.get(&symbol))
+                {
+                    if let Some(base) = snapshot.nav().cloned() {
+                        if let Some(estimate) = etf_estimate(&base, quote, now) {
+                            snapshot.estimate = Some(estimate);
+                            snapshot.estimate_available = Some(true);
+                            snapshot.estimate_source = Some("目标 ETF".to_string());
+                            snapshot.estimate_checked_at = Some(SwiftDate::now());
+                            changed = true;
+                        }
+                    }
+                }
             }
         }
         if changed {
@@ -1208,6 +1362,7 @@ pub struct FundDetailView {
     pub history: Option<FundHistory>,
     pub returns: HashMap<String, Vec<funddesk_core::market::PlotPoint>>,
     pub estimate_series: Vec<Estimate>,
+    pub estimate_source: Option<String>,
     pub estimate_failed: bool,
     pub stock_quotes: HashMap<String, StockQuote>,
     pub stock_quote_failed: bool,
@@ -1387,6 +1542,34 @@ pub async fn fund_detail(
     }
     let history = history.ok();
     let profile = profile.ok();
+    let target_series = if is_etf_feeder(&holding.fund) {
+        let target_code = snapshot.target_etf_code.clone().or_else(|| {
+            disclosure
+                .as_ref()
+                .ok()
+                .and_then(|report| report.target_code.clone())
+        });
+        let base = snapshot.nav().cloned().or_else(|| {
+            history
+                .as_ref()
+                .and_then(|history| history.navs.last().cloned())
+        });
+        match (target_code, base) {
+            (Some(target_code), Some(base)) => {
+                let key = format!("fund-target-estimate/{code}");
+                cached_with_status(&state.cache, &key, 90.0, force, async {
+                    target_etf_series(state, &base, &target_code, chrono::Utc::now()).await
+                })
+                .await
+                .ok()
+                .map(|(series, _)| series)
+                .filter(|series| !series.is_empty())
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
     let auto_observation = history.as_ref().and_then(|history| {
         build_auto_observation(&holding, history, profile.as_ref(), benchmark.as_deref())
     });
@@ -1417,7 +1600,13 @@ pub async fn fund_detail(
                 .collect::<HashMap<_, _>>()
         })
         .unwrap_or_default();
-    let (estimate_series, estimate_failed) = estimate_series.unwrap_or((Vec::new(), true));
+    let (estimate_series, estimate_source, estimate_failed) = target_series
+        .map(|series| (series, Some("目标 ETF".to_string()), false))
+        .unwrap_or_else(|| {
+            let (series, failed) = estimate_series.unwrap_or((Vec::new(), true));
+            let source = (!series.is_empty()).then(|| "新浪财经".to_string());
+            (series, source, failed)
+        });
     let (stock_quotes, stock_quote_failed) = stock_quotes.unwrap_or((HashMap::new(), true));
     let theme = news::theme_label(&holding.fund.name, &holding.fund.kind).map(str::to_string);
     Ok(FundDetailView {
@@ -1428,6 +1617,7 @@ pub async fn fund_detail(
         history,
         returns,
         estimate_series,
+        estimate_source,
         estimate_failed,
         stock_quote_failed,
         stock_quotes,

@@ -15,6 +15,7 @@ impl<T> Cached<T> {
     }
 }
 
+#[derive(Clone)]
 pub struct ResearchCache {
     root: PathBuf,
 }

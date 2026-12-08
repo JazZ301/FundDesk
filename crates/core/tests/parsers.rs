@@ -1,11 +1,11 @@
 use funddesk_core::clock::timestamp;
 use funddesk_core::market::{
-    decode_breadth, decode_catalog, decode_custom_futures_quotes, decode_flows,
+    decode_breadth, decode_catalog, decode_custom_futures_quotes, decode_etf_quotes, decode_flows,
     decode_futures_daily, decode_futures_five_minutes, decode_futures_intraday,
     decode_futures_quotes, decode_futures_suggest, decode_history, decode_index_daily,
     decode_indices, decode_search, decode_sectors, decode_sina, decode_sina_breadth_on,
-    decode_stock_quotes, decode_tencent_daily, index_session, CandlePeriod, FuturesCandle,
-    FuturesInstrument, MarketIndex, SectorCategory, SectorPeriod,
+    decode_stock_quotes, decode_tencent_daily, etf_quote_symbol, index_session, CandlePeriod,
+    FuturesCandle, FuturesInstrument, MarketIndex, SectorCategory, SectorPeriod,
 };
 use funddesk_core::model::Fund;
 use funddesk_core::swift::SwiftDate;
@@ -221,6 +221,66 @@ fn falls_back_to_placeholder_when_whole_day_is_flat() {
     assert_eq!(snapshot.series.len(), 1);
     let estimate = snapshot.estimate.unwrap();
     assert_eq!(estimate.percent, dec("0.0111"));
+}
+
+#[test]
+fn drops_frozen_sina_channel_and_filters_persistent_bad_patch() {
+    // 005693 在 2026-12-08 下午的真实形态：指数穿透一路经常冻结在 0.01%，
+    // 重仓一路在 3.2% 与 1.1% 之间跳；目标 ETF 当日实际约 +3.5%。
+    let fund = Fund {
+        code: "005693".to_string(),
+        name: "广发中证军工ETF联接C".to_string(),
+        kind: "指数型".to_string(),
+        initials: String::new(),
+        pinyin: String::new(),
+    };
+    let payload: Value = serde_json::from_str(
+        r#"{"result":{"status":{"code":0},"data":{
+            "worth":"0.9257","worth_date":"20261207","worth_rate":-0.030376,
+            "networth":[
+                {"symbol":"005693","min_time":"14:16:00","pre_date":"2026-12-08","pre_nav":"0.9551","nav_pct":"3.1756","pre_nav2":"0.9568","nav2_pct":"3.3608"},
+                {"symbol":"005693","min_time":"14:19:00","pre_date":"2026-12-08","pre_nav":"0.9258","nav_pct":"0.0080","pre_nav2":"0.9559","nav2_pct":"3.2596"},
+                {"symbol":"005693","min_time":"14:21:00","pre_date":"2026-12-08","pre_nav":"0.9258","nav_pct":"0.0076","pre_nav2":"0.9383","nav2_pct":"1.3624"},
+                {"symbol":"005693","min_time":"14:24:00","pre_date":"2026-12-08","pre_nav":"0.9572","nav_pct":"3.4014","pre_nav2":"0.9587","nav2_pct":"3.5625"}
+            ]}}}"#,
+    )
+    .unwrap();
+    let snapshot = decode_sina(&payload, &fund).unwrap();
+    let estimate = snapshot.estimate.unwrap();
+    assert_eq!(estimate.percent, dec("3.48195"));
+    assert_eq!(estimate.value, dec("0.95795"));
+    assert_eq!(
+        estimate.timestamp.to_utc().unwrap(),
+        timestamp("2026-12-08", "14:24:00").unwrap()
+    );
+    assert!(
+        snapshot.series.iter().all(|row| row.percent > dec("3.0")),
+        "冻结的 0.0% 与 1.36% 坏点都不应留在序列里"
+    );
+}
+
+#[test]
+fn decodes_etf_iopv_quote_and_symbol() {
+    let mut fields = vec!["0".to_string(); 83];
+    fields[1] = "军工ETF广发".to_string();
+    fields[3] = "0.996".to_string();
+    fields[30] = "20261208142502".to_string();
+    fields[32] = "3.53".to_string();
+    fields[78] = "0.9973".to_string();
+    fields[81] = "0.9631".to_string();
+    let text = format!("v_sh512680=\"{}\";", fields.join("~"));
+    let quotes = decode_etf_quotes(&text, &HashSet::from(["sh512680".to_string()]));
+    let quote = quotes.get("sh512680").unwrap();
+    assert_eq!(quote.rate, dec("3.53"));
+    let nav_rate = quote.nav_rate.unwrap().to_string().parse::<f64>().unwrap();
+    assert!((nav_rate - 3.5506).abs() < 0.001);
+    assert_eq!(
+        quote.time.to_utc().unwrap(),
+        timestamp("2026-12-08", "14:25:02").unwrap()
+    );
+    assert_eq!(etf_quote_symbol("512680").as_deref(), Some("sh512680"));
+    assert_eq!(etf_quote_symbol("159201").as_deref(), Some("sz159201"));
+    assert_eq!(etf_quote_symbol("abc"), None);
 }
 
 #[test]

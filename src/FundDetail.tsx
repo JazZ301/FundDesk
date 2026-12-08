@@ -300,6 +300,10 @@ export default function FundDetail({
     : detailEstimate
       ? formatDataTime(detailEstimate.timestamp)
       : "";
+  const estimateSource = (row?.estimateValue != null ? row.estimateSource : undefined)
+    ?? detail?.estimateSource
+    ?? detail?.snapshot?.estimateSource
+    ?? "新浪财经";
   const [clock, setClock] = useState(0);
   useEffect(() => {
     const id = window.setInterval(() => setClock(Date.now()), 30_000);
@@ -643,7 +647,7 @@ export default function FundDetail({
               {isMoney
                 ? "此类基金按万份收益展示"
                 : estimateValue != null
-                  ? `${estimateTimeText}  ·  新浪财经`
+                  ? `${estimateTimeText}  ·  ${estimateSource}`
                   : "数据源暂未提供估算"}
             </p>
           </section>
@@ -831,7 +835,7 @@ export default function FundDetail({
                 <>
                   <RefreshableTitle
                     title="估算分时"
-                    detail={estimateDay ? `${estimateDay} · 新浪财经 · 估算净值` : "等待估算数据"}
+                    detail={estimateDay ? `${estimateDay} · ${estimateSource} · 估算净值` : "等待估算数据"}
                     loadedAt=""
                     refreshing={detailLoading || refreshingDisclosure}
                     onRefresh={() => void refreshDetail()}

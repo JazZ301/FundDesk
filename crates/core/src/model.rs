@@ -134,6 +134,11 @@ pub struct Snapshot {
     pub history: Vec<Nav>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate: Option<Estimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_source: Option<String>,
+    /// 目标 ETF 代码。ETF 联接基金的盘中估算优先按目标 ETF 的 IOPV 计算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_etf_code: Option<String>,
     #[serde(default, with = "date", skip_serializing_if = "Option::is_none")]
     pub nav_checked_at: Option<SwiftDate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
