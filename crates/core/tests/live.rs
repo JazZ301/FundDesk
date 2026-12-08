@@ -136,3 +136,21 @@ async fn live_market_endpoints() {
     let flows = client.market_flows().await.unwrap();
     assert!(!flows.points.is_empty());
 }
+
+#[tokio::test]
+#[ignore]
+async fn live_theme_news() {
+    let client = client();
+    let theme = funddesk_core::news::theme_for_fund("国泰CES半导体芯片行业ETF联接C", "指数型")
+        .expect("半导体基金应识别为主题基金");
+    let items = client
+        .theme_news(theme.keyword, theme.terms, 10)
+        .await
+        .unwrap();
+    assert!(!items.is_empty());
+    assert!(items
+        .windows(2)
+        .all(|pair| pair[0].published_at >= pair[1].published_at));
+    assert!(items.iter().all(|item| item.url.starts_with("https://")));
+    assert!(items.iter().any(|item| item.tag.is_some()));
+}

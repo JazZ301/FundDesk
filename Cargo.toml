@@ -6,3 +6,6 @@ members = ["crates/core", "src-tauri"]
 codegen-units = 1
 lto = "thin"
 opt-level = "s"
+# Rust 1.94 的 strip=debuginfo 会破坏 macOS 过程宏 dylib 的 LINKEDIT，
+# 导致 "can't find crate for xxx_derive"，必须关闭。
+strip = "none"

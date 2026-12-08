@@ -1311,7 +1311,20 @@ pub fn decode_sina(value: &Value, fund: &Fund) -> Result<SinaSnapshot, ProviderE
         }
         _ => None,
     };
-    let mut series = Vec::new();
+    // 新浪对同一只基金并行给两套盘中估值，两者都以「前一净值日」为基准：
+    //   pre_nav / nav_pct   指数穿透模型，曲线平滑，与跟踪指数基本同步；
+    //   pre_nav2 / nav2_pct 上一季度前十大重仓加权（官方口径即「存在滞后性」），
+    //                       偶发单分钟坏点，个别日期整段冻结在陈旧净值上。
+    // 实测 007339（2026-12-08 盘中）nav2_pct 在 09:36 落到 -2.55%、09:47 落到 -2.18%，
+    // 相邻分钟分别是 -0.36% / -0.15%，而同期沪深300 仅 -0.30%；nav_pct 始终在 -0.4% 附近。
+    //
+    // 另有第三种情况：算不出估值的时刻，接口不返回空，而是塞一条「零变动」占位记录
+    // （pre_nav2 恰好等于基准净值、nav2_pct 恒为 0，pre_nav 约为基准 1.0001 倍）。
+    // 008282 在 2026-12-08 的 12 条记录里有 7 条是这种占位，界面就会一直停在 +0.01%。
+    // 这类记录直接丢掉，宁可显示上一条真实估值及其时间，也不要显示假的 0。
+    let base_value = official.as_ref().map(|nav| nav.value);
+    let mut points = Vec::new();
+    let mut standby = None;
     if let Some(rows) = data.get("networth").and_then(Value::as_array) {
         for row in rows {
             if row.get("symbol").and_then(Value::as_str) != Some(fund.code.as_str()) {
@@ -1330,36 +1343,119 @@ pub fn decode_sina(value: &Value, fund: &Fund) -> Result<SinaSnapshot, ProviderE
             let Some(mut instant) = timestamp(&day_text, time_text) else {
                 continue;
             };
-            let Some(value) = row
-                .get("pre_nav2")
-                .and_then(number)
-                .filter(|value| *value > Decimal::ZERO)
-            else {
-                continue;
-            };
-            let Some(rate) = row
-                .get("growthrate2")
-                .and_then(number)
-                .filter(|rate| *rate > -Decimal::ONE)
-            else {
-                continue;
-            };
             let market_day = if fund.is_cross_border() && time_text < "09:00" {
                 instant -= chrono::Duration::days(1);
                 day(instant)
             } else {
                 day_text
             };
+            let quote = |value_key: &str, rate_key: &str| -> Option<(Decimal, Decimal)> {
+                let value = row
+                    .get(value_key)
+                    .and_then(number)
+                    .filter(|value| *value > Decimal::ZERO)?;
+                let percent = row
+                    .get(rate_key)
+                    .and_then(number)
+                    .filter(|percent| *percent > -Decimal::ONE_HUNDRED)?;
+                Some((value, percent))
+            };
+            let primary = quote("pre_nav", "nav_pct");
+            let fallback = quote("pre_nav2", "nav2_pct");
+            let Some(raw) = primary.or(fallback) else {
+                continue;
+            };
+            let placeholder = base_value.is_some_and(|base| {
+                row.get("pre_nav2").and_then(number) == Some(base)
+                    && row
+                        .get("nav2_pct")
+                        .and_then(number)
+                        .is_some_and(|percent| percent == Decimal::ZERO)
+            });
+            if placeholder {
+                standby = Some((instant, market_day, raw));
+                continue;
+            }
+            points.push((instant, market_day, primary, fallback));
+        }
+    }
+    points.sort_by(|left, right| left.0.cmp(&right.0));
+
+    // 两条序列一致时取均值：两个模型误差部分独立，均值比任一单边更靠近真实净值。
+    // 明显打架时只信更接近近期中枢的一方，避免单通道坏点把估值带偏。
+    // 最后再做一次中位数滤波，兜住只持续一个采样点的尖刺；连续两次被否就说明是真行情，直接接受。
+    const AGREE_PERCENT: &str = "0.8";
+    const SPIKE_PERCENT: &str = "1.2";
+    let agree_threshold = decimal(AGREE_PERCENT).unwrap_or_default();
+    let spike_threshold = decimal(SPIKE_PERCENT).unwrap_or_default();
+    let mut series = Vec::with_capacity(points.len());
+    let mut window: Vec<(Decimal, Decimal)> = Vec::new();
+    let mut window_day = String::new();
+    let mut strikes = 0_u32;
+    for (instant, market_day, primary, fallback) in points {
+        if market_day != window_day {
+            window.clear();
+            strikes = 0;
+            window_day = market_day.clone();
+        }
+        let picked = match (primary, fallback) {
+            (Some((left_value, left_percent)), Some((right_value, right_percent))) => {
+                if (left_percent - right_percent).abs() <= agree_threshold {
+                    (
+                        (left_value + right_value) / Decimal::TWO,
+                        (left_percent + right_percent) / Decimal::TWO,
+                    )
+                } else if {
+                    let reference = window.last().map_or(left_percent, |pair| pair.0);
+                    (left_percent - reference).abs() <= (right_percent - reference).abs()
+                } {
+                    (left_value, left_percent)
+                } else {
+                    (right_value, right_percent)
+                }
+            }
+            (Some(quote), None) | (None, Some(quote)) => quote,
+            (None, None) => continue,
+        };
+        let (value, percent) = picked;
+        let mut sample = window.clone();
+        sample.push(picked);
+        if sample.len() > 3 {
+            sample.remove(0);
+        }
+        sample.sort_by(|left, right| left.0.cmp(&right.0));
+        let median = sample[sample.len() / 2];
+        let (value, percent) = if (percent - median.0).abs() > spike_threshold && strikes < 2 {
+            strikes += 1;
+            median
+        } else {
+            strikes = 0;
+            window.push(picked);
+            if window.len() > 3 {
+                window.remove(0);
+            }
+            (value, percent)
+        };
+        series.push(Estimate {
+            timestamp: SwiftDate::from_utc(instant),
+            market_day,
+            base_day: base_day.clone(),
+            value,
+            percent,
+        });
+    }
+    // 全天都是占位记录时不能什么都不给，保留最后一条占位值兜底（此时约等于零变动）。
+    if series.is_empty() {
+        if let Some((instant, market_day, (value, percent))) = standby {
             series.push(Estimate {
                 timestamp: SwiftDate::from_utc(instant),
                 market_day,
                 base_day: base_day.clone(),
                 value,
-                percent: rate * Decimal::ONE_HUNDRED,
+                percent,
             });
         }
     }
-    series.sort_by(|left, right| left.timestamp.0.partial_cmp(&right.timestamp.0).unwrap());
     let estimate = series.last().cloned();
     Ok(SinaSnapshot {
         nav: official,

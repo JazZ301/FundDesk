@@ -114,10 +114,113 @@ fn decodes_sina_nav_and_intraday_estimates() {
     let estimate = snapshot.estimate.unwrap();
     assert_eq!(estimate.market_day, "2026-11-26");
     assert_eq!(estimate.base_day.as_deref(), Some("2026-11-25"));
-    assert_eq!(estimate.value, dec("1.5910"));
-    assert_eq!(estimate.percent, dec("-0.2347"));
+    // 两条序列都可用且分歧在阈值内，取均值：(1.5956 + 1.5910) / 2 与 (+0.0595% - 0.2347%) / 2。
+    assert_eq!(estimate.value, dec("1.5933"));
+    assert_eq!(estimate.percent, dec("-0.0876"));
     let instant = estimate.timestamp.to_utc().unwrap();
     assert_eq!(instant, timestamp("2026-11-26", "16:04:00").unwrap());
+}
+
+#[test]
+fn filters_single_minute_estimate_spikes() {
+    let fund = Fund {
+        code: "007339".to_string(),
+        name: "易方达沪深300ETF联接C".to_string(),
+        kind: "指数型".to_string(),
+        initials: String::new(),
+        pinyin: String::new(),
+    };
+    let payload: Value = serde_json::from_str(
+        r#"{"result":{"status":{"code":0},"data":{
+            "worth":"1.6326","worth_date":"20261207","worth_rate":-0.0028096,
+            "networth":[
+                {"symbol":"007339","min_time":"09:30:00","pre_date":"2026-12-08","pre_nav":"1.6327","nav_pct":"0.0084","pre_nav2":"1.6326","nav2_pct":"-0.0005"},
+                {"symbol":"007339","min_time":"09:31:00","pre_date":"2026-12-08","pre_nav":"1.6290","nav_pct":"-0.2216","pre_nav2":"1.6322","nav2_pct":"-0.0264"},
+                {"symbol":"007339","min_time":"09:36:00","pre_date":"2026-12-08","pre_nav":"1.6244","nav_pct":"-0.5000","pre_nav2":"1.5910","nav2_pct":"-2.5465"},
+                {"symbol":"007339","min_time":"09:39:00","pre_date":"2026-12-08","pre_nav":"1.6268","nav_pct":"-0.3560","pre_nav2":"1.6268","nav2_pct":"-0.3563"},
+                {"symbol":"007339","min_time":"09:47:00","pre_date":"2026-12-08","pre_nav":"1.6263","nav_pct":"-0.3900","pre_nav2":"1.5970","nav2_pct":"-2.1836"}
+            ]}}}"#,
+    )
+    .unwrap();
+    let snapshot = decode_sina(&payload, &fund).unwrap();
+    assert_eq!(snapshot.series.len(), 5);
+    // 第三行（09:36）的 nav_pct 是坏点，中位数取 09:31 的 -0.50% 与 1.6244。
+    assert_eq!(snapshot.series[2].percent, dec("-0.5000"));
+    assert_eq!(snapshot.series[2].value, dec("1.6244"));
+    // 末点正常，保持原值；整段不再出现 ±2% 级别的跳变。
+    let estimate = snapshot.estimate.unwrap();
+    assert_eq!(estimate.percent, dec("-0.3900"));
+    assert_eq!(estimate.value, dec("1.6263"));
+    let widest = snapshot
+        .series
+        .iter()
+        .map(|row| row.percent.abs())
+        .max()
+        .unwrap();
+    assert_eq!(widest, dec("0.5000"));
+}
+
+#[test]
+fn skips_placeholder_estimate_records() {
+    // 008282 在 2026-12-08 的真实形态：算不出估值的分钟里，pre_nav2 恰好等于基准净值、nav2_pct 恒为 0。
+    let fund = Fund {
+        code: "008282".to_string(),
+        name: "国泰CES半导体芯片行业ETF联接C".to_string(),
+        kind: "指数型".to_string(),
+        initials: String::new(),
+        pinyin: String::new(),
+    };
+    let payload: Value = serde_json::from_str(
+        r#"{"result":{"status":{"code":0},"data":{
+            "worth":"1.9877","worth_date":"20261207","worth_rate":-0.0236,
+            "networth":[
+                {"symbol":"008282","min_time":"09:34:00","pre_date":"2026-12-08","pre_nav":"1.9514","nav_pct":"-1.8255","pre_nav2":"1.9575","nav2_pct":"-1.5169"},
+                {"symbol":"008282","min_time":"09:39:00","pre_date":"2026-12-08","pre_nav":"1.9880","nav_pct":"0.0132","pre_nav2":"1.9877","nav2_pct":"0.0000"},
+                {"symbol":"008282","min_time":"09:53:00","pre_date":"2026-12-08","pre_nav":"1.9621","nav_pct":"-1.2894","pre_nav2":"1.9691","nav2_pct":"-0.9335"},
+                {"symbol":"008282","min_time":"10:01:00","pre_date":"2026-12-08","pre_nav":"1.9879","nav_pct":"0.0111","pre_nav2":"1.9877","nav2_pct":"0.0000"}
+            ]}}}"#,
+    )
+    .unwrap();
+    let snapshot = decode_sina(&payload, &fund).unwrap();
+    // 两条占位记录被丢弃，只剩两条真实估值，各自是两路均值。
+    assert_eq!(snapshot.series.len(), 2);
+    assert_eq!(snapshot.series[0].percent, dec("-1.6712"));
+    assert_eq!(
+        snapshot.series[0].timestamp.to_utc().unwrap(),
+        timestamp("2026-12-08", "09:34:00").unwrap()
+    );
+    let estimate = snapshot.estimate.unwrap();
+    assert_eq!(estimate.percent, dec("-1.11145"));
+    assert_eq!(estimate.value, dec("1.9656"));
+    assert_eq!(
+        estimate.timestamp.to_utc().unwrap(),
+        timestamp("2026-12-08", "09:53:00").unwrap()
+    );
+}
+
+#[test]
+fn falls_back_to_placeholder_when_whole_day_is_flat() {
+    let fund = Fund {
+        code: "008282".to_string(),
+        name: "国泰CES半导体芯片行业ETF联接C".to_string(),
+        kind: "指数型".to_string(),
+        initials: String::new(),
+        pinyin: String::new(),
+    };
+    let payload: Value = serde_json::from_str(
+        r#"{"result":{"status":{"code":0},"data":{
+            "worth":"1.9877","worth_date":"20261207","worth_rate":-0.0236,
+            "networth":[
+                {"symbol":"008282","min_time":"09:30:00","pre_date":"2026-12-08","pre_nav":"1.9880","nav_pct":"0.0132","pre_nav2":"1.9877","nav2_pct":"0.0000"},
+                {"symbol":"008282","min_time":"09:33:00","pre_date":"2026-12-08","pre_nav":"1.9879","nav_pct":"0.0111","pre_nav2":"1.9877","nav2_pct":"0.0000"}
+            ]}}}"#,
+    )
+    .unwrap();
+    let snapshot = decode_sina(&payload, &fund).unwrap();
+    // 全天只有占位记录时仍要给出一条估算，不能让行变成空白（取最后一条占位值）。
+    assert_eq!(snapshot.series.len(), 1);
+    let estimate = snapshot.estimate.unwrap();
+    assert_eq!(estimate.percent, dec("0.0111"));
 }
 
 #[test]

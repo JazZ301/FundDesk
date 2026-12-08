@@ -23,10 +23,12 @@ import { MacdObservation } from "./MacdObservation";
 import { RedObservation } from "./RedObservation";
 import { RedIndexPanel, indexForFund } from "./RedIndexPanel";
 import StockDetail from "./StockDetail";
+import DTab from "./DTab";
+import { ThemeNewsPanel } from "./ThemeNews";
 import { EstimateIntradayChart, LineChart } from "./chart";
 
 const PERIODS = ["近1月", "近3月", "近6月", "近1年", "近3年", "近5年", "成立以来"];
-const BASE_TABS = ["estimate", "history", "returns", "holdings", "profile", "observation"];
+const BASE_TABS = ["estimate", "history", "returns", "holdings", "profile", "observation", "news", "t-assistant"];
 const MONTHS: Record<string, number | null> = {
   近1月: 1,
   近3月: 3,
@@ -262,9 +264,11 @@ export default function FundDetail({
       [...tabs.filter((item) => item === "holdings"), ...tabs.filter((item) => item !== "holdings")].filter(
         (item) =>
           BASE_TABS.includes(item) &&
-          (item !== "observation" || Boolean(row?.groups.length))
+          (item !== "observation" || Boolean(row?.groups.length)) &&
+          // 主题新闻只服务主题基金，非主题基金不展示该模块。
+          (item !== "news" || Boolean(detail?.theme))
       ),
-    [tabs, row]
+    [tabs, row, detail?.theme]
   );
 
   useEffect(() => {
@@ -1008,6 +1012,21 @@ export default function FundDetail({
                 )}
               </section>
             </div>
+          )}
+
+          {tab === "t-assistant" && (
+            <DTab code={code} row={row} />
+          )}
+
+          {tab === "news" && detail?.theme && (
+            <ThemeNewsPanel
+              code={code}
+              theme={detail.theme}
+              quoteRate={quoteRate}
+              quoteDay={quoteDay}
+              estimatePercent={estimatePercent}
+              estimateTime={estimateTimeText}
+            />
           )}
 
           {tab === "observation" && (

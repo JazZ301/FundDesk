@@ -15,6 +15,7 @@ use funddesk_core::model::{
     Board, Estimate, Fund, FundGroup, FundObservation, Holding, MenuBarItem, Nav, ObservationPoint,
     Snapshot,
 };
+use funddesk_core::news::{self, ThemeNewsItem};
 use funddesk_core::observation::{self, ObservationInput};
 use funddesk_core::provider::now_text;
 use funddesk_core::red_index::RedIndexBoard;
@@ -23,6 +24,7 @@ use funddesk_core::research::{
 };
 use funddesk_core::sources::Sources;
 use funddesk_core::swift::SwiftDate;
+use funddesk_core::t_assistant::{self, AveragingRow, TPlan, TTrade, TView};
 use funddesk_core::{BoardStorage, MarketClient};
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
@@ -311,6 +313,12 @@ pub struct FundRow {
     pub red_total: Option<f64>,
     pub red_level: Option<String>,
     pub red_advice: Option<String>,
+    /// 近一年年化收益（持有 vs 现金对比用）。
+    pub drift_cagr: Option<f64>,
+    /// 年化收益相对现金基准的超额。
+    pub drift_excess: Option<f64>,
+    /// 参与计算的交易日数。
+    pub drift_days: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -410,6 +418,25 @@ fn sw_date_text(value: Option<SwiftDate>) -> Option<String> {
     )
 }
 
+/// 持有 vs 现金：按可用净值历史计算标的年化及相对现金基准的超额。
+fn drift_assess_holding(
+    board: &Board,
+    holding: &Holding,
+) -> (Option<f64>, Option<f64>, Option<usize>) {
+    let Some(snapshot) = board.snapshots.get(holding.id()) else {
+        return (None, None, None);
+    };
+    let values: Vec<f64> = snapshot
+        .history
+        .iter()
+        .filter_map(|nav| nav.value.to_f64())
+        .collect();
+    match t_assistant::drift_vs_cash(&values) {
+        Some(drift) => (Some(drift.cagr), Some(drift.excess), Some(drift.days)),
+        None => (None, None, None),
+    }
+}
+
 pub fn build_view(
     board: &Board,
     storage: &BoardStorage,
@@ -435,6 +462,7 @@ pub fn build_view(
                 .as_ref()
                 .and_then(|observations| observations.get(holding.id()));
             let today = day(now);
+            let (drift_cagr, drift_excess, drift_days) = drift_assess_holding(board, holding);
             FundRow {
                 code: holding.id().to_string(),
                 name: holding.fund.name.clone(),
@@ -502,6 +530,9 @@ pub fn build_view(
                         .as_ref()
                         .map(|valuation| valuation.advice.clone())
                 }),
+                drift_cagr,
+                drift_excess,
+                drift_days,
             }
         })
         .collect::<Vec<_>>();
@@ -1014,6 +1045,8 @@ pub fn move_detail_tab(state: &AppState, source: &str, target: &str) -> Result<B
 const OBSERVATION_CACHE_SECONDS: f64 = 6.0 * 60.0 * 60.0;
 const BENCHMARK_CACHE_SECONDS: f64 = 6.0 * 60.0 * 60.0;
 const HISTORY_CACHE_SECONDS: f64 = 6.0 * 60.0 * 60.0;
+const THEME_NEWS_CACHE_SECONDS: f64 = 10.0 * 60.0;
+const THEME_NEWS_LIMIT: usize = 12;
 
 fn observation_cache_key(holding: &Holding) -> String {
     let groups = holding
@@ -1212,6 +1245,8 @@ pub struct FundDetailView {
     pub disclosure: Option<FundDisclosure>,
     pub managers: Option<FundManagerHistory>,
     pub observation: Option<FundObservation>,
+    /// 主题基金的行业主题；非主题基金为 None，详情页据此隐藏「主题新闻」。
+    pub theme: Option<String>,
     pub errors: Vec<String>,
 }
 
@@ -1414,6 +1449,7 @@ pub async fn fund_detail(
         .unwrap_or_default();
     let (estimate_series, estimate_failed) = estimate_series.unwrap_or((Vec::new(), true));
     let (stock_quotes, stock_quote_failed) = stock_quotes.unwrap_or((HashMap::new(), true));
+    let theme = news::theme_label(&holding.fund.name, &holding.fund.kind).map(str::to_string);
     Ok(FundDetailView {
         code: code.to_string(),
         name: holding.fund.name.clone(),
@@ -1429,7 +1465,70 @@ pub async fn fund_detail(
         disclosure: disclosure.ok(),
         managers: managers.ok(),
         observation,
+        theme,
         errors,
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThemeNewsView {
+    /// 识别出的主题，例如「半导体」。
+    pub theme: String,
+    /// 实际用于检索的资讯关键词。
+    pub keyword: String,
+    pub items: Vec<ThemeNewsItem>,
+    /// 刷新失败但回退了缓存时置真，界面提示「显示上次结果」。
+    pub refresh_failed: bool,
+}
+
+/// 缓存文件名只保留 ASCII，中文关键词必须先编码；
+/// 直接交给缓存层会把每个汉字替换成下划线，等长主题会互相覆盖。
+fn theme_news_cache_key(keyword: &str) -> String {
+    let encoded = keyword
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!("theme-news/{encoded}")
+}
+
+pub async fn fund_theme_news(
+    state: &AppState,
+    code: &str,
+    force: bool,
+) -> Result<ThemeNewsView, String> {
+    let holding = state
+        .board
+        .lock()
+        .unwrap()
+        .holdings
+        .iter()
+        .find(|holding| holding.id() == code)
+        .cloned()
+        .ok_or_else(|| "未找到基金".to_string())?;
+    let theme = news::theme_for_fund(&holding.fund.name, &holding.fund.kind)
+        .ok_or_else(|| "该基金不是主题基金".to_string())?;
+    let cache_key = theme_news_cache_key(theme.keyword);
+    let (items, refresh_failed) = cached_with_status(
+        &state.cache,
+        &cache_key,
+        THEME_NEWS_CACHE_SECONDS,
+        force,
+        async {
+            state
+                .market
+                .theme_news(theme.keyword, theme.terms, THEME_NEWS_LIMIT)
+                .await
+                .map_err(|error| error.to_string())
+        },
+    )
+    .await?;
+    Ok(ThemeNewsView {
+        theme: theme.label.to_string(),
+        keyword: theme.keyword.to_string(),
+        items,
+        refresh_failed,
     })
 }
 
@@ -1973,9 +2072,277 @@ pub fn finish_refresh(state: &AppState, checked_quotes: bool) {
     refresh.busy = false;
 }
 
+fn t_pair_is_closed(pair_id: &str, trades: &[TTrade]) -> bool {
+    trades
+        .iter()
+        .any(|trade| trade.pair_id == pair_id && trade.leg_role == "close")
+}
+
+fn t_next_pair_id(trades: &[TTrade]) -> String {
+    let count = trades
+        .iter()
+        .filter(|trade| !trade.pair_id.is_empty())
+        .map(|trade| trade.pair_id.as_str())
+        .collect::<HashSet<_>>()
+        .len();
+    format!("T-{:02}", count + 1)
+}
+
+pub fn t_view(state: &AppState, code: &str) -> Result<TView, String> {
+    let board = state.board.lock().unwrap();
+    let holding = board
+        .holdings
+        .iter()
+        .find(|holding| holding.id() == code)
+        .ok_or_else(|| "未找到基金".to_string())?;
+    let shares = holding
+        .shares
+        .and_then(|value| value.to_f64())
+        .unwrap_or(0.0);
+    let cost = holding
+        .cost_per_share
+        .and_then(|value| value.to_f64())
+        .unwrap_or(0.0);
+    let plan = board.t_plans.as_ref().and_then(|plans| plans.get(code));
+    let trades = board
+        .t_trades
+        .as_ref()
+        .map(|all| {
+            all.iter()
+                .filter(|trade| trade.fund_code == code)
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let history = board
+        .snapshots
+        .get(code)
+        .map(|snapshot| {
+            snapshot
+                .history
+                .iter()
+                .filter_map(|nav| nav.value.to_f64().map(|value| (nav.day.clone(), value)))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Ok(t_assistant::build_view(
+        code,
+        plan,
+        shares,
+        cost,
+        &trades,
+        &history,
+        &funddesk_core::clock::today(),
+    ))
+}
+
+pub fn t_averaging(state: &AppState, code: &str, amount: f64) -> Result<AveragingRow, String> {
+    if !amount.is_finite() || amount < 0.0 {
+        return Err("加仓金额必须为非负数".to_string());
+    }
+    let board = state.board.lock().unwrap();
+    let holding = board
+        .holdings
+        .iter()
+        .find(|holding| holding.id() == code)
+        .ok_or_else(|| "未找到基金".to_string())?;
+    let trades: Vec<TTrade> = board
+        .t_trades
+        .as_ref()
+        .map(|all| {
+            all.iter()
+                .filter(|trade| trade.fund_code == code)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut plan = board
+        .t_plans
+        .as_ref()
+        .and_then(|plans| plans.get(code))
+        .cloned()
+        .unwrap_or_default();
+    if plan.base_shares <= Decimal::ZERO {
+        plan.base_shares = holding.shares.unwrap_or_default();
+    }
+    if plan.base_cost <= Decimal::ZERO {
+        plan.base_cost = holding.cost_per_share.unwrap_or_default();
+    }
+    let (avg_cost, total_shares) = t_assistant::diluted_cost(&plan, &trades);
+    let nav = board
+        .snapshots
+        .get(code)
+        .and_then(|snapshot| snapshot.history.last())
+        .and_then(|nav| nav.value.to_f64())
+        .unwrap_or(0.0);
+    if total_shares <= 0.0 || avg_cost <= 0.0 || nav <= 0.0 {
+        return Err("份额、成本或净值缺失，无法测算".to_string());
+    }
+    Ok(t_assistant::averaging_row(
+        total_shares,
+        avg_cost,
+        nav,
+        amount,
+    ))
+}
+
+pub fn t_save_plan(state: &AppState, code: &str, mut plan: TPlan) -> Result<TView, String> {
+    if code.len() != 6 || !code.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("基金代码无效".to_string());
+    }
+    if plan.base_shares <= Decimal::ZERO || plan.base_cost <= Decimal::ZERO {
+        return Err("份额与成本必须大于 0".to_string());
+    }
+    if plan.cash_initial < Decimal::ZERO {
+        return Err("额度不能为负数".to_string());
+    }
+    if !(2..=8).contains(&plan.grid_count) {
+        return Err("网格档数需在 2 到 8 之间".to_string());
+    }
+    if !(0.0..=1.0).contains(&plan.unit_ratio)
+        || !(0.0..=1.0).contains(&plan.max_position_ratio)
+        || !(0.0..=1.0).contains(&plan.free_sellable_ratio)
+    {
+        return Err("比例参数需在 0 到 1 之间".to_string());
+    }
+    if !(0.0..=0.2).contains(&plan.min_spread) {
+        return Err("最小价差需在 0 到 20% 之间".to_string());
+    }
+    let mut current = state.board.lock().unwrap();
+    let mut board = current.clone();
+    if !board.holdings.iter().any(|holding| holding.id() == code) {
+        return Err("未找到基金持仓".to_string());
+    }
+    let nav = board
+        .snapshots
+        .get(code)
+        .and_then(|snapshot| snapshot.history.last())
+        .and_then(|nav| nav.value.to_f64())
+        .unwrap_or(0.0);
+    if plan.base_nav <= Decimal::ZERO && nav > 0.0 {
+        plan.base_nav = Decimal::from_f64_retain(nav).unwrap_or(Decimal::ZERO);
+    }
+    plan.fund_code = code.to_string();
+    plan.updated_at = now_text();
+    board
+        .t_plans
+        .get_or_insert_with(HashMap::new)
+        .insert(code.to_string(), plan);
+    persist_board(&state.storage, &mut current, &board)?;
+    drop(current);
+    t_view(state, code)
+}
+
+pub fn t_add_trade(state: &AppState, mut trade: TTrade) -> Result<TView, String> {
+    if trade.fund_code.len() != 6 {
+        return Err("基金代码无效".to_string());
+    }
+    if !matches!(trade.direction.as_str(), "buy" | "sell") {
+        return Err("方向只能是买入或卖出".to_string());
+    }
+    if !matches!(trade.intent.as_str(), "t_leg" | "add_on") {
+        return Err("用途只能是做T腿或加仓".to_string());
+    }
+    if trade.shares <= Decimal::ZERO || trade.amount <= Decimal::ZERO {
+        return Err("份额与金额必须大于 0".to_string());
+    }
+    let mut current = state.board.lock().unwrap();
+    let mut board = current.clone();
+    if !board
+        .holdings
+        .iter()
+        .any(|holding| holding.id() == trade.fund_code)
+    {
+        return Err("未找到基金持仓".to_string());
+    }
+    let today = funddesk_core::clock::today();
+    if trade.trade_date.is_empty() {
+        trade.trade_date = today.clone();
+    }
+    if trade.nav_date.is_empty() {
+        trade.nav_date = trade.trade_date.clone();
+    }
+    if trade.status.is_empty() {
+        trade.status = "confirmed".to_string();
+    }
+    if trade.created_at.is_empty() {
+        trade.created_at = now_text();
+    }
+    if trade.id.is_empty() {
+        trade.id = format!("t-{}", chrono::Utc::now().timestamp_millis());
+    }
+    let existing = board.t_trades.clone().unwrap_or_default();
+    if trade.intent == "t_leg" && trade.pair_id.is_empty() {
+        let opposite = if trade.direction == "buy" {
+            "sell"
+        } else {
+            "buy"
+        };
+        let open = existing
+            .iter()
+            .filter(|item| {
+                item.fund_code == trade.fund_code
+                    && item.intent == "t_leg"
+                    && item.direction == opposite
+                    && item.leg_role == "open"
+                    && item.status != "cancelled"
+                    && !t_pair_is_closed(&item.pair_id, &existing)
+            })
+            .min_by_key(|item| item.created_at.clone());
+        if let Some(item) = open {
+            trade.pair_id = item.pair_id.clone();
+            trade.leg_role = "close".to_string();
+        } else {
+            trade.pair_id = t_next_pair_id(&existing);
+            trade.leg_role = "open".to_string();
+        }
+    }
+    if trade.leg_role.is_empty() {
+        trade.leg_role = "open".to_string();
+    }
+    board.t_trades.get_or_insert_with(Vec::new).push(trade);
+    persist_board(&state.storage, &mut current, &board)?;
+    let code = board
+        .t_trades
+        .as_ref()
+        .and_then(|all| all.last())
+        .map(|item| item.fund_code.clone())
+        .unwrap_or_default();
+    drop(current);
+    t_view(state, &code)
+}
+
+pub fn t_delete_trade(state: &AppState, id: &str) -> Result<TView, String> {
+    let mut current = state.board.lock().unwrap();
+    let mut board = current.clone();
+    let code = board
+        .t_trades
+        .as_ref()
+        .and_then(|trades| trades.iter().find(|trade| trade.id == id))
+        .map(|trade| trade.fund_code.clone())
+        .ok_or_else(|| "未找到记录".to_string())?;
+    if let Some(trades) = board.t_trades.as_mut() {
+        trades.retain(|trade| trade.id != id);
+    }
+    persist_board(&state.storage, &mut current, &board)?;
+    drop(current);
+    t_view(state, &code)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_news_cache_keys_stay_distinct_after_ascii_encoding() {
+        let semiconductor = theme_news_cache_key("半导体");
+        let new_energy = theme_news_cache_key("新能源");
+        assert_ne!(semiconductor, new_energy);
+        assert!(semiconductor
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric()
+                || matches!(character, '-' | '/' | '_')));
+    }
 
     #[test]
     fn index_refresh_preserves_last_quotes_on_failed_and_partial_responses() {

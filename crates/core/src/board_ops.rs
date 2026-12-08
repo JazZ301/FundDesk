@@ -76,16 +76,20 @@ pub enum FundDetailTab {
     Holdings,
     Profile,
     Observation,
+    News,
+    TAssistant,
 }
 
 impl FundDetailTab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Estimate,
         Self::History,
         Self::Returns,
         Self::Holdings,
         Self::Profile,
         Self::Observation,
+        Self::News,
+        Self::TAssistant,
     ];
 
     pub fn raw(self) -> &'static str {
@@ -96,6 +100,8 @@ impl FundDetailTab {
             Self::Holdings => "holdings",
             Self::Profile => "profile",
             Self::Observation => "observation",
+            Self::News => "news",
+            Self::TAssistant => "t-assistant",
         }
     }
 }

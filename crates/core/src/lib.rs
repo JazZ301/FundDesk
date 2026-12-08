@@ -8,6 +8,7 @@ pub mod import;
 pub mod market;
 pub mod metrics;
 pub mod model;
+pub mod news;
 pub mod observation;
 pub mod provider;
 pub mod red_index;
@@ -17,6 +18,7 @@ pub mod search;
 pub mod sources;
 pub mod storage;
 pub mod swift;
+pub mod t_assistant;
 
 pub use model::*;
 pub use provider::{IndexQuote, IndexTrend, MarketClient, TrendPoint};

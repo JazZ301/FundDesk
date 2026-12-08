@@ -304,6 +304,10 @@ pub struct Board {
     pub menu_bar_visible: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub menu_bar_items: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_plans: Option<HashMap<String, crate::t_assistant::TPlan>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_trades: Option<Vec<crate::t_assistant::TTrade>>,
 }
 
 impl Board {

@@ -7,6 +7,7 @@
     "fundMobile": "https://fundmobapi.eastmoney.com",
     "fundSuggest": "https://fundsuggest.eastmoney.com",
     "fundF10": "https://fundf10.eastmoney.com",
+    "searchNews": "https://search-api-web.eastmoney.com",
     "data": "https://data.eastmoney.com",
     "push2": "https://push2.eastmoney.com",
     "push2his": "https://push2his.eastmoney.com",
