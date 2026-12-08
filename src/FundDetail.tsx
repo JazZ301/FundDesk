@@ -23,12 +23,11 @@ import { MacdObservation } from "./MacdObservation";
 import { RedObservation } from "./RedObservation";
 import { RedIndexPanel, indexForFund } from "./RedIndexPanel";
 import StockDetail from "./StockDetail";
-import DTab from "./DTab";
 import { ThemeNewsPanel } from "./ThemeNews";
 import { EstimateIntradayChart, LineChart } from "./chart";
 
 const PERIODS = ["近1月", "近3月", "近6月", "近1年", "近3年", "近5年", "成立以来"];
-const BASE_TABS = ["estimate", "history", "returns", "holdings", "profile", "observation", "news", "t-assistant"];
+const BASE_TABS = ["estimate", "history", "returns", "holdings", "profile", "observation", "news"];
 const MONTHS: Record<string, number | null> = {
   近1月: 1,
   近3月: 3,
@@ -1012,10 +1011,6 @@ export default function FundDetail({
                 )}
               </section>
             </div>
-          )}
-
-          {tab === "t-assistant" && (
-            <DTab code={code} row={row} />
           )}
 
           {tab === "news" && detail?.theme && (

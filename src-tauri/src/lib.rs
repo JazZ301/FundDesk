@@ -10,7 +10,6 @@ use funddesk_core::market::{
 use funddesk_core::metrics::Portfolio;
 use funddesk_core::model::{Fund, MenuBarItem, Nav};
 use funddesk_core::provider::now_text;
-use funddesk_core::t_assistant::{AveragingRow, TPlan, TTrade, TView};
 use rust_decimal::Decimal;
 use std::io::Write;
 use std::time::Duration;
@@ -184,35 +183,6 @@ fn set_holding(
     let view = service::set_holding(&state, &code, shares, cost)?;
     let _ = app.emit("board://updated", &view);
     Ok(view)
-}
-
-#[tauri::command]
-fn t_view(state: State<'_, AppState>, code: String) -> Result<TView, String> {
-    service::t_view(&state, &code)
-}
-
-#[tauri::command]
-fn t_averaging(
-    state: State<'_, AppState>,
-    code: String,
-    amount: f64,
-) -> Result<AveragingRow, String> {
-    service::t_averaging(&state, &code, amount)
-}
-
-#[tauri::command]
-fn t_save_plan(state: State<'_, AppState>, code: String, plan: TPlan) -> Result<TView, String> {
-    service::t_save_plan(&state, &code, plan)
-}
-
-#[tauri::command]
-fn t_add_trade(state: State<'_, AppState>, trade: TTrade) -> Result<TView, String> {
-    service::t_add_trade(&state, trade)
-}
-
-#[tauri::command]
-fn t_delete_trade(state: State<'_, AppState>, id: String) -> Result<TView, String> {
-    service::t_delete_trade(&state, &id)
 }
 
 const MAX_IMPORT_FILE_BYTES: u64 = 8 * 1024 * 1024;
@@ -945,11 +915,6 @@ pub fn run() {
             add_fund,
             remove_fund,
             set_holding,
-            t_view,
-            t_averaging,
-            t_save_plan,
-            t_add_trade,
-            t_delete_trade,
             read_holdings_import_file,
             save_holdings_import_template,
             export_holdings_backup,
