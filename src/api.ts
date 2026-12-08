@@ -32,6 +32,9 @@ export type FundRow = {
   redTotal?: number;
   redLevel?: string;
   redAdvice?: string;
+  driftCagr?: number | null;
+  driftExcess?: number | null;
+  driftDays?: number | null;
 };
 
 export type Exclusion = { reason: string; count: number };
@@ -399,7 +402,28 @@ export type FundDetail = {
   disclosure?: FundDisclosure;
   managers?: { current: FundManager[]; tenures: ManagerTenure[] };
   observation?: FundObservation;
+  /** 主题名称，例如「半导体」；非主题基金不返回。 */
+  theme?: string;
   errors: string[];
+};
+
+export type ThemeNewsItem = {
+  title: string;
+  source: string;
+  /** 发布时间，格式 YYYY-MM-DD HH:MM:SS。 */
+  publishedAt: string;
+  summary: string;
+  url: string;
+  /** 消息面归类：政策 / 价格 / 业绩 / 资金 / 机构。 */
+  tag?: string;
+};
+
+export type ThemeNews = {
+  theme: string;
+  keyword: string;
+  items: ThemeNewsItem[];
+  /** 刷新失败但回退了缓存结果。 */
+  refreshFailed: boolean;
 };
 
 export type StockQuote = {
@@ -502,6 +526,106 @@ type HoldingsImportResult = {
   report: { added: number; updated: number; unchanged: number };
 };
 
+
+export type TCashEntry = {
+  id: string;
+  date: string;
+  kind: string;
+  amount: number;
+  note: string;
+};
+
+export type TPlan = {
+  fundCode: string;
+  enabled: boolean;
+  baseShares: number;
+  baseCost: number;
+  baseNav: number;
+  cashInitial: number;
+  cashEntries: TCashEntry[];
+  rangeLow?: number | null;
+  rangeHigh?: number | null;
+  rangeSource: string;
+  gridCount: number;
+  unitRatio: number;
+  maxPositionRatio: number;
+  minSpread: number;
+  freeSellableRatio: number;
+  updatedAt: string;
+};
+
+export type TTrade = {
+  id: string;
+  fundCode: string;
+  direction: "buy" | "sell";
+  intent: "t_leg" | "add_on";
+  tradeDate: string;
+  navDate: string;
+  shares: number;
+  amount: number;
+  nav?: number | null;
+  fee: number;
+  pairId: string;
+  legRole: string;
+  status: string;
+  note: string;
+  createdAt: string;
+};
+
+export type TView = {
+  plan: TPlan | null;
+  holding: { shares: number; cost: number; value: number; profit: number; profitRate: number; payback: number };
+  range: {
+    low: number; high: number; amplitude: number; slopePct: number; position: number;
+    touchesLow: number; touchesHigh: number; days: number; valid: boolean; source: string;
+  } | null;
+  score: {
+    total: number; b1: number; b2: number; b3: number; b4: number;
+    atr: number; coverage: number;
+    verdict: string; veto: string[]; reasons: string[];
+  };
+  grid: { levels: number[]; sell: number[]; buy: number[]; width: number } | null;
+  levels: {
+    index: number; side: "buy" | "sell"; nav: number; shares: number; amount: number;
+    targetNav: number; targetAmount: number; profit: number; distance: number; active: boolean;
+  }[];
+  advice: {
+    action: string; title: string; sub: string; triggerNav: number; shares: number;
+    amount: number; fee: number; targetNav: number; targetAmount: number; expectedProfit: number;
+    reasons: string[]; basis: string[]; conditions: string[]; risk: string; date: string;
+  };
+  trades: TTrade[];
+  stats: {
+    rounds: number; net: number; fees: number; cost: number; costBefore: number;
+    payback: number; paybackBefore: number; openLegs: number;
+    lossAmount: number; avgRoundProfit: number;
+  };
+  cash: { initial: number; balance: number; used: number };
+  history: { day: string; value: number }[];
+  nav: number;
+  navDay: string;
+  averaging: AveragingRow[];
+  drift: DriftView | null;
+};
+
+export type AveragingRow = {
+  amount: number;
+  newShares: number;
+  totalShares: number;
+  cost: number;
+  payback: number;
+  paybackDrop: number;
+};
+
+export type DriftView = {
+  days: number;
+  years: number;
+  cagr: number;
+  cash: number;
+  excess: number;
+  beatCash: boolean;
+};
+
 export const api = {
   readHoldingsImportFile: () => invoke<string | null>("read_holdings_import_file"),
   readBoardBackup: () => invoke<BoardBackupPreview | null>("read_board_backup"),
@@ -528,6 +652,11 @@ export const api = {
   removeFund: (code: string) => invoke<BoardView>("remove_fund", { code }),
   setHolding: (code: string, shares: number | null, cost: number | null) =>
     invoke<BoardView>("set_holding", { code, shares, cost }),
+  tView: (code: string) => invoke<TView>("t_view", { code }),
+  tAveraging: (code: string, amount: number) => invoke<AveragingRow>("t_averaging", { code, amount }),
+  tSavePlan: (code: string, plan: TPlan) => invoke<TView>("t_save_plan", { code, plan }),
+  tAddTrade: (trade: TTrade) => invoke<TView>("t_add_trade", { trade }),
+  tDeleteTrade: (id: string) => invoke<TView>("t_delete_trade", { id }),
   saveSettings: (theme: string, interval: number) => invoke<BoardView>("save_settings", { theme, interval }),
   saveMenuBar: (visible: boolean, items: MenuBarItem[]) =>
     invoke<BoardView>("save_menu_bar", { visible, items }),
@@ -553,6 +682,8 @@ export const api = {
   writeRedIndexPosters: (folder: string, assets: RedIndexPosterAssets[]) =>
     invoke<RedIndexPosterBatch>("write_red_index_posters", { folder, assets }),
   fundDetail: (code: string, force = false) => invoke<FundDetail>("fund_detail", { code, force }),
+  fundThemeNews: (code: string, force = false) =>
+    invoke<ThemeNews>("fund_theme_news", { code, force }),
   stockHistory: (symbol: string, range: StockHistoryRange) =>
     invoke<StockHistory>("stock_history", { symbol, range }),
   fundDisclosure: (code: string) => invoke<FundDisclosure>("fund_disclosure", { code }),
@@ -592,7 +723,9 @@ export const DETAIL_TITLES: Record<string, string> = {
   holdings: "持仓明细",
   profile: "基金概况",
   observation: "观察数据",
-  managers: "基金经理"
+  managers: "基金经理",
+  news: "主题新闻",
+  "t-assistant": "成本管理"
 };
 
 export const FUTURES_TITLES: Record<string, string> = {

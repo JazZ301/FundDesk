@@ -10,6 +10,7 @@ use funddesk_core::market::{
 use funddesk_core::metrics::Portfolio;
 use funddesk_core::model::{Fund, MenuBarItem, Nav};
 use funddesk_core::provider::now_text;
+use funddesk_core::t_assistant::{AveragingRow, TPlan, TTrade, TView};
 use rust_decimal::Decimal;
 use std::io::Write;
 use std::time::Duration;
@@ -20,7 +21,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 use service::{
     AppState, BoardView, BootstrapView, FundDetailView, FuturesDetailView, FuturesQuoteView,
-    MarketCenterView,
+    MarketCenterView, ThemeNewsView,
 };
 
 #[tauri::command]
@@ -183,6 +184,35 @@ fn set_holding(
     let view = service::set_holding(&state, &code, shares, cost)?;
     let _ = app.emit("board://updated", &view);
     Ok(view)
+}
+
+#[tauri::command]
+fn t_view(state: State<'_, AppState>, code: String) -> Result<TView, String> {
+    service::t_view(&state, &code)
+}
+
+#[tauri::command]
+fn t_averaging(
+    state: State<'_, AppState>,
+    code: String,
+    amount: f64,
+) -> Result<AveragingRow, String> {
+    service::t_averaging(&state, &code, amount)
+}
+
+#[tauri::command]
+fn t_save_plan(state: State<'_, AppState>, code: String, plan: TPlan) -> Result<TView, String> {
+    service::t_save_plan(&state, &code, plan)
+}
+
+#[tauri::command]
+fn t_add_trade(state: State<'_, AppState>, trade: TTrade) -> Result<TView, String> {
+    service::t_add_trade(&state, trade)
+}
+
+#[tauri::command]
+fn t_delete_trade(state: State<'_, AppState>, id: String) -> Result<TView, String> {
+    service::t_delete_trade(&state, &id)
 }
 
 const MAX_IMPORT_FILE_BYTES: u64 = 8 * 1024 * 1024;
@@ -498,6 +528,16 @@ async fn fund_disclosure(
 ) -> Result<funddesk_core::research::FundDisclosure, String> {
     let state = app.state::<AppState>();
     service::fund_disclosure(&state, &code).await
+}
+
+#[tauri::command]
+async fn fund_theme_news(
+    app: AppHandle,
+    code: String,
+    force: Option<bool>,
+) -> Result<ThemeNewsView, String> {
+    let state = app.state::<AppState>();
+    service::fund_theme_news(&state, &code, force.unwrap_or(false)).await
 }
 
 #[tauri::command]
@@ -905,6 +945,11 @@ pub fn run() {
             add_fund,
             remove_fund,
             set_holding,
+            t_view,
+            t_averaging,
+            t_save_plan,
+            t_add_trade,
+            t_delete_trade,
             read_holdings_import_file,
             save_holdings_import_template,
             export_holdings_backup,
@@ -931,6 +976,7 @@ pub fn run() {
             red_index_poster::write_red_index_posters,
             stock_history,
             fund_disclosure,
+            fund_theme_news,
             market_center,
             futures_quotes,
             add_futures,

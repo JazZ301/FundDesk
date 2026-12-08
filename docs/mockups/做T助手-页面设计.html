@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>做T助手 · 页面设计</title>
+<style>
+:root{
+  color-scheme: light;
+  --bg:#eef1f8; --panel:#ffffff; --panel-raised:#f5f7fc; --ink:#282a2e; --muted:#6e7480;
+  --line:#dbe2f1; --line-soft:#edf1f7; --brand:#3d63d6; --brand-strong:#29479f; --brand-soft:#e6ecfc;
+  --up:#cc3b55; --down:#108471; --warn:#b97818; --ok:#0f6b4f;
+  --bad-bg:#fbeaee; --ok-bg:#e8f1fd; --warn-bg:#fdf3e2;
+  --shadow:0 18px 50px rgba(24,37,59,.14);
+  --radius:12px;
+  font-family:"PingFang SC","Microsoft YaHei UI","Microsoft YaHei","Segoe UI",system-ui,sans-serif;
+}
+:root[data-theme="dark"]{
+  color-scheme: dark;
+  --bg:#051320; --panel:#0d2437; --panel-raised:#0b2032; --ink:#e8eefb; --muted:#91a2ba;
+  --line:#1d3a4e; --line-soft:#142f43; --brand:#7ea2f5; --brand-strong:#a8c4ff; --brand-soft:#1b2f52;
+  --up:#ff756f; --down:#41d6a1; --warn:#f0ba63; --ok:#41d6a1;
+  --bad-bg:#3a1c26; --ok-bg:#1b2f52; --warn-bg:#3a2c18;
+  --shadow:0 18px 50px rgba(0,0,0,.45);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-size:13px;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer}
+.stage{min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:18px 20px 30px;gap:12px}
+.preview-bar{width:1120px;display:flex;align-items:center;gap:14px}
+.preview-title{font-size:13px;font-weight:600}
+.preview-meta{color:var(--muted);font-size:11px;margin-left:auto}
+.seg{display:flex;border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:2px}
+.seg button{border:0;background:transparent;color:var(--muted);font-size:11.5px;padding:5px 11px;border-radius:6px}
+.seg button.on{background:var(--brand);color:#fff}
+.theme-btn{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:5px 10px;font-size:11.5px;color:var(--muted)}
+.modal{width:1120px;height:880px;background:var(--panel);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);display:flex;flex-direction:column;overflow:hidden}
+.head{display:flex;align-items:flex-start;gap:14px;padding:14px 18px 10px}
+.back{border:0;background:transparent;color:var(--muted);font-size:11.5px;padding:4px 0;align-self:center}
+.ident{flex:1;min-width:0}
+.ident h2{margin:0;font-size:18px;line-height:1.3;font-weight:600}
+.ident p{margin:4px 0 0;color:var(--muted);font-size:10.5px}
+.head-stats{display:flex;gap:22px;padding-right:2px}
+.head-stats>div{text-align:right;display:flex;flex-direction:column;gap:1px}
+.head-stats span{color:var(--muted);font-size:9.5px}
+.head-stats strong{font-size:17px;font-variant-numeric:tabular-nums}
+.head-stats em{font-size:9.5px;font-style:normal;color:var(--muted);font-variant-numeric:tabular-nums}
+.down{color:var(--down)} .up{color:var(--up)} .muted{color:var(--muted)}
+.tabs{display:flex;gap:2px;margin:0 18px;border-bottom:1px solid var(--line);overflow:hidden}
+.tabs button{border:0;border-bottom:2px solid transparent;background:transparent;color:var(--muted);font-size:11.5px;padding:7px 12px 6px;white-space:nowrap}
+.tabs button.active{color:var(--brand);border-bottom-color:var(--brand);font-weight:500}
+.body{flex:1;overflow:auto;padding:12px 18px 14px;display:flex;flex-direction:column;gap:10px}
+.state{display:flex;flex-direction:column;gap:10px}
+.state[hidden]{display:none}
+.card{border:1px solid var(--line);border-radius:var(--radius);background:var(--panel);padding:12px 14px}
+.summary{display:grid;grid-template-columns:1.25fr 1fr;gap:18px;background:var(--panel-raised);border:1px solid var(--line);border-radius:var(--radius);padding:12px 14px}
+.verdict{display:flex;align-items:center;gap:10px}
+.badge{display:inline-flex;align-items:center;border-radius:6px;padding:2px 8px;font-size:10.5px;font-weight:500;border:1px solid transparent}
+.badge.bad{background:var(--bad-bg);color:var(--up);border-color:color-mix(in srgb,var(--up) 22%,transparent)}
+.badge.good{background:var(--ok-bg);color:var(--brand);border-color:color-mix(in srgb,var(--brand) 24%,transparent)}
+.badge.warn{background:var(--warn-bg);color:var(--warn);border-color:color-mix(in srgb,var(--warn) 24%,transparent)}
+.score{font-size:30px;line-height:1;font-weight:600;font-variant-numeric:tabular-nums}
+.score-unit{color:var(--muted);font-size:10px;align-self:flex-end;margin-bottom:3px}
+.verdict-line{margin:6px 0 10px;font-size:12px;color:var(--muted)}
+.mini-stats{display:flex;gap:22px}
+.mini-stats div{display:flex;flex-direction:column;gap:2px}
+.mini-stats span{color:var(--muted);font-size:9.5px}
+.mini-stats b{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.bars{display:flex;flex-direction:column;gap:7px;justify-content:center}
+.bar-row{display:grid;grid-template-columns:76px 1fr 26px;align-items:center;gap:8px;font-size:10.5px}
+.bar-row span{color:var(--muted)}
+.track{height:5px;border-radius:99px;background:var(--line-soft);overflow:hidden}
+.track i{display:block;height:100%;border-radius:99px;background:var(--brand)}
+.track i.low{background:var(--up)}
+.bar-row b{text-align:right;font-variant-numeric:tabular-nums;font-size:10.5px}
+.veto{grid-column:1/-1;display:flex;align-items:center;gap:8px;padding-top:9px;border-top:1px dashed var(--line);font-size:10.5px;color:var(--muted);flex-wrap:wrap}
+.chip{display:inline-flex;border:1px solid var(--line);background:var(--panel);border-radius:99px;padding:2px 8px;font-size:10px;color:var(--muted)}
+.chip.risk{color:var(--up);border-color:color-mix(in srgb,var(--up) 24%,var(--line))}
+.grid-main{display:grid;grid-template-columns:1.62fr 1fr;gap:10px}
+.grid-bottom{display:grid;grid-template-columns:1.62fr 1fr;gap:10px}
+.card-head{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:6px}
+.card-head h3{margin:0;font-size:12.5px;font-weight:600}
+.card-head p{margin:3px 0 0;color:var(--muted);font-size:9.5px}
+.legend{display:flex;gap:12px;align-items:center;color:var(--muted);font-size:9.5px}
+.legend i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:4px;vertical-align:middle}
+.chart{width:100%;height:auto;display:block}
+.advice-head{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:8px}
+.advice-head h3{margin:0;font-size:12.5px;font-weight:600}
+.advice-head p{margin:3px 0 0;color:var(--muted);font-size:9.5px}
+.advice-action{font-size:22px;font-weight:600;line-height:1.2}
+.advice-sub{margin:5px 0 9px;color:var(--muted);font-size:10.5px}
+.kv{display:grid;grid-template-columns:1fr 1fr;gap:5px 12px;padding:8px 0;border-top:1px solid var(--line-soft);border-bottom:1px solid var(--line-soft)}
+.kv div{display:flex;justify-content:space-between;font-size:10.5px}
+.kv span{color:var(--muted)}
+.kv b{font-variant-numeric:tabular-nums;font-weight:600}
+.reasons{margin:8px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px}
+.reasons li{font-size:10.5px;line-height:1.5;color:var(--ink);padding-left:12px;position:relative}
+.reasons li::before{content:"";position:absolute;left:0;top:6px;width:4px;height:4px;border-radius:50%;background:var(--brand)}
+.risk-note{margin:7px 0 0;font-size:10px;line-height:1.5;color:var(--warn);background:var(--warn-bg);border-radius:6px;padding:6px 8px}
+.actions{display:flex;gap:7px;margin-top:9px}
+.actions button{flex:1;border:1px solid var(--line);background:var(--panel);border-radius:7px;padding:6px 0;font-size:10.5px;color:var(--muted)}
+.actions button.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+.actions button:disabled{opacity:.45;cursor:not-allowed}
+table{width:100%;border-collapse:collapse;font-size:10.5px}
+th{text-align:left;color:var(--muted);font-weight:500;padding:5px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:6px;border-bottom:1px solid var(--line-soft);font-variant-numeric:tabular-nums;white-space:nowrap}
+tr:last-child td{border-bottom:0}
+.tag{display:inline-block;border-radius:4px;padding:1px 5px;font-size:9.5px}
+.tag.sell{background:var(--bad-bg);color:var(--up)}
+.tag.buy{background:var(--ok-bg);color:var(--brand)}
+.empty{padding:22px 8px 16px;text-align:center;color:var(--muted)}
+.empty b{display:block;color:var(--ink);font-size:12px;font-weight:500;margin-bottom:4px}
+.empty p{margin:0;font-size:10.5px;line-height:1.6}
+.stats-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px 12px;margin-top:2px}
+.stat{background:var(--panel-raised);border:1px solid var(--line-soft);border-radius:8px;padding:7px 9px}
+.stat span{display:block;color:var(--muted);font-size:9.5px}
+.stat b{display:block;margin-top:2px;font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
+.stat em{font-style:normal;font-size:9.5px;color:var(--muted);margin-left:4px}
+.stat-note{margin:9px 0 0;font-size:9.5px;line-height:1.6;color:var(--muted)}
+.foot{display:flex;justify-content:space-between;color:var(--muted);font-size:9.5px;padding:0 2px}
+.banner{display:flex;align-items:center;gap:8px;background:var(--brand-soft);border:1px solid color-mix(in srgb,var(--brand) 18%,transparent);border-radius:8px;padding:6px 10px;font-size:10.5px;color:var(--brand-strong)}
+.banner b{font-weight:600}
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="preview-bar">
+    <div class="preview-title">做T助手 · 页面设计</div>
+    <div class="seg" id="seg">
+      <button class="on" data-state="a">当前状态 · 不适合</button>
+      <button data-state="b">回看示例 · 可执行</button>
+    </div>
+    <div class="preview-meta">004857 · 真实净值 · 示例记录为演示数据</div>
+    <button class="theme-btn" id="themeBtn">深色</button>
+  </div>
+
+  <div class="modal">
+    <header class="head">
+      <button class="back">‹ 返回</button>
+      <div class="ident">
+        <h2>广发中证全指建筑材料指数C</h2>
+        <p id="subtitle">004857 · 指数型-股票 · 跟踪 中证全指建筑材料指数</p>
+      </div>
+      <div class="head-stats">
+        <div><span id="navLabel">最新净值</span><strong id="hNav">0.6946</strong><em id="hRate" class="down">-2.65%</em></div>
+        <div><span>回本所需涨幅</span><strong id="hBack" class="down">+54.3%</strong><em id="hCost">成本 1.0716</em></div>
+      </div>
+    </header>
+
+    <nav class="tabs">
+      <button>估值</button><button>历史净值</button><button>业绩</button><button>持仓</button>
+      <button>概况</button><button>观察</button><button>资讯</button><button class="active">做T</button>
+    </nav>
+
+    <div class="body">
+
+      <div class="state" id="state-a">
+        <section class="summary">
+          <div>
+            <div class="verdict">
+              <span class="badge bad">不适合</span>
+              <strong class="score">29</strong><span class="score-unit">/100</span>
+            </div>
+            <p class="verdict-line">下跌趋势未止，暂不建议开始做T</p>
+            <div class="mini-stats">
+              <div><span>区间</span><b>未识别</b></div>
+              <div><span>250 日分位</span><b>1.2%</b></div>
+              <div><span>T 仓上限</span><b>0%</b></div>
+              <div><span>可用余额</span><b>¥20,000</b></div>
+            </div>
+          </div>
+          <div class="bars">
+            <div class="bar-row"><span>区间有效性</span><div class="track"><i class="low" style="width:8%"></i></div><b>8</b></div>
+            <div class="bar-row"><span>波动充足性</span><div class="track"><i style="width:70%"></i></div><b>70</b></div>
+            <div class="bar-row"><span>趋势安全性</span><div class="track"><i class="low" style="width:2%"></i></div><b>0</b></div>
+            <div class="bar-row"><span>费用与资源</span><div class="track"><i style="width:55%"></i></div><b>55</b></div>
+          </div>
+          <div class="veto">
+            <span>否决项</span>
+            <span class="chip risk">20 日斜率 -0.57%/日</span>
+            <span class="chip risk">20 日回撤 -10.6%</span>
+            <span class="chip">下次复核：连续 15 日不创新低</span>
+          </div>
+        </section>
+
+        <div class="grid-main">
+          <section class="card">
+            <div class="card-head">
+              <div><h3>净值走势与网格</h3><p>近 250 个交易日 · 天天基金</p></div>
+              <div class="legend"><span><i style="background:var(--brand)"></i>净值</span><span><i style="background:var(--muted)"></i>成本</span></div>
+            </div>
+            <svg class="chart" viewBox="0 0 700 300" role="img" aria-label="近250日净值单边下行，未形成横盘区间">
+              <line x1="48" y1="22" x2="686" y2="22" stroke="var(--line-soft)" stroke-width="0.5"/>
+              <line x1="48" y1="141" x2="686" y2="141" stroke="var(--line-soft)" stroke-width="0.5"/>
+              <line x1="48" y1="260" x2="686" y2="260" stroke="var(--line-soft)" stroke-width="0.5"/>
+              <text x="40" y="25" font-size="10" fill="var(--muted)" text-anchor="end">1.10</text>
+              <text x="40" y="144" font-size="10" fill="var(--muted)" text-anchor="end">0.90</text>
+              <text x="40" y="263" font-size="10" fill="var(--muted)" text-anchor="end">0.70</text>
+              <line x1="48" y1="38.9" x2="686" y2="38.9" stroke="var(--muted)" stroke-width="1" stroke-dasharray="4 4" opacity="0.65"/>
+              <text x="680" y="33" font-size="10" fill="var(--muted)" text-anchor="end">持仓成本 1.0716</text>
+              <line x1="48" y1="265.5" x2="686" y2="265.5" stroke="var(--up)" stroke-width="0.8" stroke-dasharray="3 4" opacity="0.55"/>
+              <text x="680" y="278" font-size="9.5" fill="var(--up)" text-anchor="end">250 日低点 0.6909</text>
+              <polyline points="48.0,109.8 50.6,111.7 53.1,112.9 55.7,107.7 58.2,101.9 60.8,100.5 63.4,102.2 65.9,105.2 68.5,100.2 71.1,101.6 73.6,111.1 76.2,104.7 78.7,108.5 81.3,110.8 83.9,106.0 86.4,114.8 89.0,114.5 91.6,114.6 94.1,108.7 96.7,109.4 99.2,108.8 101.8,105.2 104.4,102.0 106.9,101.3 109.5,105.4 112.1,109.1 114.6,108.4 117.2,100.6 119.7,94.7 122.3,94.9 124.9,87.5 127.4,88.4 130.0,85.4 132.6,92.4 135.1,93.2 137.7,94.8 140.2,99.6 142.8,92.4 145.4,72.5 147.9,72.6 150.5,52.3 153.1,48.9 155.6,52.9 158.2,55.5 160.7,51.7 163.3,37.5 165.9,47.7 168.4,70.5 171.0,51.2 173.6,29.6 176.1,33.6 178.7,38.9 181.2,30.8 183.8,36.1 186.4,31.1 188.9,36.1 191.5,51.5 194.0,43.7 196.6,21.4 199.2,32.6 201.7,34.2 204.3,28.9 206.9,47.3 209.4,56.2 212.0,58.7 214.5,51.7 217.1,63.8 219.7,58.1 222.2,54.8 224.8,60.9 227.4,62.7 229.9,72.7 232.5,73.4 235.0,75.9 237.6,95.1 240.2,104.5 242.7,128.2 245.3,110.7 247.9,102.1 250.4,110.5 253.0,107.4 255.5,98.0 258.1,103.4 260.7,96.1 263.2,100.9 265.8,114.9 268.4,111.3 270.9,95.4 273.5,102.8 276.0,103.0 278.6,102.9 281.2,103.5 283.7,104.8 286.3,100.8 288.9,103.2 291.4,102.7 294.0,106.3 296.5,106.5 299.1,112.3 301.7,113.9 304.2,112.6 306.8,114.2 309.3,111.1 311.9,115.7 314.5,108.2 317.0,104.7 319.6,107.1 322.2,98.0 324.7,92.9 327.3,98.9 329.8,107.4 332.4,116.6 335.0,123.7 337.5,123.5 340.1,121.5 342.7,131.6 345.2,127.8 347.8,126.4 350.3,130.1 352.9,139.7 355.5,142.0 358.0,141.6 360.6,135.2 363.2,145.5 365.7,151.3 368.3,155.1 370.8,148.9 373.4,163.9 376.0,163.5 378.5,169.5 381.1,174.3 383.7,170.7 386.2,165.8 388.8,163.2 391.3,158.5 393.9,173.5 396.5,168.5 399.0,177.8 401.6,184.9 404.2,181.8 406.7,189.2 409.3,186.1 411.8,185.7 414.4,179.8 417.0,184.1 419.5,181.0 422.1,183.5 424.7,196.7 427.2,201.9 429.8,204.9 432.3,200.9 434.9,215.3 437.5,212.0 440.0,205.3 442.6,208.5 445.1,215.1 447.7,218.4 450.3,216.3 452.8,218.1 455.4,208.9 458.0,221.1 460.5,214.2 463.1,212.9 465.6,200.1 468.2,200.3 470.8,201.2 473.3,198.5 475.9,201.6 478.5,200.1 481.0,196.0 483.6,196.7 486.1,189.3 488.7,193.1 491.3,188.8 493.8,198.9 496.4,202.3 499.0,197.2 501.5,195.9 504.1,201.6 506.6,200.5 509.2,205.0 511.8,206.2 514.3,203.4 516.9,195.4 519.5,192.6 522.0,187.5 524.6,195.9 527.1,193.1 529.7,199.9 532.3,198.4 534.8,195.3 537.4,196.5 540.0,192.2 542.5,195.1 545.1,198.7 547.6,209.7 550.2,209.1 552.8,216.0 555.3,215.4 557.9,216.1 560.4,211.9 563.0,201.5 565.6,205.9 568.1,202.9 570.7,210.2 573.3,217.3 575.8,211.6 578.4,203.6 580.9,206.7 583.5,203.3 586.1,208.9 588.6,210.0 591.2,214.2 593.8,221.7 596.3,207.3 598.9,209.0 601.4,212.4 604.0,211.1 606.6,215.1 609.1,211.8 611.7,210.5 614.3,223.1 616.8,224.5 619.4,231.9 621.9,236.5 624.5,229.1 627.1,220.6 629.6,219.5 632.2,206.3 634.8,211.5 637.3,217.3 639.9,216.7 642.4,217.4 645.0,222.0 647.6,227.9 650.1,229.3 652.7,231.5 655.3,235.4 657.8,239.0 660.4,252.7 662.9,252.7 665.5,256.6 668.1,264.1 670.6,265.5 673.2,254.9 675.8,249.0 678.3,249.9 680.9,253.8 683.4,252.1 686.0,263.3" fill="none" stroke="var(--brand)" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+              <circle cx="686" cy="263.3" r="3.2" fill="var(--brand)"/>
+              <circle cx="686" cy="263.3" r="6" fill="none" stroke="var(--brand)" opacity="0.25"/>
+              <text x="676" y="248" font-size="10.5" fill="var(--brand)" text-anchor="end" font-weight="500">0.6946</text>
+              <text x="48" y="290" font-size="9.5" fill="var(--muted)">2025-11</text>
+              <text x="207" y="290" font-size="9.5" fill="var(--muted)" text-anchor="middle">2026-03</text>
+              <text x="367" y="290" font-size="9.5" fill="var(--muted)" text-anchor="middle">2026-06</text>
+              <text x="526" y="290" font-size="9.5" fill="var(--muted)" text-anchor="middle">2026-09</text>
+              <text x="686" y="290" font-size="9.5" fill="var(--muted)" text-anchor="end">2026-12</text>
+              <rect x="430" y="58" width="238" height="24" rx="6" fill="var(--warn-bg)"/>
+              <text x="442" y="74" font-size="10" fill="var(--warn)">近 120 日振幅 26%，但单边下行，区间不成立</text>
+            </svg>
+          </section>
+
+          <section class="card">
+            <div class="advice-head">
+              <div><h3>今日建议</h3><p>2026-12-08 14:30 生成 · 有效期至 15:00</p></div>
+              <span class="badge bad">暂停</span>
+            </div>
+            <div class="advice-action">不操作</div>
+            <p class="advice-sub">未识别到有效区间，今天不生成交易建议。</p>
+            <div class="kv">
+              <div><span>参考净值</span><b>0.7140</b></div>
+              <div><span>区间位置</span><b>2%</b></div>
+              <div><span>距下沿</span><b>+3.3%</b></div>
+              <div><span>T 仓占用</span><b>0%</b></div>
+            </div>
+            <ul class="reasons">
+              <li>20 日斜率 -0.57%/日，远超 0.10% 阈值，属于下跌趋势而非横盘。</li>
+              <li>净值处于 250 日 1.2% 分位，下沿尚未经过两次以上验证。</li>
+              <li>此时买入等于接飞刀；卖出则是在最低区域交出筹码。</li>
+            </ul>
+            <p class="risk-note">若连续 15 个交易日不再创新低，且 20 日斜率回到 ±0.05%/日，再重新评估区间。</p>
+            <div class="actions">
+              <button disabled>已执行</button><button>忽略</button><button class="primary">调整参数</button>
+            </div>
+          </section>
+        </div>
+
+        <div class="grid-bottom">
+          <section class="card">
+            <div class="card-head">
+              <div><h3>做T记录</h3><p>按腿记录 · 自动配对 · 净值夜间回填</p></div>
+              <div class="legend"><span>0 轮</span></div>
+            </div>
+            <div class="empty">
+              <b>还没有做T记录</b>
+              <p>当前结论为「不适合」，不建议开始。<br>等待区间确认后，第一笔卖出或买入会出现在这里。</p>
+            </div>
+          </section>
+          <section class="card">
+            <div class="card-head"><div><h3>复盘</h3><p>从第一轮开始累计</p></div></div>
+            <div class="stats-grid">
+              <div class="stat"><span>累计净收益</span><b>¥0.00</b></div>
+              <div class="stat"><span>完成轮次</span><b>0<em>成功率 —</em></b></div>
+              <div class="stat"><span>持仓成本</span><b>1.0716</b></div>
+              <div class="stat"><span>回本所需涨幅</span><b class="down">+54.3%</b></div>
+            </div>
+            <p class="stat-note">做T 收益来自「卖高—买低」的价差，不是净值上涨；不改变基金本身的涨跌。</p>
+          </section>
+        </div>
+
+        <div class="foot"><span>风险提示：本工具只做记录、计算与规则提示，不构成投资建议，不代下单，不承诺回本。</span><span>数据 2026-12-04</span></div>
+      </div>
+
+      <div class="state" id="state-b" hidden>
+        <div class="banner"><b>回看模式</b><span>2026-09-23 · 仅使用当日及之前数据重算，用于校准规则，不代表未来表现</span></div>
+
+        <section class="summary">
+          <div>
+            <div class="verdict">
+              <span class="badge good">适合</span>
+              <strong class="score">82</strong><span class="score-unit">/100</span>
+            </div>
+            <p class="verdict-line">区间成立，可按 4 档网格执行</p>
+            <div class="mini-stats">
+              <div><span>区间</span><b>0.7655–0.8329</b></div>
+              <div><span>当前位置</span><b>45%</b></div>
+              <div><span>T 仓上限</span><b>30%</b></div>
+              <div><span>可用余额</span><b>¥20,000</b></div>
+            </div>
+          </div>
+          <div class="bars">
+            <div class="bar-row"><span>区间有效性</span><div class="track"><i style="width:88%"></i></div><b>88</b></div>
+            <div class="bar-row"><span>波动充足性</span><div class="track"><i style="width:74%"></i></div><b>74</b></div>
+            <div class="bar-row"><span>趋势安全性</span><div class="track"><i style="width:85%"></i></div><b>85</b></div>
+            <div class="bar-row"><span>费用与资源</span><div class="track"><i style="width:90%"></i></div><b>90</b></div>
+          </div>
+          <div class="veto">
+            <span>无否决项</span>
+            <span class="chip">振幅 8.8%</span>
+            <span class="chip">20 日斜率 -0.001%/日</span>
+            <span class="chip">上下沿各触及 3 次</span>
+          </div>
+        </section>
+
+        <div class="grid-main">
+          <section class="card">
+            <div class="card-head">
+              <div><h3>净值走势与网格</h3><p>2026-07-02 – 2026-09-23 · 60 个交易日</p></div>
+              <div class="legend"><span><i style="background:var(--brand)"></i>净值</span><span><i style="background:var(--brand-soft)"></i>区间</span></div>
+            </div>
+            <svg class="chart" viewBox="0 0 700 300" role="img" aria-label="60个交易日横盘区间与四档网格，含两次完整买卖">
+              <rect x="48" y="42.8" width="638" height="198.3" fill="var(--brand-soft)" opacity="0.55"/>
+              <line x1="48" y1="42.8" x2="686" y2="42.8" stroke="var(--brand)" stroke-width="0.8" stroke-dasharray="4 4" opacity="0.5"/>
+              <line x1="48" y1="241.1" x2="686" y2="241.1" stroke="var(--brand)" stroke-width="0.8" stroke-dasharray="4 4" opacity="0.5"/>
+              <line x1="48" y1="92.2" x2="686" y2="92.2" stroke="var(--line)" stroke-width="0.5" stroke-dasharray="2 4"/>
+              <line x1="48" y1="141.9" x2="686" y2="141.9" stroke="var(--line)" stroke-width="0.5" stroke-dasharray="2 4"/>
+              <line x1="48" y1="191.4" x2="686" y2="191.4" stroke="var(--line)" stroke-width="0.5" stroke-dasharray="2 4"/>
+              <text x="682" y="38" font-size="9.5" fill="var(--muted)" text-anchor="end">0.8329</text>
+              <text x="682" y="88" font-size="9.5" fill="var(--muted)" text-anchor="end">0.8161</text>
+              <text x="682" y="187" font-size="9.5" fill="var(--muted)" text-anchor="end">0.7824</text>
+              <text x="682" y="237" font-size="9.5" fill="var(--muted)" text-anchor="end">0.7655</text>
+              <polyline points="48.0,58.4 58.8,42.8 69.6,55.1 80.4,120.8 91.3,146.4 102.1,161.1 112.9,141.1 123.7,212.3 134.5,196.1 145.3,163.1 156.1,178.7 166.9,211.7 177.8,227.6 188.6,217.6 199.4,226.4 210.2,180.8 221.0,241.1 231.8,207.0 242.6,200.8 253.5,137.5 264.3,138.1 275.1,142.8 285.9,129.6 296.7,144.6 307.5,137.2 318.3,117.2 329.2,120.5 340.0,84.0 350.8,102.8 361.6,81.6 372.4,131.3 383.2,148.4 394.0,122.8 404.8,116.6 415.7,144.9 426.5,139.3 437.3,161.7 448.1,167.5 458.9,153.7 469.7,114.3 480.5,100.5 491.4,75.1 502.2,116.3 513.0,102.5 523.8,136.3 534.6,128.7 545.4,113.7 556.2,119.6 567.1,98.4 577.9,112.5 588.7,130.2 599.5,184.6 610.3,181.7 621.1,216.1 631.9,212.9 642.7,216.4 653.6,195.5 664.4,144.0 675.2,166.1 686.0,151.1" fill="none" stroke="var(--brand)" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+              <circle cx="361.6" cy="81.6" r="4" fill="var(--up)"/>
+              <text x="361.6" y="71" font-size="9.5" fill="var(--up)" text-anchor="middle">卖</text>
+              <circle cx="383.2" cy="148.4" r="4" fill="var(--down)"/>
+              <text x="383.2" y="163" font-size="9.5" fill="var(--down)" text-anchor="middle">买</text>
+              <circle cx="491.4" cy="75.1" r="4" fill="var(--up)"/>
+              <text x="491.4" y="64" font-size="9.5" fill="var(--up)" text-anchor="middle">卖</text>
+              <circle cx="599.5" cy="184.6" r="4" fill="var(--down)"/>
+              <text x="599.5" y="199" font-size="9.5" fill="var(--down)" text-anchor="middle">买</text>
+              <circle cx="686" cy="151.1" r="3.2" fill="var(--brand)"/>
+              <circle cx="686" cy="151.1" r="6" fill="none" stroke="var(--brand)" opacity="0.25"/>
+              <text x="676" y="137" font-size="10.5" fill="var(--brand)" text-anchor="end" font-weight="500">0.7961</text>
+              <text x="48" y="290" font-size="9.5" fill="var(--muted)">07-02</text>
+              <text x="264" y="290" font-size="9.5" fill="var(--muted)" text-anchor="middle">08-03</text>
+              <text x="480" y="290" font-size="9.5" fill="var(--muted)" text-anchor="middle">09-01</text>
+              <text x="686" y="290" font-size="9.5" fill="var(--muted)" text-anchor="end">09-23</text>
+            </svg>
+          </section>
+
+          <section class="card">
+            <div class="advice-head">
+              <div><h3>回看建议</h3><p>2026-09-23 14:30 · 当日未执行</p></div>
+              <span class="badge warn">观望</span>
+            </div>
+            <div class="advice-action">等待 0.7992</div>
+            <p class="advice-sub">距卖出档 0.4%，未触发；今日不动。</p>
+            <div class="kv">
+              <div><span>参考净值</span><b>0.7961</b></div>
+              <div><span>区间位置</span><b>45%</b></div>
+              <div><span>距下沿</span><b>-3.8%</b></div>
+              <div><span>T 仓占用</span><b>20%</b></div>
+            </div>
+            <ul class="reasons">
+              <li>区间有效：振幅 8.8%，上下沿各触及 3 次，20 日斜率 -0.001%/日。</li>
+              <li>当前 0.7961 位于第 2 档附近，未达卖出档 0.7992，也未跌到买入档 0.7824。</li>
+              <li>T 仓已用 20%，剩余额度 6,000 元，最多再加 1 档。</li>
+            </ul>
+            <p class="risk-note">跌破 0.7655 连续 2 日则区间失效，暂停买入并重估；不得用追加资金硬扛。</p>
+            <div class="actions">
+              <button class="primary">已执行</button><button>忽略</button><button>调整参数</button>
+            </div>
+          </section>
+        </div>
+
+        <div class="grid-bottom">
+          <section class="card">
+            <div class="card-head">
+              <div><h3>做T记录</h3><p>2 轮已完成 · 示例数据</p></div>
+              <div class="legend"><span>费用合计 ¥0.00</span></div>
+            </div>
+            <table>
+              <thead><tr><th>日期</th><th>方向</th><th>份额</th><th>成交净值</th><th>金额</th><th>费用</th><th>配对</th><th>备注</th></tr></thead>
+              <tbody>
+                <tr><td>08-12</td><td><span class="tag sell">卖出</span></td><td>9,800</td><td>0.8197</td><td>8,033.06</td><td>0.00</td><td>T-01 开腿</td><td>触发第 4 档</td></tr>
+                <tr><td>08-14</td><td><span class="tag buy">买入</span></td><td>9,800</td><td>0.7970</td><td>7,810.60</td><td>0.00</td><td>T-01 平腿</td><td class="up">本轮 +222.46</td></tr>
+                <tr><td>08-28</td><td><span class="tag sell">卖出</span></td><td>9,800</td><td>0.8219</td><td>8,054.62</td><td>0.00</td><td>T-02 开腿</td><td>触发第 4 档</td></tr>
+                <tr><td>09-11</td><td><span class="tag buy">买入</span></td><td>9,800</td><td>0.7847</td><td>7,690.06</td><td>0.00</td><td>T-02 平腿</td><td class="up">本轮 +364.56</td></tr>
+              </tbody>
+            </table>
+          </section>
+          <section class="card">
+            <div class="card-head"><div><h3>复盘</h3><p>截至 2026-09-23</p></div></div>
+            <div class="stats-grid">
+              <div class="stat"><span>累计净收益</span><b class="up">+¥587.02</b></div>
+              <div class="stat"><span>完成轮次</span><b>2<em>成功率 100%</em></b></div>
+              <div class="stat"><span>持仓成本</span><b>1.0657<em>原 1.0716</em></b></div>
+              <div class="stat"><span>回本所需涨幅</span><b class="down">+33.9%<em>原 34.6%</em></b></div>
+            </div>
+            <p class="stat-note">平均回补 6 个交易日；累计费用 0 元。做T 只改变成本，不改变净值方向。</p>
+          </section>
+        </div>
+
+        <div class="foot"><span>回看用于校准规则，不代表未来表现；示例交易记录仅作界面演示。</span><span>区间与净值来自真实历史</span></div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<script>
+const seg = document.getElementById('seg');
+const states = {a: document.getElementById('state-a'), b: document.getElementById('state-b')};
+const head = {
+  a: {nav:'0.6946', rate:'-2.65%', back:'+54.3%', cost:'成本 1.0716'},
+  b: {nav:'0.7961', rate:'+0.64%', back:'+34.6%', cost:'成本 1.0716'}
+};
+seg.addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-state]');
+  if (!btn) return;
+  const key = btn.dataset.state;
+  seg.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === btn));
+  Object.entries(states).forEach(([k, el]) => { el.hidden = k !== key; });
+  const h = head[key];
+  document.getElementById('hNav').textContent = h.nav;
+  const rate = document.getElementById('hRate');
+  rate.textContent = h.rate;
+  rate.className = h.rate.startsWith('+') ? 'up' : 'down';
+  document.getElementById('hBack').textContent = h.back;
+  document.getElementById('hCost').textContent = h.cost;
+  document.getElementById('navLabel').textContent = key === 'b' ? '净值（回看）' : '最新净值';
+});
+if (location.hash.includes('b')) seg.querySelector('[data-state="b"]').click();
+if (location.hash.includes('dark')) { document.documentElement.dataset.theme = 'dark'; document.getElementById('themeBtn').textContent = '浅色'; }
+document.getElementById('themeBtn').addEventListener('click', (e) => {
+  const root = document.documentElement;
+  const dark = root.dataset.theme === 'dark';
+  root.dataset.theme = dark ? 'light' : 'dark';
+  e.target.textContent = dark ? '深色' : '浅色';
+});
+</script>
+</body>
+</html>

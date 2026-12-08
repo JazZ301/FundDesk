@@ -41,6 +41,8 @@ pub struct EastmoneySources {
     pub fund_mobile: String,
     pub fund_suggest: String,
     pub fund_f10: String,
+    /// 东财站内资讯搜索，用于基金详情页的「主题新闻」，留空时使用内置地址。
+    pub search_news: String,
     pub data: String,
     pub push2: String,
     pub push2his: String,
@@ -197,7 +199,10 @@ impl Sources {
         self.urls()
             .into_iter()
             .filter(|(name, value)| {
-                !matches!(*name, "yahoo.query1" | "naver.stock") && value.is_empty()
+                !matches!(
+                    *name,
+                    "yahoo.query1" | "naver.stock" | "eastmoney.searchNews"
+                ) && value.is_empty()
             })
             .map(|(name, _)| name.to_string())
             .collect()
@@ -218,6 +223,7 @@ impl Sources {
             ("eastmoney.fundMobile", &self.eastmoney.fund_mobile),
             ("eastmoney.fundSuggest", &self.eastmoney.fund_suggest),
             ("eastmoney.fundF10", &self.eastmoney.fund_f10),
+            ("eastmoney.searchNews", &self.eastmoney.search_news),
             ("eastmoney.data", &self.eastmoney.data),
             ("eastmoney.push2", &self.eastmoney.push2),
             ("eastmoney.push2his", &self.eastmoney.push2his),
@@ -243,6 +249,7 @@ impl Sources {
             &mut self.eastmoney.fund_mobile,
             &mut self.eastmoney.fund_suggest,
             &mut self.eastmoney.fund_f10,
+            &mut self.eastmoney.search_news,
             &mut self.eastmoney.data,
             &mut self.eastmoney.push2,
             &mut self.eastmoney.push2his,

@@ -634,6 +634,27 @@ function ObservationCell({ row, group }: { row: FundRow; group: "macd" | "red" }
   );
 }
 
+function DriftCell({ row }: { row: FundRow }) {
+  const cagr = row.driftCagr;
+  if (cagr == null || !Number.isFinite(cagr)) {
+    return <span className="t-verdict-missing" title="净值历史不足 250 个交易日（约一年），不做年化">数据不足</span>;
+  }
+  const excess = row.driftExcess ?? 0;
+  const days = row.driftDays ?? 0;
+  const tone = excess > 0.02 ? "good" : excess > 0 ? "watch" : "warn";
+  return (
+    <span
+      className={`t-verdict-cell ${tone}`}
+      title={`近 ${days} 个交易日年化 ${(cagr * 100).toFixed(2)}%，对比现金基准 1.50%，超额 ${excess >= 0 ? "+" : "−"}${Math.abs(excess * 100).toFixed(2)}pp`}
+    >
+      <b className={cagr >= 0 ? "up" : "down"}>
+        {cagr >= 0 ? "+" : "−"}{Math.abs(cagr * 100).toFixed(1)}%
+      </b>
+      <em>{excess >= 0 ? "赢" : "输"}现金</em>
+    </span>
+  );
+}
+
 function FundTable({
   board,
   rows,
@@ -774,6 +795,7 @@ function FundTable({
                   {group === "macd" ? "MACD 适配" : "红利估值"}
                 </th>
               )}
+              <th className="t-col" title="按可用净值历史计算年化，对比 1.50% 现金基准">年化 vs 现金</th>
               <th className="disclosure-col" />
             </tr>
           </thead>
@@ -821,6 +843,9 @@ function FundTable({
                     <ObservationCell row={row} group={group} />
                   </td>
                 )}
+                <td className="t-col">
+                  <DriftCell row={row} />
+                </td>
                 <td className="disclosure-col">
                   <button className="row-action" aria-label={`查看 ${row.name} 详情`} onClick={(event) => {
                     event.stopPropagation();
