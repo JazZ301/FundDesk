@@ -1,8 +1,9 @@
 # FundDesk（基金看板）
 
-Windows 10/11 与 macOS 桌面版，Tauri 2 + Rust + React。英文名为 **FundDesk**，中文名为
-「**基金看板**」，bundle identifier 为 `app.funddesk.desktop`。与 Swift 原生版标识不同，
-但显示名相同，安装前请退出并移走同名旧应用。数据保存在本机，不依赖账号或服务端。
+Windows 10/11、macOS 桌面版与 Android 手机版，Tauri 2 + Rust + React。英文名为 **FundDesk**，中文名为
+「**基金看板**」。桌面 bundle identifier 为 `app.funddesk.desktop`，Android 为
+`app.funddesk.mobile`。桌面版与 Swift 原生版标识不同，但显示名相同，安装前请退出并移走同名旧应用。
+数据保存在本机，不依赖账号或服务端。
 
 ![FundDesk 基金看板](docs/guide/screenshots/dashboard.png)
 
@@ -10,7 +11,8 @@ Windows 10/11 与 macOS 桌面版，Tauri 2 + Rust + React。英文名为 **Fund
 
 ## 功能
 
-- 自选基金、持有金额、总成本、持有收益、持有收益率、当日收益和盘中估算涨跌；ETF 联接基金优先按目标 ETF 的 IOPV 估算，并按约 95% 的净值传导系数折算，其余基金使用新浪财经两路估值并过滤冻结和异常点。休市日显示最近交易日收益及数据日期。列表底部分别显示收盘、盘中估算暂未更新和净值刷新失败。
+- 自选基金、持有金额、总成本、持有收益、持有收益率、当日收益和盘中估算涨跌；ETF 联接基金优先按目标 ETF 的 IOPV 估算，并按约 95% 的净值传导系数折算；目标 ETF 公布当日净值后改用二级市场价格涨跌，避免把收盘溢价当成当日涨跌。其余基金使用新浪财经两路估值并过滤冻结和异常点。今日官方净值公布后，估算列会标记失效。休市日显示最近交易日收益及数据日期。列表底部分别显示收盘、盘中估算暂未更新和净值刷新失败。
+- Android 1.1.0 首版：4 个底部 Tab（看板 / 行情 / 期货 / 我的）、卡片与完整表格双视图、基金详情全部标签、添加基金与持仓编辑、SAF 完整/便携/TSV 导入导出、恢复点、九大指数、期货五周期、红利指数、温度卡 PNG 和桌面小组件。当前提供 debug APK，尚未发布到应用商店。
 - 行情中心提供 9 个指数的分时和历史走势，包含日经 225 和韩国综合指数（KOSPI），另有板块排行和资金流。行情中心和指数分时按设置中的秒数自动刷新。
 - 基金详情：持仓明细、盘中估算、历史净值、累计收益、基金概况、目标 ETF 披露和持仓股票日线。行业或主题基金另有「主题新闻」：按基金名称识别半导体、军工、医药、白酒等主题，拉取近期相关资讯并按发布时间倒序展示，标注政策、价格、业绩等消息面标签，辅助解释净值短期波动；宽基、债券、货币和红利低波等风格基金不显示该模块。
 - MACD 观察、红利观察和本地收益计算；分组页提供组内摘要与评分列，观察数据由公开历史净值自动计算，无需导入评分文件。
@@ -46,8 +48,9 @@ Windows 10/11 与 macOS 桌面版，Tauri 2 + Rust + React。英文名为 **Fund
 ## 文档
 
 - [使用指南](docs/guide/使用指南.md)
-- [移动端技术方案与 UI 设计（v0.2，规划中）](docs/移动端方案.md)
-- [移动端开发计划（v0.2，尚未开始实现）](docs/移动端开发计划.md)
+- [移动端技术方案与 UI 设计（v1.0，Android 1.1.0 实现基线）](docs/移动端方案.md)
+- [安卓版全量页面设计（38 屏交互稿，已实现）](docs/mobile-prototype/android/index.html)
+- [移动端开发计划（v0.4，Android 首版已验收）](docs/移动端开发计划.md)
 - [内置数据源配置（开发维护）](docs/guide/数据源配置.md)
 - [数据来源与开源合规评估](docs/guide/数据来源与开源合规.md)
 
@@ -94,6 +97,17 @@ pnpm install
 pnpm tauri dev
 ```
 
+Android 工具链：Android Studio 2026.2.3、SDK 37.0、NDK 29、Temurin 17、API 35 arm64 模拟器。SDK、AVD 与 Gradle 缓存位于外接 SSD `/Volumes/Ju SSD/Android/`，构建前需确保该盘已挂载。
+
+构建 Android debug APK：
+
+```sh
+pnpm tauri android build --debug --apk --target aarch64
+adb install -r src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+```
+
+构建前会自动执行 `scripts/apply-android-widget.sh`，同步桌面小组件、品牌图标和 Manifest receiver。Android 数据位于 App 沙箱 `FundDeskMobile/`，通过完整备份 v4、便携备份 v3、持仓 TSV 与桌面手动互通。当前未创建发行 keystore，APK 仅供内测；完整验收与已知限制见 [Android 1.1.0 验收](qa/2026-12-09-android-mobile/verification.md)。
+
 构建 macOS 通用架构 App + DMG：
 
 ```sh
@@ -120,6 +134,7 @@ FUND_DESK_REAL_BOARD="$HOME/Library/Application Support/FundDeskDesktop/board.js
 
 - macOS：`~/Library/Application Support/FundDeskDesktop`
 - Windows：`%APPDATA%\FundDeskDesktop`
+- Android：App 沙箱内 `FundDeskMobile/`，通过应用内数据与备份页面管理，不要求手动浏览路径
 - 可用 `FUND_DESK_DATA_DIR` 覆盖，与 Swift 版一致
 - 首次启动若新目录没有看板数据，会自动从旧 `FundDesk` 目录复制看板、缓存、备份和自选期货；
   旧目录保留不删除，两个版本此后独立运行。

@@ -73,7 +73,7 @@ export type MenuBarItem = "points" | "rate" | "dayProfit";
 export type BoardView = {
   rows: FundRow[];
   summary: Summary;
-  counts: { all: number; holding: number; macd: number; red: number };
+  counts: { all: number; holding: number; macd: number; red: number; snapshots: number };
   settings: {
     theme: string;
     refreshInterval: number;
@@ -92,6 +92,12 @@ export type BoardBackupPreview = {
   funds: number;
   includesSettings: boolean;
   includesSnapshots: boolean;
+};
+
+export type RestorePoint = {
+  id: string;
+  createdAt: string;
+  funds: number;
 };
 
 export type Bootstrap = {
@@ -531,6 +537,9 @@ export const api = {
   readHoldingsImportFile: () => invoke<string | null>("read_holdings_import_file"),
   readBoardBackup: () => invoke<BoardBackupPreview | null>("read_board_backup"),
   exportBoardBackup: () => invoke<boolean>("export_board_backup"),
+  exportBoardPortable: () => invoke<boolean>("export_board_portable"),
+  restorePoints: () => invoke<RestorePoint[]>("restore_points"),
+  restoreRestorePoint: (id: string) => invoke<BoardView>("restore_restore_point", { id }),
   restoreBoardBackup: (text: string) => invoke<BoardView>("restore_board_backup", { text }),
   openDataDirectory: () => invoke<void>("open_data_directory"),
   exportHoldingsBackup: () => invoke<boolean>("export_holdings_backup"),
@@ -556,6 +565,9 @@ export const api = {
   saveSettings: (theme: string, interval: number) => invoke<BoardView>("save_settings", { theme, interval }),
   saveMenuBar: (visible: boolean, items: MenuBarItem[]) =>
     invoke<BoardView>("save_menu_bar", { visible, items }),
+  saveMobileImage: (filename: string, data: string) =>
+    invoke<boolean>("save_mobile_image", { filename, data }),
+  refreshAndroidWidget: () => invoke<void>("refresh_android_widget"),
   saveVisibleColumns: (columns: string[]) => invoke<BoardView>("save_visible_columns", { columns }),
   reorderColumns: (columns: string[]) => invoke<BoardView>("reorder_columns", { columns }),
   moveFund: (code: string, target: string, after: boolean, visible: string[]) =>

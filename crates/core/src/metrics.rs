@@ -77,15 +77,17 @@ impl Snapshot {
         self.history = values[start..].to_vec();
     }
 
-    pub fn merge_estimate(&mut self, quote: &Estimate) {
+    /// 返回是否采纳了这条估值；只有真正采纳时才应更新估值来源。
+    pub fn merge_estimate(&mut self, quote: &Estimate) -> bool {
         if self
             .estimate
             .as_ref()
             .is_some_and(|existing| existing.timestamp.0 > quote.timestamp.0)
         {
-            return;
+            return false;
         }
         self.estimate = Some(quote.clone());
+        true
     }
 }
 

@@ -1,90 +1,23 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::NaiveDate;
-use funddesk_core::model::Nav;
 use mp4::{AvcConfig, Mp4Config, Mp4Sample, Mp4Writer, TrackConfig};
 use openh264::{
     encoder::{BitRate, Encoder, EncoderConfig, FrameRate, UsageType},
     formats::{RgbSliceU8, YUVBuffer},
     OpenH264API,
 };
-use rust_decimal::{prelude::ToPrimitive, Decimal};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::{
-    collections::BTreeMap,
     io::Cursor,
     path::{Path, PathBuf},
 };
 use tauri_plugin_dialog::DialogExt;
 
-pub const DAYS: usize = 250;
 const WIDTH: usize = 1080;
 const HEIGHT: usize = 1920;
 const FPS: u32 = 24;
 const MIN_SCENE_SECONDS: u32 = 1;
 const MAX_SCENE_SECONDS: u32 = 60;
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TemperatureReading {
-    temperature: u32,
-    nav_day: String,
-    window_start: String,
-    rate: f64,
-    from_high: f64,
-    source: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TemperatureCard {
-    pub expected_day: String,
-    pub reading: Option<TemperatureReading>,
-    pub message: Option<String>,
-}
-
-pub fn reading(navs: &[Nav], today: &str) -> Result<TemperatureReading, &'static str> {
-    let distinct = navs
-        .iter()
-        .filter(|nav| {
-            nav.day.as_str() <= today
-                && nav.value > Decimal::ZERO
-                && NaiveDate::parse_from_str(&nav.day, "%Y-%m-%d").is_ok()
-        })
-        .map(|nav| (nav.day.as_str(), nav))
-        .collect::<BTreeMap<_, _>>();
-    if distinct.len() < DAYS {
-        return Err("有效历史净值不足 250 个交易日");
-    }
-
-    let mut window = distinct.values().rev().take(DAYS).rev();
-    let first = window.next().expect("window size already checked");
-    let mut value = 1.0_f64;
-    let mut low = value;
-    let mut high = value;
-    let mut rate = 0.0;
-    for nav in window {
-        rate = nav
-            .rate
-            .and_then(|rate| rate.to_f64())
-            .filter(|rate| *rate > -100.0)
-            .ok_or("历史净值涨跌数据不完整，无法计算复权温度")?;
-        value *= 1.0 + rate / 100.0;
-        low = low.min(value);
-        high = high.max(value);
-    }
-    if high - low <= f64::EPSILON {
-        return Err("复权净值区间高点与低点相同");
-    }
-    let last = distinct.last_key_value().expect("window is nonempty").1;
-    Ok(TemperatureReading {
-        temperature: ((value - low) / (high - low) * 100.0).round() as u32,
-        nav_day: last.day.clone(),
-        window_start: first.day.clone(),
-        rate,
-        from_high: (value / high - 1.0) * 100.0,
-        source: last.source.clone(),
-    })
-}
 
 #[tauri::command]
 pub async fn choose_temperature_folder(
@@ -418,7 +351,10 @@ fn video(scenes: &[String], seconds_per_scene: u32) -> Result<Vec<u8>, Box<dyn s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::temperature::{reading, DAYS};
     use chrono::{Datelike, Days, Weekday};
+    use funddesk_core::model::Nav;
+    use rust_decimal::Decimal;
 
     fn history() -> Vec<Nav> {
         NaiveDate::from_ymd_opt(2025, 1, 1)

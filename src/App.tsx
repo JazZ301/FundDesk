@@ -566,7 +566,20 @@ function Cell({ row, column }: { row: FundRow; column: string }) {
     case "code":
       return <span className="code">{row.code}</span>;
     case "estimateRate":
-      return <ChangeText value={row.estimateRate} />;
+      {
+        const superseded = row.estimateRate != null
+          && row.navDay === chinaTodayText()
+          && !row.estimateFresh;
+        return (
+          <span
+            className={`num ${tone(row.estimateRate)}${superseded ? " estimate-superseded" : ""}`}
+            title={superseded ? "今日官方净值已公布，估算已失效，仅作历史参考" : undefined}
+          >
+            {formatPercent(row.estimateRate)}
+            {superseded && <i className="cell-flag" aria-hidden="true">!</i>}
+          </span>
+        );
+      }
     case "dayProfit": {
       const excluded = row.dayProfit == null && Boolean(row.exclusion);
       return (

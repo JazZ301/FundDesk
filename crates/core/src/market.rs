@@ -393,7 +393,10 @@ pub struct StockQuote {
 pub struct EtfQuote {
     /// 二级市场涨跌幅（%），用于 IOPV 缺失时兜底。
     pub rate: Decimal,
-    /// 按 IOPV 相对基金单位净值计算的涨跌幅（%）。
+    /// 按 IOPV 相对上一交易日单位净值计算的涨跌幅（%）。
+    ///
+    /// 腾讯字段 81 是「最新净值」：ETF 公布今日净值后该字段会滚到今日，
+    /// 此时 IOPV / 字段 81 得到的是收盘溢价，不能再当作当日涨跌，置为 `None`。
     pub nav_rate: Option<Decimal>,
     pub time: SwiftDate,
 }
@@ -1638,12 +1641,13 @@ pub fn decode_etf_quotes(text: &str, symbols: &HashSet<String>) -> HashMap<Strin
             continue;
         };
         let iopv = decimal(fields[78]).filter(|value| *value > Decimal::ZERO);
-        let previous_nav = decimal(fields[81]).filter(|value| *value > Decimal::ZERO);
-        let nav_rate = match (iopv, previous_nav) {
+        let latest_nav = decimal(fields[81]).filter(|value| *value > Decimal::ZERO);
+        let nav_rate = match (iopv, latest_nav) {
             (Some(iopv), Some(nav))
                 if iopv >= nav * Decimal::new(5, 1) && iopv <= nav * Decimal::new(15, 1) =>
             {
-                Some((iopv / nav - Decimal::ONE) * Decimal::ONE_HUNDRED)
+                let nav_rate = (iopv / nav - Decimal::ONE) * Decimal::ONE_HUNDRED;
+                (!nav_field_rolled_to_today(nav_rate, rate)).then_some(nav_rate)
             }
             _ => None,
         };
@@ -1657,6 +1661,12 @@ pub fn decode_etf_quotes(text: &str, symbols: &HashSet<String>) -> HashMap<Strin
         );
     }
     quotes
+}
+
+/// 腾讯字段 81 在 ETF 公布当日净值前是昨日净值，公布后变成今日净值。
+/// 滚动后 IOPV / 字段 81 只剩收盘溢价，幅度接近 0，会与二级市场涨跌明显背离。
+fn nav_field_rolled_to_today(nav_rate: Decimal, price_rate: Decimal) -> bool {
+    nav_rate.abs() <= Decimal::new(50, 2) && (nav_rate - price_rate).abs() >= Decimal::new(30, 2)
 }
 
 pub fn decode_futures_quotes(text: &str) -> Result<Vec<FuturesQuote>, ProviderError> {
@@ -3603,6 +3613,14 @@ pub fn decode_etf_intraday(value: &Value, symbol: &str) -> Result<EtfIntraday, P
         .and_then(|quote| quote.get(81))
         .and_then(number)
         .filter(|value| *value > Decimal::ZERO);
+    let price_rate = quote.and_then(|quote| quote.get(32)).and_then(number);
+    let previous_nav = match (previous_nav, price_rate, points.last()) {
+        (Some(nav), Some(price_rate), Some(last)) => {
+            let implied = (last.value / nav - Decimal::ONE) * Decimal::ONE_HUNDRED;
+            (!nav_field_rolled_to_today(implied, price_rate)).then_some(nav)
+        }
+        _ => previous_nav,
+    };
     Ok(EtfIntraday {
         day: day_text,
         points,
