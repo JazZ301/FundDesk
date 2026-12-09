@@ -1,6 +1,6 @@
 [package]
 name = "funddesk"
-version = "1.0.34"
+version = "1.0.35"
 description = "FundDesk（基金看板）"
 edition = "2021"
 license = "MIT"
@@ -16,20 +16,24 @@ tauri-build = { version = "2", features = [] }
 base64 = "0.22"
 chrono = "0.4"
 funddesk-core = { path = "../crates/core" }
-mp4 = "0.14.0"
-openh264 = "0.9.10"
-png = "0.18"
 rust_decimal = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2.8.4"
+tauri-plugin-fs = "2.7.1"
 tauri-plugin-opener = "2"
+tempfile = "3"
+tokio = { version = "1", features = ["time", "sync", "rt", "macros"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+mp4 = "0.14.0"
+openh264 = "0.9.10"
+png = "0.18"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-process = "2.4.0"
 tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2.14.1"
-tempfile = "3"
-tokio = { version = "1", features = ["time", "sync", "rt", "macros"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

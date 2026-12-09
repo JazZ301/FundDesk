@@ -32,6 +32,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+#[cfg(mobile)]
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
@@ -102,8 +104,17 @@ pub struct CustomFutures {
 }
 
 impl AppState {
+    #[cfg(desktop)]
     pub fn new() -> Self {
-        let storage = BoardStorage::from_env();
+        Self::with_storage(BoardStorage::from_env())
+    }
+
+    #[cfg(mobile)]
+    pub fn new_at(directory: PathBuf) -> Self {
+        Self::with_storage(BoardStorage::new(directory))
+    }
+
+    fn with_storage(storage: BoardStorage) -> Self {
         let board = storage.open().board;
         let custom_futures = load_custom_futures(&storage);
         let futures_order = load_futures_order(&storage);
@@ -366,6 +377,7 @@ pub struct CountsView {
     pub holding: usize,
     pub macd: usize,
     pub red: usize,
+    pub snapshots: usize,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -536,6 +548,7 @@ pub fn build_view(
             .iter()
             .filter(|holding| holding.group_values().contains(&FundGroup::Red))
             .count(),
+        snapshots: board.snapshots.len(),
     };
     BoardView {
         rows,
@@ -616,11 +629,100 @@ pub fn bootstrap(state: &AppState) -> BootstrapView {
     BootstrapView {
         board: build_view(&board, &state.storage, chrono::Utc::now()),
         platform: std::env::consts::OS.to_string(),
-        tray_mode: if cfg!(target_os = "macos") {
+        tray_mode: if cfg!(mobile) {
+            "none".to_string()
+        } else if cfg!(target_os = "macos") {
             "menu-bar-title".to_string()
         } else {
             "tray-tooltip".to_string()
         },
+    }
+}
+
+#[cfg(mobile)]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetSnapshot {
+    pub points: String,
+    pub rate: String,
+    pub rate_tone: i32,
+    pub day_profit: String,
+    pub profit_tone: i32,
+    pub holding_value: String,
+    pub updated_at: String,
+}
+
+#[cfg(mobile)]
+pub fn widget_snapshot(state: &AppState) -> WidgetSnapshot {
+    let board = state.board.lock().unwrap().clone();
+    let portfolio = Portfolio::new(&board, chrono::Utc::now());
+    let quote = state
+        .index_quotes
+        .lock()
+        .unwrap()
+        .quotes
+        .iter()
+        .find(|quote| quote.index == MarketIndex::ShanghaiComposite)
+        .cloned();
+    let day_profit = portfolio.day_profit();
+    let signed_money = |value: Option<Decimal>| {
+        let Some(value) = value else {
+            return "¥—".to_string();
+        };
+        let rounded =
+            value.round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
+        let prefix = if rounded > Decimal::ZERO {
+            "+"
+        } else if rounded < Decimal::ZERO {
+            "−"
+        } else {
+            ""
+        };
+        format!("¥{prefix}{:.2}", rounded.abs())
+    };
+    let holding_value = portfolio
+        .value
+        .map_or_else(|| "¥—".to_string(), |value| format!("¥{value:.2}"));
+    let rate = quote.as_ref().map(|quote| quote.rate);
+    let rate_tone = rate
+        .map(|value| value.cmp(&Decimal::ZERO))
+        .map(|order| match order {
+            std::cmp::Ordering::Greater => 1,
+            std::cmp::Ordering::Less => -1,
+            std::cmp::Ordering::Equal => 0,
+        })
+        .unwrap_or_default();
+    let profit_tone = day_profit
+        .map(|value| value.cmp(&Decimal::ZERO))
+        .map(|order| match order {
+            std::cmp::Ordering::Greater => 1,
+            std::cmp::Ordering::Less => -1,
+            std::cmp::Ordering::Equal => 0,
+        })
+        .unwrap_or_default();
+    let rate_text = rate.map_or_else(
+        || "—".to_string(),
+        |value| {
+            let rounded = value
+                .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
+            if rounded > Decimal::ZERO {
+                format!("+{rounded}%")
+            } else if rounded < Decimal::ZERO {
+                format!("{rounded}%")
+            } else {
+                "0.00%".to_string()
+            }
+        },
+    );
+    let stamp = now_text();
+    WidgetSnapshot {
+        points: quote.map_or_else(|| "—".to_string(), |quote| format!("{:.2}", quote.value)),
+        rate: rate_text,
+        rate_tone,
+        day_profit: signed_money(day_profit),
+        profit_tone,
+        holding_value,
+        updated_at: stamp.get(5..16).unwrap_or(&stamp).to_string(),
     }
 }
 
@@ -828,9 +930,10 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
                     snapshot.merge_history(&[nav]);
                 }
                 if let Some(estimate) = sina.estimate {
-                    snapshot.merge_estimate(&estimate);
                     snapshot.estimate_available = Some(true);
-                    snapshot.estimate_source = Some("新浪财经".to_string());
+                    if snapshot.merge_estimate(&estimate) {
+                        snapshot.estimate_source = Some("新浪财经".to_string());
+                    }
                 }
                 snapshot.estimate_checked_at = Some(SwiftDate::now());
                 changed = true;
@@ -845,11 +948,12 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
                 {
                     if let Some(base) = snapshot.nav().cloned() {
                         if let Some(estimate) = etf_estimate(&base, quote, now, passthrough) {
-                            snapshot.estimate = Some(estimate);
-                            snapshot.estimate_available = Some(true);
-                            snapshot.estimate_source = Some("目标 ETF".to_string());
-                            snapshot.estimate_checked_at = Some(SwiftDate::now());
-                            changed = true;
+                            if snapshot.merge_estimate(&estimate) {
+                                snapshot.estimate_available = Some(true);
+                                snapshot.estimate_source = Some("目标 ETF".to_string());
+                                snapshot.estimate_checked_at = Some(SwiftDate::now());
+                                changed = true;
+                            }
                         }
                     }
                 }
@@ -1389,8 +1493,8 @@ pub async fn fund_temperature(
     state: &AppState,
     code: &str,
     force: bool,
-) -> Result<crate::temperature_card::TemperatureCard, String> {
-    use crate::temperature_card::{self, TemperatureCard};
+) -> Result<crate::temperature::TemperatureCard, String> {
+    use crate::temperature::{reading, TemperatureCard};
     use funddesk_core::clock::latest_trading_day;
 
     let fund = state
@@ -1427,7 +1531,7 @@ pub async fn fund_temperature(
     })
     .await?;
 
-    let (reading, message) = match temperature_card::reading(&history.navs, &today) {
+    let (reading, message) = match reading(&history.navs, &today) {
         Ok(reading) => (
             Some(reading),
             refresh_failed.then(|| "净值刷新失败 · 显示最近缓存".into()),

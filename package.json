@@ -1,12 +1,14 @@
 {
   "name": "funddesk",
   "private": true,
-  "version": "1.0.34",
+  "version": "1.0.35",
   "license": "MIT",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:mobile": "VITE_APP_TARGET=mobile tsc --noEmit && VITE_APP_TARGET=mobile vite build",
+    "dev:mobile": "VITE_APP_TARGET=mobile vite",
     "preview": "vite preview",
     "tauri": "tauri"
   },

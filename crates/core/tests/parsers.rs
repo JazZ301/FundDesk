@@ -1,11 +1,12 @@
 use funddesk_core::clock::timestamp;
 use funddesk_core::market::{
-    decode_breadth, decode_catalog, decode_custom_futures_quotes, decode_etf_quotes, decode_flows,
-    decode_futures_daily, decode_futures_five_minutes, decode_futures_intraday,
-    decode_futures_quotes, decode_futures_suggest, decode_history, decode_index_daily,
-    decode_indices, decode_search, decode_sectors, decode_sina, decode_sina_breadth_on,
-    decode_stock_quotes, decode_tencent_daily, etf_quote_symbol, index_session, CandlePeriod,
-    FuturesCandle, FuturesInstrument, MarketIndex, SectorCategory, SectorPeriod,
+    decode_breadth, decode_catalog, decode_custom_futures_quotes, decode_etf_intraday,
+    decode_etf_quotes, decode_flows, decode_futures_daily, decode_futures_five_minutes,
+    decode_futures_intraday, decode_futures_quotes, decode_futures_suggest, decode_history,
+    decode_index_daily, decode_indices, decode_search, decode_sectors, decode_sina,
+    decode_sina_breadth_on, decode_stock_quotes, decode_tencent_daily, etf_quote_symbol,
+    index_session, CandlePeriod, FuturesCandle, FuturesInstrument, MarketIndex, SectorCategory,
+    SectorPeriod,
 };
 use funddesk_core::model::Fund;
 use funddesk_core::swift::SwiftDate;
@@ -281,6 +282,59 @@ fn decodes_etf_iopv_quote_and_symbol() {
     assert_eq!(etf_quote_symbol("512680").as_deref(), Some("sh512680"));
     assert_eq!(etf_quote_symbol("159201").as_deref(), Some("sz159201"));
     assert_eq!(etf_quote_symbol("abc"), None);
+}
+
+#[test]
+fn drops_etf_nav_rate_after_latest_nav_rolls_to_today() {
+    // 2026-12-09 16:14 的 512050：价格 -0.39%，字段 81 已是今日净值 1.0301。
+    // 若继续按 IOPV/字段 81 计算，会得到 +0.04% 的收盘溢价，方向与当日涨跌相反。
+    let fields = etf_fields("-0.39", "1.0305", "1.0301");
+    let text = format!("v_sh512050=\"{}\";", fields.join("~"));
+    let quotes = decode_etf_quotes(&text, &HashSet::from(["sh512050".to_string()]));
+    let quote = quotes.get("sh512050").unwrap();
+    assert_eq!(quote.rate, dec("-0.39"));
+    assert_eq!(quote.nav_rate, None);
+}
+
+#[test]
+fn keeps_etf_nav_rate_while_field_81_is_previous_nav() {
+    let fields = etf_fields("-0.39", "1.0305", "1.0350");
+    let text = format!("v_sh512050=\"{}\";", fields.join("~"));
+    let quotes = decode_etf_quotes(&text, &HashSet::from(["sh512050".to_string()]));
+    let quote = quotes.get("sh512050").unwrap();
+    let nav_rate = quote.nav_rate.unwrap();
+    assert!((nav_rate - dec("-0.4348")).abs() < dec("0.001"));
+}
+
+#[test]
+fn drops_etf_intraday_previous_nav_after_latest_nav_rolls_to_today() {
+    let fields = etf_fields("-0.39", "1.0305", "1.0301");
+    let value = serde_json::json!({
+        "data": {
+            "sh512050": {
+                "data": {
+                    "date": "20261209",
+                    "data": ["0930 1.031", "1500 1.030"]
+                },
+                "qt": { "sh512050": fields }
+            }
+        }
+    });
+    let intraday = decode_etf_intraday(&value, "sh512050").unwrap();
+    assert_eq!(intraday.day, "2026-12-09");
+    assert_eq!(intraday.previous_nav, None);
+}
+
+fn etf_fields(rate: &str, iopv: &str, latest_nav: &str) -> Vec<String> {
+    let mut fields = vec!["0".to_string(); 83];
+    fields[1] = "A500ETF华夏".to_string();
+    fields[3] = "1.030".to_string();
+    fields[4] = "1.034".to_string();
+    fields[30] = "20261209161441".to_string();
+    fields[32] = rate.to_string();
+    fields[78] = iopv.to_string();
+    fields[81] = latest_nav.to_string();
+    fields
 }
 
 #[test]

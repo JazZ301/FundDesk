@@ -145,6 +145,15 @@ select:focus-visible {
   color: var(--warning);
 }
 
+.estimate-superseded {
+  opacity: 0.55;
+}
+
+.estimate-superseded > .cell-flag {
+  border-color: color-mix(in srgb, var(--warning) 55%, var(--line));
+  color: var(--warning);
+}
+
 .up {
   color: var(--up);
 }

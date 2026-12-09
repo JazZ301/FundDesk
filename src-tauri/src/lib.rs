@@ -1,5 +1,8 @@
+#[cfg(desktop)]
 mod red_index_poster;
 mod service;
+mod temperature;
+#[cfg(desktop)]
 mod temperature_card;
 #[cfg(target_os = "macos")]
 mod tray_quotes;
@@ -7,16 +10,29 @@ mod tray_quotes;
 use funddesk_core::market::{
     index_session, FuturesIntraday, IndexQuote, IndexTradingSession, IndexTrendData, MarketIndex,
 };
+#[cfg(desktop)]
 use funddesk_core::metrics::Portfolio;
-use funddesk_core::model::{Fund, MenuBarItem, Nav};
+#[cfg(desktop)]
+use funddesk_core::model::MenuBarItem;
+use funddesk_core::model::{Fund, Nav};
+#[cfg(desktop)]
 use funddesk_core::provider::now_text;
+#[cfg(desktop)]
 use rust_decimal::Decimal;
 use std::io::Write;
+#[cfg(desktop)]
 use std::time::Duration;
+#[cfg(desktop)]
 use tauri::menu::{Menu, MenuItem};
+#[cfg(desktop)]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+#[cfg(desktop)]
+use tauri::WindowEvent;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+#[cfg(desktop)]
+use tauri_plugin_dialog::MessageDialogButtons;
+use tauri_plugin_fs::{FsExt, OpenOptions};
 
 use service::{
     AppState, BoardView, BootstrapView, FundDetailView, FuturesDetailView, FuturesQuoteView,
@@ -208,21 +224,30 @@ async fn read_transfer_file(
 ) -> Result<Option<String>, String> {
     use std::io::Read;
 
+    let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(file) = window
+        #[allow(unused_mut)]
+        let mut dialog = window
             .dialog()
             .file()
-            .set_parent(&window)
             .add_filter("备份或导入文件", extensions)
-            .set_title(title)
-            .blocking_pick_file()
-        else {
+            .set_title(title);
+        #[cfg(desktop)]
+        {
+            dialog = dialog.set_parent(&window);
+        }
+        let Some(file) = dialog.blocking_pick_file() else {
             return Ok(None);
         };
-        let path = file.into_path().map_err(|error| error.to_string())?;
+        let mut options = OpenOptions::new();
+        options.read(true);
+        let file = app
+            .fs()
+            .open(file, options)
+            .map_err(|error| format!("读取文件失败：{error}"))?;
         let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .and_then(|file| file.take(max_bytes + 1).read_to_end(&mut bytes))
+        file.take(max_bytes + 1)
+            .read_to_end(&mut bytes)
             .map_err(|error| format!("读取文件失败：{error}"))?;
         if bytes.len() as u64 > max_bytes {
             return Err(format!("文件超过 {} MB。", max_bytes / (1024 * 1024)));
@@ -291,6 +316,126 @@ async fn export_board_backup(window: tauri::WebviewWindow) -> Result<bool, Strin
 }
 
 #[tauri::command]
+async fn export_board_portable(window: tauri::WebviewWindow) -> Result<bool, String> {
+    let bytes = {
+        let state = window.state::<AppState>();
+        let board = state.board.lock().unwrap();
+        funddesk_core::backup::BoardBackup::export_portable(&board)
+            .map_err(|error| error.to_string())?
+    };
+    if bytes.len() as u64 > MAX_BOARD_BACKUP_BYTES {
+        return Err("便携备份超过 64 MB。".to_string());
+    }
+    let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
+    let date = chrono::Local::now().format("%Y-%m-%d");
+    save_holdings_text(
+        window,
+        "保存便携备份",
+        format!("基金看板-便携备份-{date}.json"),
+        "json",
+        text,
+    )
+    .await
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RestorePointView {
+    id: String,
+    created_at: String,
+    funds: usize,
+}
+
+#[tauri::command]
+fn restore_points(state: State<'_, AppState>) -> Result<Vec<RestorePointView>, String> {
+    let directory = state.storage.restore_directory();
+    let entries = match std::fs::read_dir(&directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("读取恢复点失败：{error}")),
+    };
+    let mut points = entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|value| value == "json")
+        })
+        .filter_map(|entry| {
+            let id = entry.file_name().to_string_lossy().to_string();
+            let board = funddesk_core::backup::restore_point_for(&entry.path()).ok()?;
+            let created_at = id
+                .split_once('.')
+                .and_then(|(seconds, _)| seconds.parse::<f64>().ok())
+                .and_then(|seconds| {
+                    chrono::DateTime::from_timestamp(seconds as i64, 0).map(|value| {
+                        value
+                            .with_timezone(&chrono::Local)
+                            .format("%Y-%m-%d %H:%M:%S")
+                            .to_string()
+                    })
+                })
+                .unwrap_or_else(|| "时间未知".to_string());
+            Some(RestorePointView {
+                id,
+                created_at,
+                funds: board.holdings.len(),
+            })
+        })
+        .collect::<Vec<_>>();
+    points.sort_by(|left, right| right.id.cmp(&left.id));
+    points.truncate(50);
+    Ok(points)
+}
+
+#[tauri::command]
+fn restore_restore_point(app: AppHandle, id: String) -> Result<BoardView, String> {
+    if id.contains('/') || id.contains('\\') || !id.ends_with(".json") {
+        return Err("恢复点标识无效。".to_string());
+    }
+    let state = app.state::<AppState>();
+    if !service::try_begin_refresh(&state, false) {
+        return Err("基金数据正在刷新，请稍后重试。".to_string());
+    }
+    let path = state.storage.restore_directory().join(&id);
+    let restored = match funddesk_core::backup::restore_point_for(&path) {
+        Ok(restored) => restored,
+        Err(error) => {
+            service::finish_refresh(&state, false);
+            return Err(error.to_string());
+        }
+    };
+    let result = {
+        let mut current = state.board.lock().unwrap();
+        funddesk_core::backup::restore_board(&state.storage, &restored, &current)
+            .map(|_| {
+                *current = restored;
+            })
+            .map_err(|error| error.to_string())
+    };
+    service::finish_refresh(&state, false);
+    result?;
+    let view = service::bootstrap(&state).board;
+    let _ = app.emit("board://updated", &view);
+    update_tray(&app);
+    Ok(view)
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+fn refresh_android_widget(state: State<'_, AppState>) -> Result<(), String> {
+    let snapshot = service::widget_snapshot(&state);
+    let directory = state.storage.directory();
+    std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let path = directory.join("widget.json");
+    let temp = path.with_extension("json.tmp");
+    let data = serde_json::to_vec_pretty(&snapshot).map_err(|error| error.to_string())?;
+    std::fs::write(&temp, data).map_err(|error| error.to_string())?;
+    std::fs::rename(temp, path).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn restore_board_backup(app: AppHandle, text: String) -> Result<BoardView, String> {
     if text.len() as u64 > MAX_BOARD_BACKUP_BYTES {
         return Err("完整备份超过 64 MB。".to_string());
@@ -317,6 +462,7 @@ fn restore_board_backup(app: AppHandle, text: String) -> Result<BoardView, Strin
 }
 
 #[tauri::command]
+#[cfg(desktop)]
 fn open_data_directory(state: State<'_, AppState>) -> Result<(), String> {
     let path = state.storage.directory();
     std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
@@ -364,24 +510,63 @@ async fn save_holdings_text(
     extension: &'static str,
     text: String,
 ) -> Result<bool, String> {
+    save_transfer_bytes(window, title, filename, extension, text.into_bytes()).await
+}
+
+async fn save_transfer_bytes(
+    window: tauri::WebviewWindow,
+    title: &'static str,
+    filename: String,
+    extension: &'static str,
+    bytes: Vec<u8>,
+) -> Result<bool, String> {
+    let app = window.app_handle().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(file) = window
+        #[allow(unused_mut)]
+        let mut dialog = window
             .dialog()
             .file()
             .add_filter("文本文件", &[extension])
-            .set_parent(&window)
             .set_file_name(filename)
-            .set_title(title)
-            .blocking_save_file()
-        else {
+            .set_title(title);
+        #[cfg(desktop)]
+        {
+            dialog = dialog.set_parent(&window);
+        }
+        let Some(file) = dialog.blocking_save_file() else {
             return Ok(false);
         };
-        let path = file.into_path().map_err(|error| error.to_string())?;
-        std::fs::write(path, text).map_err(|error| format!("{title}失败：{error}"))?;
+        let mut options = OpenOptions::new();
+        options.write(true).truncate(true).create(true);
+        let mut file = app
+            .fs()
+            .open(file, options)
+            .map_err(|error| format!("{title}失败：{error}"))?;
+        file.write_all(&bytes)
+            .map_err(|error| format!("{title}失败：{error}"))?;
+        file.sync_all()
+            .map_err(|error| format!("{title}失败：{error}"))?;
         Ok(true)
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn save_mobile_image(
+    window: tauri::WebviewWindow,
+    filename: String,
+    data: String,
+) -> Result<bool, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    let bytes = STANDARD
+        .decode(data.trim())
+        .map_err(|_| "图片数据无效。".to_string())?;
+    if bytes.len() > 32 * 1024 * 1024 {
+        return Err("图片超过 32 MB。".to_string());
+    }
+    save_transfer_bytes(window, "保存图片", filename, "png", bytes).await
 }
 
 #[tauri::command]
@@ -463,7 +648,7 @@ async fn fund_temperature(
     app: AppHandle,
     code: String,
     force: bool,
-) -> Result<temperature_card::TemperatureCard, String> {
+) -> Result<temperature::TemperatureCard, String> {
     service::fund_temperature(&app.state::<AppState>(), &code, force).await
 }
 
@@ -556,6 +741,7 @@ async fn futures_detail(app: AppHandle, symbol: String) -> Result<FuturesDetailV
     service::futures_detail(&state, &symbol).await
 }
 
+#[cfg(desktop)]
 fn show_main(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     let _ = app.show();
@@ -573,6 +759,7 @@ fn show_main(app: &AppHandle) {
     }
 }
 
+#[cfg(desktop)]
 fn hide_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         save_window_state(app, &window);
@@ -598,10 +785,12 @@ fn toggle_main(app: &AppHandle) {
 }
 
 #[cfg(not(target_os = "macos"))]
+#[cfg(desktop)]
 fn toggle_main(app: &AppHandle) {
     show_main(app);
 }
 
+#[cfg(desktop)]
 fn trace(message: &str) {
     let directory = std::env::var_os("FUND_DESK_DATA_DIR")
         .map(std::path::PathBuf::from)
@@ -616,6 +805,7 @@ fn trace(message: &str) {
     }
 }
 
+#[cfg(desktop)]
 #[derive(serde::Serialize, serde::Deserialize)]
 struct WindowState {
     x: f64,
@@ -624,6 +814,7 @@ struct WindowState {
     height: f64,
 }
 
+#[cfg(desktop)]
 fn window_state_path(app: &AppHandle) -> std::path::PathBuf {
     app.state::<AppState>()
         .storage
@@ -631,6 +822,7 @@ fn window_state_path(app: &AppHandle) -> std::path::PathBuf {
         .join("window-state.json")
 }
 
+#[cfg(desktop)]
 fn restore_window_state(app: &AppHandle, window: &tauri::WebviewWindow) {
     let Ok(data) = std::fs::read(window_state_path(app)) else {
         return;
@@ -667,6 +859,7 @@ fn restore_window_state(app: &AppHandle, window: &tauri::WebviewWindow) {
     }
 }
 
+#[cfg(desktop)]
 fn save_window_state(app: &AppHandle, window: &tauri::WebviewWindow) {
     if window.is_minimized().unwrap_or(false) {
         return;
@@ -691,9 +884,12 @@ fn save_window_state(app: &AppHandle, window: &tauri::WebviewWindow) {
     }
 }
 
+#[cfg(desktop)]
 const TRAY_LABEL: &str = "上证";
+#[cfg(desktop)]
 const TRAY_PROFIT_LABEL: &str = "持仓";
 
+#[cfg(desktop)]
 fn tone_of(value: Decimal) -> i8 {
     match value.cmp(&Decimal::ZERO) {
         std::cmp::Ordering::Greater => 1,
@@ -702,6 +898,7 @@ fn tone_of(value: Decimal) -> i8 {
     }
 }
 
+#[cfg(desktop)]
 fn tray_points_text(quote: &IndexQuote) -> String {
     let text = format!("{:.2}", quote.value.abs());
     if quote.value.is_sign_negative() && !quote.value.is_zero() {
@@ -711,6 +908,7 @@ fn tray_points_text(quote: &IndexQuote) -> String {
     }
 }
 
+#[cfg(desktop)]
 fn tray_rate_text(quote: &IndexQuote) -> String {
     let percent = quote
         .rate
@@ -722,6 +920,7 @@ fn tray_rate_text(quote: &IndexQuote) -> String {
     }
 }
 
+#[cfg(desktop)]
 fn group_thousands(value: &str) -> String {
     let (integer, fraction) = value.split_once('.').unwrap_or((value, ""));
     let mut grouped = String::new();
@@ -739,6 +938,7 @@ fn group_thousands(value: &str) -> String {
     }
 }
 
+#[cfg(desktop)]
 fn tray_profit_text(profit: Option<Decimal>) -> String {
     let Some(profit) = profit else {
         return "¥—".to_string();
@@ -753,18 +953,21 @@ fn tray_profit_text(profit: Option<Decimal>) -> String {
     }
 }
 
+#[cfg(desktop)]
 #[derive(Clone, Debug, PartialEq)]
 struct TraySegment {
     text: String,
     tone: i8,
 }
 
+#[cfg(desktop)]
 #[derive(Clone, Debug, PartialEq)]
 struct TrayContent {
     prefix: &'static str,
     segments: Vec<TraySegment>,
 }
 
+#[cfg(desktop)]
 fn tray_content(
     quote: Option<&IndexQuote>,
     items: &[MenuBarItem],
@@ -811,6 +1014,7 @@ fn tray_content(
     TrayContent { prefix, segments }
 }
 
+#[cfg(desktop)]
 fn tray_tooltip(
     quote: Option<&IndexQuote>,
     items: &[MenuBarItem],
@@ -847,6 +1051,7 @@ fn tray_rows(
     }
 }
 
+#[cfg(desktop)]
 fn update_tray(app: &AppHandle) {
     let Some(tray) = app.tray_by_id("main") else {
         return;
@@ -881,6 +1086,10 @@ fn update_tray(app: &AppHandle) {
     }
 }
 
+#[cfg(mobile)]
+fn update_tray(_app: &AppHandle) {}
+
+#[cfg(desktop)]
 fn start_board_loop(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         loop {
@@ -890,112 +1099,183 @@ fn start_board_loop(app: AppHandle) {
     });
 }
 
+#[cfg(desktop)]
+fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    app.manage(AppState::new());
+    let open = MenuItem::with_id(app, "open", "打开看板", true, None::<&str>)?;
+    let refresh = MenuItem::with_id(app, "refresh", "刷新行情", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &refresh, &quit])?;
+
+    let builder = TrayIconBuilder::with_id("main");
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.icon(
+        tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))
+            .unwrap_or_else(|_| app.default_window_icon().cloned().expect("缺少应用图标")),
+    );
+
+    let builder = builder
+        .tooltip("基金看板")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => show_main(app),
+            "refresh" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move { run_board_refresh(&app, true).await });
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                toggle_main(tray.app_handle());
+            }
+        });
+
+    builder.build(app)?;
+    if let Some(window) = app.get_webview_window("main") {
+        restore_window_state(app.handle(), &window);
+    }
+    update_tray(app.handle());
+    start_board_loop(app.handle().clone());
+    Ok(())
+}
+
+#[cfg(mobile)]
+fn setup_mobile(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let directory = app.path().app_data_dir()?.join("FundDeskMobile");
+    app.manage(AppState::new_at(directory));
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init());
+
+    #[cfg(desktop)]
+    let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             trace("single-instance callback");
             show_main(app);
         }))
-        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
-        .invoke_handler(tauri::generate_handler![
-            bootstrap,
-            refresh_board,
-            board_refresh_remaining,
-            indices,
-            asian_indices,
-            red_index_valuation,
-            index_trend,
-            index_history,
-            search_funds,
-            search_futures,
-            add_fund,
-            remove_fund,
-            set_holding,
-            read_holdings_import_file,
-            save_holdings_import_template,
-            export_holdings_backup,
-            read_board_backup,
-            export_board_backup,
-            restore_board_backup,
-            open_data_directory,
-            import_holdings,
-            save_settings,
-            save_menu_bar,
-            save_visible_columns,
-            reorder_columns,
-            move_fund,
-            set_groups,
-            move_detail_tab,
-            fund_detail,
-            fund_temperature,
-            temperature_card::choose_temperature_folder,
-            temperature_card::create_temperature_export_folder,
-            temperature_card::write_temperature_assets,
-            temperature_card::write_temperature_video,
-            temperature_card::open_temperature_folder,
-            red_index_poster::choose_red_index_poster_folder,
-            red_index_poster::write_red_index_posters,
-            stock_history,
-            fund_disclosure,
-            fund_theme_news,
-            market_center,
-            futures_quotes,
-            add_futures,
-            remove_futures,
-            reorder_futures,
-            futures_intraday,
-            futures_detail
-        ])
-        .setup(|app| {
-            app.manage(AppState::new());
-            let open = MenuItem::with_id(app, "open", "打开看板", true, None::<&str>)?;
-            let refresh = MenuItem::with_id(app, "refresh", "刷新行情", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &refresh, &quit])?;
+        .plugin(tauri_plugin_process::init());
 
-            let builder = TrayIconBuilder::with_id("main");
-            #[cfg(not(target_os = "macos"))]
-            let builder = builder.icon(
-                tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))
-                    .unwrap_or_else(|_| app.default_window_icon().cloned().expect("缺少应用图标")),
-            );
+    #[cfg(desktop)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        bootstrap,
+        refresh_board,
+        board_refresh_remaining,
+        indices,
+        asian_indices,
+        red_index_valuation,
+        index_trend,
+        index_history,
+        search_funds,
+        search_futures,
+        add_fund,
+        remove_fund,
+        set_holding,
+        read_holdings_import_file,
+        save_holdings_import_template,
+        export_holdings_backup,
+        read_board_backup,
+        export_board_backup,
+        export_board_portable,
+        restore_points,
+        restore_restore_point,
+        restore_board_backup,
+        open_data_directory,
+        import_holdings,
+        save_settings,
+        save_menu_bar,
+        save_visible_columns,
+        reorder_columns,
+        move_fund,
+        set_groups,
+        move_detail_tab,
+        fund_detail,
+        fund_temperature,
+        temperature_card::choose_temperature_folder,
+        temperature_card::create_temperature_export_folder,
+        temperature_card::write_temperature_assets,
+        temperature_card::write_temperature_video,
+        temperature_card::open_temperature_folder,
+        red_index_poster::choose_red_index_poster_folder,
+        red_index_poster::write_red_index_posters,
+        save_mobile_image,
+        stock_history,
+        fund_disclosure,
+        fund_theme_news,
+        market_center,
+        futures_quotes,
+        add_futures,
+        remove_futures,
+        reorder_futures,
+        futures_intraday,
+        futures_detail
+    ]);
 
-            let builder = builder
-                .tooltip("基金看板")
-                .menu(&menu)
-                .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id().as_ref() {
-                    "open" => show_main(app),
-                    "refresh" => {
-                        let app = app.clone();
-                        tauri::async_runtime::spawn(async move { run_board_refresh(&app, true).await });
-                    }
-                    "quit" => app.exit(0),
-                    _ => {}
-                })
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        toggle_main(tray.app_handle());
-                    }
-                });
+    #[cfg(mobile)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        bootstrap,
+        refresh_board,
+        board_refresh_remaining,
+        indices,
+        asian_indices,
+        red_index_valuation,
+        index_trend,
+        index_history,
+        search_funds,
+        search_futures,
+        add_fund,
+        remove_fund,
+        set_holding,
+        read_holdings_import_file,
+        save_holdings_import_template,
+        export_holdings_backup,
+        read_board_backup,
+        export_board_backup,
+        export_board_portable,
+        restore_points,
+        restore_restore_point,
+        restore_board_backup,
+        import_holdings,
+        save_settings,
+        save_menu_bar,
+        save_visible_columns,
+        reorder_columns,
+        move_fund,
+        set_groups,
+        move_detail_tab,
+        fund_detail,
+        fund_temperature,
+        refresh_android_widget,
+        save_mobile_image,
+        stock_history,
+        fund_disclosure,
+        fund_theme_news,
+        market_center,
+        futures_quotes,
+        add_futures,
+        remove_futures,
+        reorder_futures,
+        futures_intraday,
+        futures_detail
+    ]);
 
-            builder.build(app)?;
-            if let Some(window) = app.get_webview_window("main") {
-                restore_window_state(app.handle(), &window);
-            }
-            update_tray(app.handle());
-            start_board_loop(app.handle().clone());
-            Ok(())
-        })
+    #[cfg(desktop)]
+    let builder = builder
+        .setup(|app| setup_desktop(app))
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let app = window.app_handle();
@@ -1028,11 +1308,17 @@ pub fn run() {
                 api.prevent_close();
                 let _ = window.hide();
             }
-        })
+        });
+
+    #[cfg(mobile)]
+    let builder = builder.setup(|app| setup_mobile(app));
+
+    let app = builder
         .build(tauri::generate_context!())
         .expect("启动基金看板失败");
 
     app.run(|app, event| {
+        #[cfg(desktop)]
         if let tauri::RunEvent::ExitRequested { .. } = &event {
             if let Some(window) = app.get_webview_window("main") {
                 save_window_state(app, &window);
@@ -1042,7 +1328,7 @@ pub fn run() {
         if let tauri::RunEvent::Reopen { .. } = event {
             show_main(app);
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(desktop))]
         let _ = (app, event);
     });
 }
