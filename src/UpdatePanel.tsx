@@ -45,6 +45,7 @@ function readRecord(version: string): UpdateRecord {
 const PROJECT_PAGE = "https://github.com/JazZ301/FundDesk";
 const ISSUE_PAGE = `${PROJECT_PAGE}/issues/new`;
 const RELEASE_PAGE = `${PROJECT_PAGE}/releases`;
+const SITE_PAGE = "https://funddesk-app.pages.dev";
 
 function formatDate(value?: string) {
   if (!value) return "";
@@ -207,8 +208,12 @@ export function ProjectLinks() {
   return (
     <section className="settings-card">
       <h3>项目与反馈</h3>
+      <p>官网：{SITE_PAGE}</p>
       <p>{PROJECT_PAGE}</p>
       <div className="update-actions">
+        <button className="ghost small" type="button" onClick={() => void openProjectLink(SITE_PAGE)}>
+          访问官网
+        </button>
         <button className="ghost small" type="button" onClick={() => void openProjectLink(PROJECT_PAGE)}>
           GitHub 仓库
         </button>

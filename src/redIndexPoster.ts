@@ -6,8 +6,11 @@ const FONT = '"PingFang SC", "Microsoft YaHei", sans-serif';
 const PAPER = "#fffdf8";
 const INK = "#25282d";
 const MUTED = "#77766f";
-const LINE = "#ded4c2";
+const LINE = "#e2d8c6";
 const BRAND = "#b8872f";
+const MARGIN = 112;
+const CONTENT = 856;
+const RIGHT = MARGIN + CONTENT;
 
 type Palette = { strong: string; soft: string };
 
@@ -79,7 +82,16 @@ function card(
   ctx.fillStyle = PAPER;
   ctx.fill();
   ctx.strokeStyle = LINE;
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+}
+
+function rule(ctx: CanvasRenderingContext2D, x: number, y: number, width: number) {
+  ctx.strokeStyle = LINE;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + width, y);
   ctx.stroke();
 }
 
@@ -109,36 +121,38 @@ function paint(ctx: CanvasRenderingContext2D, index: RedIndexValuation, board: R
   ctx.fillStyle = background;
   ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
-  rounded(ctx, 72, 62, 224, 42, 21);
+  rounded(ctx, MARGIN, 88, 248, 48, 24);
   ctx.fillStyle = "#eadfcb";
   ctx.fill();
-  text(ctx, "红利族 · 指数估值", 184, 91, 22, BRAND, 650, "center");
+  text(ctx, "红利族 · 指数估值", MARGIN + 124, 120, 23, BRAND, 650, "center");
+  text(ctx, `截至 ${day(index.asOf)}`, RIGHT, 120, 23, MUTED, 500, "right");
 
-  text(ctx, "红利指数估值", 72, 178, 76, INK, 750);
-  text(ctx, "红利族 · 温度观察", 1008, 104, 24, MUTED, 500, "right");
-  text(ctx, `截至 ${day(index.asOf)}`, 1008, 138, 24, MUTED, 500, "right");
+  text(ctx, "红利指数估值", MARGIN, 232, 72, INK, 760);
+  text(ctx, index.name, MARGIN, 302, 50, INK, 700);
+  text(
+    ctx,
+    `10Y 国债 ${board.bondYield == null ? "—" : `${board.bondYield.toFixed(2)}%`}`,
+    RIGHT,
+    300,
+    23,
+    MUTED,
+    500,
+    "right"
+  );
 
-  text(ctx, index.name, 72, 254, 54, INK, 700);
-  text(ctx, `10Y 国债 ${board.bondYield == null ? "—" : `${board.bondYield.toFixed(2)}%`}`, 1008, 251, 24, MUTED, 500, "right");
-  ctx.strokeStyle = LINE;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(72, 286);
-  ctx.lineTo(1008, 286);
-  ctx.stroke();
+  rule(ctx, MARGIN, 338, CONTENT);
 
-  card(ctx, 64, 316, 952, 304);
-  text(ctx, "综合温度", 104, 366, 24, MUTED, 600);
+  card(ctx, MARGIN, 368, CONTENT, 304, 22);
+  text(ctx, "综合温度", 148, 412, 24, MUTED, 600);
   const temp = index.temperature == null ? "—" : index.temperature.toFixed(1);
-  text(ctx, temp, 100, 505, 154, tone.strong, 780, "left", 380);
-  text(ctx, index.temperatureLabel, 104, 552, 42, tone.strong, 700);
-  text(ctx, `温度覆盖 ${Math.round(index.temperatureCoverage * 100)}%`, 1008, 366, 22, MUTED, 500, "right");
-  text(ctx, "股债利差 35% · PE 20% · PB 15%", 1008, 402, 21, MUTED, 500, "right");
-  text(ctx, "年线偏离 15% · 价格位置 15%", 1008, 434, 21, MUTED, 500, "right");
+  text(ctx, temp, 144, 548, 144, tone.strong, 780, "left", 380);
+  text(ctx, index.temperatureLabel, 148, 600, 42, tone.strong, 700);
+  text(ctx, `温度覆盖 ${Math.round(index.temperatureCoverage * 100)}%`, 932, 412, 21, MUTED, 500, "right");
+  text(ctx, "温度越高 · 估值越贵", 932, 600, 21, MUTED, 500, "right");
 
-  const barX = 104;
-  const barY = 578;
-  const barW = 872;
+  const barX = 148;
+  const barY = 622;
+  const barW = 784;
   const segments = [
     { width: 0.2, color: "#4b9b76" },
     { width: 0.2, color: "#627fc0" },
@@ -149,16 +163,16 @@ function paint(ctx: CanvasRenderingContext2D, index: RedIndexValuation, board: R
   let segmentX = barX;
   segments.forEach((segment) => {
     ctx.fillStyle = segment.color;
-    ctx.fillRect(segmentX, barY, barW * segment.width, 22);
+    ctx.fillRect(segmentX, barY, barW * segment.width, 18);
     segmentX += barW * segment.width;
   });
   const markerX = barX + barW * Math.min(100, Math.max(0, index.temperature ?? 0)) / 100;
-  rounded(ctx, markerX - 10, barY - 6, 20, 34, 6);
+  rounded(ctx, markerX - 9, barY - 5, 18, 30, 5);
   ctx.fillStyle = INK;
   ctx.fill();
-  text(ctx, "0", barX, 626, 20, MUTED, 500, "center");
-  text(ctx, "50", barX + barW / 2, 626, 20, MUTED, 500, "center");
-  text(ctx, "100", barX + barW, 626, 20, MUTED, 500, "center");
+  text(ctx, "0", barX, 660, 19, MUTED, 500, "center");
+  text(ctx, "50", barX + barW / 2, 660, 19, MUTED, 500, "center");
+  text(ctx, "100", barX + barW, 660, 19, MUTED, 500, "center");
 
   const metrics = [
     { label: "指数点位", value: number(index.close), note: percent(index.changePct, true) },
@@ -175,26 +189,34 @@ function paint(ctx: CanvasRenderingContext2D, index: RedIndexValuation, board: R
       note: "100/PE−10Y国债"
     }
   ];
-  const gap = 12;
-  const metricWidth = (952 - gap * 4) / 5;
+  card(ctx, MARGIN, 700, CONTENT, 170, 18);
+  const metricWidth = CONTENT / 5;
   metrics.forEach((metric, position) => {
-    const x = 64 + position * (metricWidth + gap);
-    card(ctx, x, 656, metricWidth, 158, 14);
-    text(ctx, metric.label, x + 14, 690, 19, MUTED, 600);
-    text(ctx, metric.value, x + 14, 748, metric.value.length > 8 ? 26 : 32, INK, 700, "left", metricWidth - 28);
-    text(ctx, metric.note, x + 14, 787, 16, MUTED, 500, "left", metricWidth - 28);
+    const columnX = MARGIN + position * metricWidth;
+    if (position > 0) {
+      ctx.strokeStyle = "#e9e1d2";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(columnX, 722);
+      ctx.lineTo(columnX, 848);
+      ctx.stroke();
+    }
+    const x = columnX + 16;
+    text(ctx, metric.label, x, 740, 19, MUTED, 600);
+    text(ctx, metric.value, x, 796, metric.value.length > 7 ? 26 : 32, INK, 700, "left", metricWidth - 32);
+    text(ctx, metric.note, x, 834, 17, MUTED, 500, "left", metricWidth - 30);
   });
 
-  card(ctx, 64, 848, 952, 294);
-  text(ctx, "PE 与股债利差分位", 92, 892, 26, INK, 700);
-  text(ctx, "红色表示更贵，绿色表示更便宜", 988, 891, 17, MUTED, 500, "right");
+  card(ctx, MARGIN, 902, CONTENT, 280, 22);
+  text(ctx, "PE 与股债利差分位", 148, 948, 27, INK, 700);
+  text(ctx, "红色更贵 · 绿色更便宜", 932, 946, 18, MUTED, 500, "right");
 
-  drawPercentileRow(ctx, 92, 950, "PE 分位", [
+  drawPercentileRow(ctx, 148, 1008, "PE 分位", [
     ["1年", index.pePercentiles.oneYear],
     ["5年", index.pePercentiles.fiveYear],
     ["10年", index.pePercentiles.tenYear]
   ], false);
-  drawPercentileRow(ctx, 92, 1052, "股债利差分位", [
+  drawPercentileRow(ctx, 148, 1102, "股债利差分位", [
     ["1年", index.spreadPercentiles.oneYear],
     ["5年", index.spreadPercentiles.fiveYear],
     ["10年", index.spreadPercentiles.tenYear]
@@ -202,14 +224,14 @@ function paint(ctx: CanvasRenderingContext2D, index: RedIndexValuation, board: R
   const historyNote = index.tenYearComplete
     ? "10 年分位按完整十年区间计算"
     : `10 年分位按 ${day(index.historyStart)} 起全部可用历史计算`;
-  text(ctx, historyNote, 92, 1114, 17, MUTED, 500);
+  text(ctx, historyNote, 148, 1158, 18, MUTED, 500);
 
-  card(ctx, 64, 1170, 952, 226);
-  text(ctx, "52 周位置", 92, 1214, 26, INK, 700);
-  text(ctx, index.pricePosition == null ? "—" : `${index.pricePosition.toFixed(0)}%`, 988, 1218, 34, INK, 750, "right");
-  const rangeX = 92;
-  const rangeY = 1248;
-  const rangeW = 896;
+  card(ctx, MARGIN, 1214, CONTENT, 210, 22);
+  text(ctx, "52 周位置", 148, 1260, 27, INK, 700);
+  text(ctx, index.pricePosition == null ? "—" : `${index.pricePosition.toFixed(0)}%`, 932, 1264, 38, INK, 750, "right");
+  const rangeX = 148;
+  const rangeY = 1296;
+  const rangeW = 784;
   const gradient = ctx.createLinearGradient(rangeX, 0, rangeX + rangeW, 0);
   gradient.addColorStop(0, "#5ba983");
   gradient.addColorStop(0.5, "#c9a354");
@@ -221,47 +243,43 @@ function paint(ctx: CanvasRenderingContext2D, index: RedIndexValuation, board: R
   rounded(ctx, rangeMarker - 9, rangeY - 8, 18, 32, 5);
   ctx.fillStyle = INK;
   ctx.fill();
-  text(ctx, `低 ${number(index.low52w)}`, rangeX, 1301, 17, MUTED, 500);
-  text(ctx, `高 ${number(index.high52w)}`, rangeX + rangeW, 1301, 17, MUTED, 500, "right");
+  text(ctx, `低 ${number(index.low52w)}`, rangeX, 1342, 19, MUTED, 500);
+  text(ctx, `高 ${number(index.high52w)}`, rangeX + rangeW, 1342, 19, MUTED, 500, "right");
   const priceStats = [
     ["52 周涨幅", percent(index.return52w, true)],
     ["距 52 周高点", percent(index.drawdown52w)],
     ["年线偏离", percent(index.ma250Deviation, true)]
   ];
   priceStats.forEach(([label, value], position) => {
-    const x = 92 + position * 304;
-    text(ctx, label, x, 1349, 19, MUTED, 600);
-    text(ctx, value, x, 1380, 26, INK, 700);
+    const x = 148 + position * 272;
+    text(ctx, label, x, 1378, 19, MUTED, 600);
+    text(ctx, value, x, 1408, 28, INK, 700);
   });
 
-  drawTrend(ctx, index, 64, 1426, 952, 250);
+  drawTrend(ctx, index, MARGIN, 1456, CONTENT, 228);
 
-  text(ctx, "四指数温度", 92, 1713, 24, INK, 700);
-  const miniGap = 12;
-  const miniWidth = (952 - miniGap * 3) / 4;
+  text(ctx, "四指数温度", 148, 1724, 24, INK, 700);
+  const miniGap = 14;
+  const miniWidth = (CONTENT - miniGap * 3) / 4;
   board.indices.forEach((item, position) => {
-    const x = 64 + position * (miniWidth + miniGap);
+    const x = MARGIN + position * (miniWidth + miniGap);
     const itemTone = palette(item.temperature);
-    rounded(ctx, x, 1735, miniWidth, 92, 12);
+    rounded(ctx, x, 1742, miniWidth, 92, 14);
     ctx.fillStyle = item.code === index.code ? itemTone.soft : PAPER;
     ctx.fill();
     ctx.strokeStyle = item.code === index.code ? itemTone.strong : LINE;
-    ctx.lineWidth = item.code === index.code ? 3 : 2;
+    ctx.lineWidth = item.code === index.code ? 2.5 : 1.5;
     ctx.stroke();
-    text(ctx, item.name, x + 12, 1768, 18, INK, 650, "left", miniWidth - 24);
-    text(ctx, item.temperature == null ? "—" : item.temperature.toFixed(1), x + 12, 1810, 30, itemTone.strong, 750);
-    text(ctx, item.temperatureLabel, x + miniWidth - 12, 1810, 16, itemTone.strong, 600, "right");
+    text(ctx, item.name, x + 16, 1776, 19, INK, 650, "left", miniWidth - 32);
+    text(ctx, item.temperature == null ? "—" : item.temperature.toFixed(1), x + 16, 1816, 30, itemTone.strong, 750);
+    text(ctx, item.temperatureLabel, x + miniWidth - 16, 1816, 17, itemTone.strong, 600, "right");
   });
 
-  ctx.strokeStyle = LINE;
-  ctx.beginPath();
-  ctx.moveTo(64, 1850);
-  ctx.lineTo(1016, 1850);
-  ctx.stroke();
-  text(ctx, `数据来源：${board.source}`, 64, 1882, 16, MUTED, 500);
-  text(ctx, "仅作个人数据记录与研究，不构成投资建议。", 1016, 1882, 16, MUTED, 500, "right");
+  rule(ctx, MARGIN, 1848, CONTENT);
+  text(ctx, `数据来源：${board.source}`, MARGIN, 1874, 17, MUTED, 500);
+  text(ctx, "仅作个人数据记录与研究，不构成投资建议。", RIGHT, 1874, 17, MUTED, 500, "right");
   if (index.pb == null) {
-    text(ctx, "该指数 PB 暂无公开来源，温度按其余维度重新加权。", 64, 1908, 15, MUTED, 500, "left", 950);
+    text(ctx, "该指数 PB 暂无公开来源，温度按其余维度重新加权。", MARGIN, 1898, 16, MUTED, 500, "left", CONTENT);
   }
 }
 
@@ -273,17 +291,17 @@ function drawPercentileRow(
   values: [string, number | undefined][],
   inverse: boolean
 ) {
-  text(ctx, label, x, y + 6, 21, INK, 650);
+  text(ctx, label, x, y + 7, 22, INK, 650);
   values.forEach(([caption, value], position) => {
-    const left = x + 142 + position * 252;
-    const width = 210;
+    const left = x + 172 + position * 204;
+    const width = 176;
     const tone = palette(inverse ? 100 - (value ?? 50) : value);
-    text(ctx, caption, left, y - 4, 17, MUTED, 500);
-    text(ctx, percentile(value), left + width, y - 4, 20, INK, 700, "right");
-    rounded(ctx, left, y + 12, width, 9, 5);
+    text(ctx, caption, left, y - 5, 18, MUTED, 500);
+    text(ctx, percentile(value), left + width, y - 5, 21, INK, 700, "right");
+    rounded(ctx, left, y + 13, width, 10, 5);
     ctx.fillStyle = "#ece8df";
     ctx.fill();
-    rounded(ctx, left, y + 12, width * Math.min(100, Math.max(0, value ?? 0)) / 100, 9, 5);
+    rounded(ctx, left, y + 13, width * Math.min(100, Math.max(0, value ?? 0)) / 100, 10, 5);
     ctx.fillStyle = tone.strong;
     ctx.fill();
   });
@@ -298,23 +316,23 @@ function drawTrend(
   height: number
 ) {
   card(ctx, x, y, width, height);
-  text(ctx, "股债利差走势", x + 28, y + 44, 24, INK, 700);
+  text(ctx, "股债利差走势", x + 36, y + 46, 27, INK, 700);
   const values = index.history
     .filter((point) => point.spread != null)
     .map((point) => point.spread as number);
   if (values.length < 2) {
-    text(ctx, "历史数据暂未取得", x + 28, y + 112, 22, MUTED, 500);
+    text(ctx, "历史数据暂未取得", x + 36, y + 112, 22, MUTED, 500);
     return;
   }
   const current = values[values.length - 1];
-  text(ctx, `${current.toFixed(2)}pp`, x + width - 28, y + 48, 26, INK, 750, "right");
+  text(ctx, `${current.toFixed(2)}pp`, x + width - 36, y + 50, 27, INK, 750, "right");
   const min = Math.min(...values);
   const max = Math.max(...values);
   const span = Math.max(0.01, max - min);
-  const chartX = x + 28;
-  const chartY = y + 72;
-  const chartW = width - 56;
-  const chartH = height - 106;
+  const chartX = x + 92;
+  const chartY = y + 76;
+  const chartW = width - 128;
+  const chartH = height - 118;
   ctx.beginPath();
   values.forEach((value, position) => {
     const px = chartX + chartW * position / (values.length - 1);
@@ -330,10 +348,10 @@ function drawTrend(
   ctx.arc(chartX + chartW, chartY + chartH - (current - min) / span * chartH, 5, 0, Math.PI * 2);
   ctx.fillStyle = "#b77f25";
   ctx.fill();
-  text(ctx, day(index.history[0]?.day ?? ""), chartX, y + height - 14, 15, MUTED, 500);
-  text(ctx, day(index.asOf), chartX + chartW, y + height - 14, 15, MUTED, 500, "right");
-  text(ctx, max.toFixed(2), chartX, chartY + 4, 14, MUTED, 500);
-  text(ctx, min.toFixed(2), chartX, chartY + chartH - 3, 14, MUTED, 500);
+  text(ctx, day(index.history[0]?.day ?? ""), chartX, y + height - 14, 16, MUTED, 500);
+  text(ctx, day(index.asOf), chartX + chartW, y + height - 14, 16, MUTED, 500, "right");
+  text(ctx, max.toFixed(2), x + 78, chartY + 4, 16, MUTED, 500, "right");
+  text(ctx, min.toFixed(2), x + 78, chartY + chartH - 3, 16, MUTED, 500, "right");
 }
 
 export function redIndexPosterImageData(index: RedIndexValuation, board: RedIndexBoard): string {
