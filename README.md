@@ -29,7 +29,7 @@ Windows 10/11、macOS 桌面版与 Android 手机版，Tauri 2 + Rust + React。
 
 ## 下载与安装
 
-- 从 [GitHub Releases](https://github.com/JazZ301/FundDesk/releases/latest) 下载 macOS universal DMG 或 Windows x64 NSIS 安装包。
+- 国内从 [Gitee Releases](https://gitee.com/jzq301/fundDesk/releases) 下载 macOS universal DMG 或 Windows x64 NSIS 安装包；GitHub Releases 作为备用。
 - macOS 要求 12.0+；Windows 要求 10/11 x64（ARM64 通过系统模拟运行），首次安装可能需要联网下载 WebView2。
 - 当前 macOS 包为 ad-hoc 签名、未公证；Windows 包未做 Authenticode 签名。系统可能提示，请先核对 `SHA256SUMS.txt`。
 
