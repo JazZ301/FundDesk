@@ -156,3 +156,60 @@ jobs:
             gh release create "$GITHUB_REF_NAME" publish/* --draft --verify-tag --title "基金看板 $GITHUB_REF_NAME" --notes-file "$notes"
           fi
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+
+  gitee:
+    needs: [meta, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: release-*-${{ github.run_attempt }}
+          path: bundles
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Gitee publisher dependency
+        run: python3 -m pip install --quiet requests
+      - name: Mirror source and tag to Gitee
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          if [ -z "${GITEE_TOKEN:-}" ]; then
+            echo "::error::GITEE_TOKEN is not configured; Gitee mirror was not updated."
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add gitee "https://jzq301:${GITEE_TOKEN}@gitee.com/jzq301/fundDesk.git"
+          git push --force gitee HEAD:master
+          git push --force gitee "refs/tags/${GITHUB_REF_NAME}"
+      - name: Prepare Gitee assets
+        env:
+          RELEASE_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          notes="release-notes/${GITHUB_REF_NAME}.md"
+          python3 scripts/prepare-release.py "$RELEASE_VERSION" "$GITHUB_REPOSITORY" bundles publish "$notes"
+          mkdir -p gitee-assets
+          for file in publish/*; do
+            case "$file" in
+              *.json) ;;
+              *) cp "$file" gitee-assets/ ;;
+            esac
+          done
+      - name: Publish Gitee release
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          python3 scripts/publish-gitee-release.py \
+            --owner jzq301 \
+            --repo fundDesk \
+            --tag "$GITHUB_REF_NAME" \
+            --name "基金看板 $GITHUB_REF_NAME" \
+            --notes-file "release-notes/${GITHUB_REF_NAME}.md" \
+            --assets-dir gitee-assets \
+            --target-commitish master
