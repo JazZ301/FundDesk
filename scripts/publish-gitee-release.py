@@ -90,7 +90,8 @@ def main() -> int:
         release_id = release.get("id") or release.get("release_id")
         if not release_id:
             raise GiteeError("existing release has no id")
-        update = {key: value for key, value in payload.items() if key != "tag_name"}
+        # Gitee requires tag_name on PATCH for an existing release.
+        update = payload
         release = call("PATCH", f"/releases/{release_id}", json=update)
         print(f"updated Gitee release {args.tag}")
     else:
