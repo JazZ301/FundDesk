@@ -30,8 +30,8 @@ import UsageGuide from "./UsageGuide";
 import UpdatePanel, { ProjectLinks, useAppUpdater } from "./UpdatePanel";
 import alipayQr from "./assets/support-alipay.jpg";
 import wechatQr from "./assets/support-wechat.jpg";
-import communityQqQr from "./assets/community-qq.jpg";
-import communityWechatQr from "./assets/community-wechat.png";
+import communityQqQr from "./assets/community-qq.webp";
+import communityWechatQr from "./assets/community-wechat.webp";
 
 type Section = "all" | "holding" | "macd" | "red" | "market" | "futures" | "settings";
 type MarketReturnSection = Exclude<Section, "market" | "settings">;
@@ -216,6 +216,28 @@ function IndexStrip({
         ))}
       </div>
     </section>
+  );
+}
+
+function ShanghaiTicker({ indexRefresh }: { indexRefresh: IndexRefresh }) {
+  const quote = indexRefresh.quotes.find((item) => item.index === "sh000001");
+  const direction = quote ? tone(quote.rate) : "flat";
+  return (
+    <div
+      className={`index-ticker ${direction}`}
+      title={quote
+        ? `上证指数 · 行情时间 ${formatDataStamp(quote.timestamp)}`
+        : indexRefresh.failed ? "上证指数行情暂不可用" : "上证指数行情加载中"}
+    >
+      <span className="index-ticker-name">上证指数</span>
+      <strong>{quote ? formatMoney(quote.value) : "—"}</strong>
+      {quote && (
+        <span className="index-ticker-change">
+          <span>{formatSigned(quote.change)}</span>
+          <span>{formatPercent(quote.rate)}</span>
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -1518,7 +1540,7 @@ export default function App() {
       if (active) setIndexRefresh(event.payload);
     });
     void indexListener.then(() => {
-      if (active) return api.indices(false);
+      if (active) void api.indices(false);
     }).catch(() => {
       if (active) setIndexRefresh((latest) => ({ ...latest, failed: true, incomplete: false }));
     });
@@ -1745,6 +1767,7 @@ export default function App() {
             </p>
           </div>
           <div className="topbar-actions">
+            {showBoard && <ShanghaiTicker indexRefresh={indexRefresh} />}
             {showBoard && (
               <button className="ghost" onClick={() => void refresh()} disabled={refreshing}>
                 <Icon name="refresh" />{refreshing ? "刷新中…" : "刷新"}
@@ -1772,18 +1795,6 @@ export default function App() {
             ) : (
               <SummaryCards board={board} />
             )}
-            <IndexStrip
-              indexRefresh={indexRefresh}
-              refreshing={indicesRefreshing}
-              onRefresh={() => void refreshIndices()}
-              onSelect={(code) => {
-                rememberBoardScroll();
-                setReturnSection(section);
-                setSelectedIndex(code);
-                setIndexOpenedFromBoard(true);
-                setSection("market");
-              }}
-            />
             <FundTable
               board={board}
               rows={rows}

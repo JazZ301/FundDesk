@@ -53,8 +53,8 @@ export default function HoldingsDataImport({
         <p className="hint">截取支付宝、天天基金等 App 的基金持仓详情，把截图和模板提示词发给豆包等 AI。导入生成的表格前，核对份额和每份成本。</p>
         <div className="section-actions">
           <button type="button" className="ghost" disabled={busy} onClick={() => void run(async () => {
-            if (await api.saveHoldingsImportTemplate()) setNotice("AI 持仓导入模板已保存。");
-          })}>下载 AI 导入模板</button>
+            if (await api.copyHoldingsImportTemplate()) setNotice("AI 导入模板已复制，可直接粘贴给豆包等 AI。");
+          })}>复制 AI 导入模板</button>
           <button type="button" className="ghost" disabled={busy} onClick={() => void run(async () => {
             const text = await api.readHoldingsImportFile();
             if (text === null) return;

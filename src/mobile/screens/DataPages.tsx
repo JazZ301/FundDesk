@@ -2,11 +2,13 @@ import { useEffect, useMemo, useState } from "react";
 import {
   api,
   formatError,
+  isNative,
   type BoardBackupPreview,
   type RestorePoint
 } from "../../api";
 import { parseHoldingsImport } from "../../holdingsImport";
 import { useMobile } from "../context";
+import { MOBILE_REFRESH_SECONDS } from "../config";
 import {
   ActionRow,
   AppBar,
@@ -24,8 +26,8 @@ import {
 import { MOBILE_VERSION } from "./Me";
 import alipayQr from "../../assets/support-alipay.jpg";
 import wechatQr from "../../assets/support-wechat.jpg";
-import communityQqQr from "../../assets/community-qq.jpg";
-import communityWechatQr from "../../assets/community-wechat.png";
+import communityQqQr from "../../assets/community-qq.webp";
+import communityWechatQr from "../../assets/community-wechat.webp";
 
 type BusyAction = "full" | "portable" | "holdings" | "template" | "";
 
@@ -132,12 +134,12 @@ export function DataScreen() {
               <em>{busy === "holdings" ? "正在处理…" : "导出表格"}</em>
             </button>
             <button type="button" className="m-backup-card" disabled={Boolean(busy)} onClick={() => void run("template", async () => {
-              if (await api.saveHoldingsImportTemplate()) setNotice("AI 持仓导入模板已保存。");
+              if (await api.copyHoldingsImportTemplate()) setNotice("AI 导入模板已复制，可直接粘贴给豆包等 AI。");
             })}>
               <Icon name="guide" size={24} />
               <b>AI 导入模板</b>
-              <span>配合支付宝/天天基金截图</span>
-              <em>{busy === "template" ? "正在处理…" : "导出 TXT"}</em>
+              <span>复制提示词，配合支付宝/天天基金截图</span>
+              <em>{busy === "template" ? "正在处理…" : "复制到剪贴板"}</em>
             </button>
           </div>
 
@@ -199,7 +201,6 @@ export function DataScreen() {
     </Page>
   );
 }
-
 export function ImportScreen() {
   const { board, back, updateBoard, toast } = useMobile();
   const [text, setText] = useState("");
@@ -255,9 +256,9 @@ export function ImportScreen() {
           <Banner icon="info">表头必须为：基金代码、基金名称、持有份额、每份成本。字段用 Tab 分隔，缺失项填“-”。</Banner>
           <div className="m-button-row">
             <Button icon="folder" disabled={busy} onClick={() => void loadFile()}>选择持仓文件</Button>
-            <Button icon="guide" disabled={busy} onClick={() => void api.saveHoldingsImportTemplate().then((saved) => {
-              if (saved) toast("导入模板已保存");
-            }).catch((reason) => setError(formatError(reason)))}>保存模板</Button>
+            <Button icon="guide" disabled={busy} onClick={() => void api.copyHoldingsImportTemplate().then((copied) => {
+              if (copied) toast("导入模板已复制");
+            }).catch((reason) => setError(formatError(reason)))}>复制模板</Button>
           </div>
           <Card>
             <SectionTitle title="粘贴持仓文本" hint="也可从聊天记录直接粘贴" />
@@ -315,15 +316,14 @@ export function ImportScreen() {
 export function AppearanceScreen() {
   const { board, back, updateBoard, toast } = useMobile();
   const [theme, setTheme] = useState(board.settings.theme);
-  const [interval, setIntervalValue] = useState(board.settings.refreshInterval);
   const [busy, setBusy] = useState(false);
 
   const save = async () => {
     if (busy) return;
     setBusy(true);
     try {
-      updateBoard(await api.saveSettings(theme, interval));
-      toast("外观与刷新设置已保存");
+      updateBoard(await api.saveSettings(theme, board.settings.refreshInterval));
+      toast("外观设置已保存");
       back();
     } catch (reason) {
       toast(formatError(reason));
@@ -334,7 +334,7 @@ export function AppearanceScreen() {
 
   return (
     <Page>
-      <AppBar title="外观与刷新" onBack={back} compact />
+      <AppBar title="外观" onBack={back} compact />
       <div className="m-scroll">
         <div className="m-container">
           <Card>
@@ -354,17 +354,7 @@ export function AppearanceScreen() {
               <div className="m-theme-preview-card"><span /><b /><em /></div>
             </div>
           </Card>
-          <Card>
-            <SectionTitle title="前台刷新间隔" hint="只在 App 可见时刷新" />
-            <div className="m-interval-grid">
-              {[5, 10, 30, 60].map((seconds) => (
-                <button type="button" key={seconds} className={interval === seconds ? "active" : ""} onClick={() => setIntervalValue(seconds)}>
-                  <b>{seconds}</b><span>秒</span>
-                </button>
-              ))}
-            </div>
-            <Banner icon="timer">Android 后台会暂停刷新；回到前台后立即补拉一次。弱网时会保留上次数据并显示时间。</Banner>
-          </Card>
+          <Banner icon="timer">行情每 {MOBILE_REFRESH_SECONDS} 秒自动刷新，只在 App 可见时生效；后台会暂停，回到前台立即补拉。弱网或刚刷新过时会先显示缓存数据。</Banner>
           <Button variant="primary" block disabled={busy} onClick={() => void save()}>{busy ? "正在保存…" : "保存设置"}</Button>
         </div>
       </div>
@@ -418,7 +408,7 @@ export function AboutScreen() {
             <div className="m-about-mark"><Icon name="dashboard" size={30} /></div>
             <h2>基金看板 Android</h2>
             <p>版本 {MOBILE_VERSION} · Tauri 2 + Rust 内核</p>
-            <span>本地持仓管理 · 公开行情展示 · 不连接交易账户</span>
+            <span>持仓管理 · 公开行情展示 · 不连接交易账户</span>
           </Card>
           <Card>
             <SectionTitle title="检查更新" hint="从 GitHub Releases 获取版本信息" />
@@ -465,8 +455,10 @@ export function DisclaimerScreen() {
           <p>基金看板是本地持仓记录和公开数据展示工具，不构成投资建议，不提供交易、开户、申购赎回、荐股、代客理财或收益承诺。</p>
           <h2>行情与估值</h2>
           <p>净值、盘中估算、指数、期货、板块与资金流来自公开接口，可能延迟、缺失或出现错误。盘中估算不是官方净值，也不能作为成交依据。</p>
-          <h2>本地数据</h2>
-          <p>持仓和设置只保存在本机，不上传账号或持仓。导出备份、图片和分享文件可能包含个人持仓信息，请自行确认接收对象。</p>
+          <h2>{isNative ? "本地数据" : "数据与隐私"}</h2>
+          <p>{isNative
+            ? "持仓和设置只保存在本机，不上传账号或持仓。导出备份、图片和分享文件可能包含个人持仓信息，请自行确认接收对象。"
+            : "网页版持仓和设置保存在当前服务实例，不接入交易账户；导出备份、图片和分享文件可能包含个人持仓信息，请自行确认接收对象。"}</p>
           <h2>投资风险</h2>
           <p>基金和期货均存在本金损失风险。历史表现、温度、MACD 适配度和红利估值不预示未来收益，任何操作决定均由用户自行承担。</p>
           <h2>数据来源与商标</h2>
@@ -574,40 +566,6 @@ export function GuideScreen() {
             <Button variant="primary" onClick={() => push({ kind: "add-fund" })}>添加第一只基金</Button>
             <Button onClick={() => push({ kind: "data" })}>数据与备份</Button>
           </div>
-        </div>
-      </div>
-    </Page>
-  );
-}
-
-export function WidgetScreen() {
-  const { back, board, indices } = useMobile();
-  const shanghai = indices.quotes.find((quote) => quote.index === "sh000001");
-  return (
-    <Page>
-      <AppBar title="桌面小组件" subtitle="PC 菜单栏的 Android 等价入口" onBack={back} compact />
-      <div className="m-scroll">
-        <div className="m-container">
-          <section className="m-widget-preview">
-            <div className="m-widget-head"><b><Icon name="dashboard" size={15} />基金看板</b><span>上证</span></div>
-            <strong>{shanghai ? shanghai.value.toFixed(2) : "—"}</strong>
-            <div>
-              <span>涨跌 <b className={shanghai ? (shanghai.rate > 0 ? "up" : shanghai.rate < 0 ? "down" : "") : ""}>{shanghai ? `${shanghai.rate > 0 ? "+" : ""}${shanghai.rate.toFixed(2)}%` : "—"}</b></span>
-              <span>当日收益 <b>{board.summary.dayProfit == null ? "—" : `¥${board.summary.dayProfit > 0 ? "+" : ""}${board.summary.dayProfit.toFixed(2)}`}</b></span>
-            </div>
-            <small>{shanghai?.timestamp.slice(5, 16) ?? "等待行情"} · 系统刷新受 Android 电量策略限制</small>
-          </section>
-          <Banner icon="widget">PC 菜单栏常驻无法在 Android 等价实现。首版小组件展示上证点数、涨跌幅和当日收益，不承诺秒级实时。</Banner>
-          <Card>
-            <SectionTitle title="使用方式" />
-            <ol className="m-widget-steps">
-              <li>在 Android 桌面长按空白处。</li>
-              <li>选择「小组件」或「卡片」。</li>
-              <li>找到「基金看板」并拖到桌面。</li>
-              <li>在 App 内刷新后，小组件会在系统下次允许刷新时更新。</li>
-            </ol>
-          </Card>
-          <Banner tone="warn">如果系统没有显示小组件，请确认安装的是支持小组件的最新 Android 包，并允许后台刷新。</Banner>
         </div>
       </div>
     </Page>

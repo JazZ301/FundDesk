@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { api, formatError } from "../../api";
+import { api, formatError, isNative } from "../../api";
 import { useMobile } from "../context";
+import { MOBILE_REFRESH_SECONDS } from "../config";
 import {
   ActionRow,
   AppBar,
@@ -31,7 +32,7 @@ export default function MeScreen() {
       } else if (kind === "holdings") {
         if (await api.exportHoldingsBackup()) toast("持仓 TSV 已保存。");
       } else {
-        if (await api.saveHoldingsImportTemplate()) toast("AI 持仓导入模板已保存。");
+        if (await api.copyHoldingsImportTemplate()) toast("AI 导入模板已复制，可直接粘贴给豆包等 AI。");
       }
     } catch (reason) {
       setError(formatError(reason));
@@ -44,7 +45,7 @@ export default function MeScreen() {
     <Page className="m-me-page">
       <AppBar
         title="我的"
-        subtitle="本地数据与偏好"
+        subtitle={isNative ? "本地数据与偏好" : "账号数据与偏好"}
         actions={<IconButton icon="guide" label="使用向导" onClick={() => push({ kind: "guide" })} />}
       />
       <div className="m-scroll">
@@ -53,7 +54,7 @@ export default function MeScreen() {
             <div className="m-brand-mark"><Icon name="dashboard" size={28} /></div>
             <div>
               <h2>基金看板</h2>
-              <p>Android 版 · 数据只保存在本机</p>
+              <p>{isNative ? "Android 版 · 数据只保存在本机" : "网页版 · 数据保存在当前实例"}</p>
             </div>
             <span className="m-version">v{MOBILE_VERSION}</span>
           </section>
@@ -79,7 +80,7 @@ export default function MeScreen() {
           </div>
           <Card className="m-data-card" onClick={() => push({ kind: "data" })}>
             <div className="m-data-card-head">
-              <span><Icon name="cloud" size={18} />本机数据</span>
+              <span><Icon name="cloud" size={18} />{isNative ? "本机数据" : "数据目录"}</span>
               <Icon name="next" size={16} />
             </div>
             <strong>{board.dataDir}</strong>
@@ -88,10 +89,9 @@ export default function MeScreen() {
 
           <SectionTitle title="设置与帮助" />
           <div className="m-settings-group">
-            <ActionRow icon="widget" title="桌面小组件" subtitle="上证、涨跌幅与当日收益" onClick={() => push({ kind: "widget" })} />
-            <ActionRow icon="theme" title="外观与刷新" subtitle={`当前 ${board.settings.theme === "system" ? "跟随系统" : board.settings.theme === "dark" ? "深色" : "浅色"} · ${board.settings.refreshInterval} 秒`} onClick={() => push({ kind: "appearance" })} />
+            <ActionRow icon="theme" title="外观" subtitle={`当前 ${board.settings.theme === "system" ? "跟随系统" : board.settings.theme === "dark" ? "深色" : "浅色"} · 行情 ${MOBILE_REFRESH_SECONDS} 秒刷新`} onClick={() => push({ kind: "appearance" })} />
             <ActionRow icon="guide" title="使用向导" subtitle="添加基金、导入持仓、了解估算" onClick={() => push({ kind: "guide" })} />
-            <ActionRow icon="info" title="关于与更新" subtitle={`版本 ${MOBILE_VERSION} · Android 版`} onClick={() => push({ kind: "about" })} />
+            <ActionRow icon="info" title="关于与更新" subtitle={`版本 ${MOBILE_VERSION} · ${isNative ? "Android 版" : "网页版"}`} onClick={() => push({ kind: "about" })} />
             <ActionRow icon="shield" title="免责声明与数据来源" onClick={() => push({ kind: "disclaimer" })} />
           </div>
 

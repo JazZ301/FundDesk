@@ -21,3 +21,20 @@ research-v1/
 
 # 项目本地数据（记忆、缓存），不入库
 .workbuddy/
+
+# 服务器密钥与本地运维配置，禁止入库
+secrets.env
+mail.env
+alert.env
+db.cnf
+token.txt
+__pycache__/
+scripts/__pycache__/
+
+# 私有交接文档，不进入公开仓库
+AI_HANDOFF.md
+
+# 加密备份私钥，禁止入库
+*.pem
+*.key
+.funddesk-backup/

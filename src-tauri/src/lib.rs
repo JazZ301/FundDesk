@@ -1,7 +1,7 @@
 #[cfg(desktop)]
 mod red_index_poster;
-mod service;
-mod temperature;
+pub use funddesk_service as service;
+pub use funddesk_service::temperature;
 #[cfg(desktop)]
 mod temperature_card;
 #[cfg(target_os = "macos")]
@@ -422,19 +422,6 @@ fn restore_restore_point(app: AppHandle, id: String) -> Result<BoardView, String
     Ok(view)
 }
 
-#[cfg(mobile)]
-#[tauri::command]
-fn refresh_android_widget(state: State<'_, AppState>) -> Result<(), String> {
-    let snapshot = service::widget_snapshot(&state);
-    let directory = state.storage.directory();
-    std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-    let path = directory.join("widget.json");
-    let temp = path.with_extension("json.tmp");
-    let data = serde_json::to_vec_pretty(&snapshot).map_err(|error| error.to_string())?;
-    std::fs::write(&temp, data).map_err(|error| error.to_string())?;
-    std::fs::rename(temp, path).map_err(|error| error.to_string())
-}
-
 #[tauri::command]
 fn restore_board_backup(app: AppHandle, text: String) -> Result<BoardView, String> {
     if text.len() as u64 > MAX_BOARD_BACKUP_BYTES {
@@ -467,18 +454,6 @@ fn open_data_directory(state: State<'_, AppState>) -> Result<(), String> {
     let path = state.storage.directory();
     std::fs::create_dir_all(path).map_err(|error| error.to_string())?;
     tauri_plugin_opener::open_path(path, None::<&str>).map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-async fn save_holdings_import_template(window: tauri::WebviewWindow) -> Result<bool, String> {
-    save_holdings_text(
-        window,
-        "保存 AI 持仓导入模板",
-        "基金看板-AI持仓导入模板.txt".to_string(),
-        "txt",
-        include_str!("../../src/holdings-import-template.txt").to_string(),
-    )
-    .await
 }
 
 #[tauri::command]
@@ -1186,7 +1161,6 @@ pub fn run() {
         remove_fund,
         set_holding,
         read_holdings_import_file,
-        save_holdings_import_template,
         export_holdings_backup,
         read_board_backup,
         export_board_backup,
@@ -1241,7 +1215,6 @@ pub fn run() {
         remove_fund,
         set_holding,
         read_holdings_import_file,
-        save_holdings_import_template,
         export_holdings_backup,
         read_board_backup,
         export_board_backup,
@@ -1259,7 +1232,6 @@ pub fn run() {
         move_detail_tab,
         fund_detail,
         fund_temperature,
-        refresh_android_widget,
         save_mobile_image,
         stock_history,
         fund_disclosure,

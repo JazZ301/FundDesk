@@ -20,8 +20,7 @@ export type Route =
   | { kind: "disclaimer" }
   | { kind: "community" }
   | { kind: "support" }
-  | { kind: "guide" }
-  | { kind: "widget" };
+  | { kind: "guide" };
 
 export type MobileContextValue = {
   board: BoardView;

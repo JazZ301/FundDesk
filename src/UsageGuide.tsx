@@ -32,8 +32,8 @@ export default function UsageGuide({
     savingTemplate.current = true;
     setTemplateStatus("saving");
     try {
-      const saved = await api.saveHoldingsImportTemplate();
-      setTemplateStatus(saved ? "saved" : "idle");
+      const copied = await api.copyHoldingsImportTemplate();
+      setTemplateStatus(copied ? "saved" : "error");
     } catch {
       setTemplateStatus("error");
     } finally {
@@ -88,12 +88,12 @@ export default function UsageGuide({
               <p>在<strong className="guide-app-name">支付宝、天天基金</strong>等 App 打开基金持仓详情，截下持有份额和成本单价。</p>
               <p>
                 <button type="button" className="guide-template-link" aria-disabled={templateStatus === "saving"}
-                  onClick={() => void saveTemplate()}>下载 AI 导入模板</button>
-                ，把模板里的提示词和截图发给豆包等 AI 生成表格。
+                  onClick={() => void saveTemplate()}>复制 AI 导入模板</button>
+                ，把复制的提示词和截图发给豆包等 AI 生成表格。
               </p>
               <p className="guide-template-status" role="status">
-                {templateStatus === "saved" && "模板已保存。"}
-                {templateStatus === "error" && "模板保存失败，请重试。"}
+                {templateStatus === "saved" && "模板已复制，可直接粘贴。"}
+                {templateStatus === "error" && "模板复制失败，请重试。"}
               </p>
             </li>
             <li>

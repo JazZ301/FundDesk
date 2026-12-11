@@ -1,6 +1,6 @@
 [package]
 name = "funddesk"
-version = "1.0.36"
+version = "1.0.37"
 description = "FundDesk（基金看板）"
 edition = "2021"
 license = "MIT"
@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 base64 = "0.22"
 chrono = "0.4"
 funddesk-core = { path = "../crates/core" }
+funddesk-service = { path = "../crates/service" }
 rust_decimal = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

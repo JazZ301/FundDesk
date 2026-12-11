@@ -48,7 +48,7 @@ impl ResearchCache {
         };
         let bytes = serde_json::to_vec(&cached)?;
         let path = self.path(key);
-        let temp = path.with_extension("json.tmp");
+        let temp = path.with_extension(format!("json.{}.tmp", uuid::Uuid::new_v4().simple()));
         fs::write(&temp, bytes)?;
         fs::rename(&temp, path)
     }

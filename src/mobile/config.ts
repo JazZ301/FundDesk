@@ -1,0 +1,3 @@
+export const MOBILE_REFRESH_SECONDS = 15;
+
+export const MOBILE_MIN_REFRESH_GAP_MS = 10_000;

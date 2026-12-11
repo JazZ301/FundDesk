@@ -389,7 +389,7 @@ pub struct StockQuote {
     pub time: SwiftDate,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EtfQuote {
     /// 二级市场涨跌幅（%），用于 IOPV 缺失时兜底。
     pub rate: Decimal,
@@ -2234,7 +2234,7 @@ pub fn decode_sectors(
     Ok(entries)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SinaSnapshot {
     pub nav: Option<Nav>,
     pub estimate: Option<Estimate>,
