@@ -42,10 +42,7 @@ function percentile(value?: number): string {
 function number(value?: number, digits = 2): string {
   return value == null || !Number.isFinite(value)
     ? "—"
-    : value.toLocaleString("zh-CN", {
-      minimumFractionDigits: digits,
-      maximumFractionDigits: digits
-    });
+    : value.toFixed(digits);
 }
 
 function rounded(

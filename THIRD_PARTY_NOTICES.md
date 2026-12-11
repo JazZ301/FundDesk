@@ -17,6 +17,8 @@ This project uses third-party software. This file is a summary, not a replacemen
 
 The Rust dependency graph is predominantly MIT, Apache-2.0, BSD, ISC, Zlib, Unicode-3.0 and MPL-2.0. MPL-2.0 components identified in `Cargo.lock` include `cssparser`, `cssparser-macros`, `dtoa-short`, `option-ext`, `selectors`; their source is available from crates.io and the corresponding upstream repositories.
 
+The web account service additionally uses `argon2` (MIT OR Apache-2.0), `hmac` (MIT OR Apache-2.0), `flate2` (MIT OR Apache-2.0) and `rand` (MIT OR Apache-2.0).
+
 No GPL-only dependency was identified in the locked dependency graph on 2026-11-27. `r-efi` is offered under MIT OR Apache-2.0 OR LGPL-2.1-or-later; this project relies on the permissive options.
 
 The temperature-card video export adds the following multimedia dependencies:

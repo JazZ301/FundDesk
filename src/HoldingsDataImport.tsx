@@ -160,7 +160,7 @@ export default function HoldingsDataImport({
       </section>
       <section className="settings-card holdings-transfer" aria-labelledby="board-backup-title">
         <h3 id="board-backup-title"><span className="settings-icon">{icon}</span>看板完整备份</h3>
-        <p className="hint">保存自选、持仓、分组、看板设置和基金快照。恢复前将保存当前看板的恢复点。</p>
+        <p className="hint">保存自选、持仓、分组、看板设置和基金快照。当前看板有数据时，恢复前会保存恢复点。</p>
         <div className="section-actions">
           <button type="button" className="ghost" disabled={busy} onClick={() => void run(async () => {
             if (await api.exportBoardBackup()) setNotice("完整备份已保存。");

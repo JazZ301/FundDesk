@@ -2,10 +2,12 @@ import { listen } from "@tauri-apps/api/event";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
+  authApi,
   formatError,
   isNative,
   type BoardView,
-  type IndexRefresh
+  type IndexRefresh,
+  type SyncStatus
 } from "../api";
 import {
   MobileContext,
@@ -13,6 +15,7 @@ import {
   type Route,
   type TabId
 } from "./context";
+import { useOptionalAuth } from "./auth";
 import { Icon, Page, Spinner } from "./ui";
 import DashboardScreen from "./screens/Dashboard";
 import MeScreen from "./screens/Me";
@@ -26,7 +29,12 @@ import {
   ImportScreen,
   SupportScreen
 } from "./screens/DataPages";
-import { readMobileCache, writeMobileCache } from "./cache";
+import {
+  cacheScope,
+  readMobileCache,
+  writeDraft,
+  writeMobileCache
+} from "./cache";
 import { MOBILE_MIN_REFRESH_GAP_MS, MOBILE_REFRESH_SECONDS } from "./config";
 import "./mobile.css";
 
@@ -61,6 +69,13 @@ const EMPTY_INDICES: IndexRefresh = {
   failed: false,
   incomplete: false
 };
+
+function syncEpoch(sync: SyncStatus | null | undefined): number {
+  if (sync?.syncedAtUnix) return sync.syncedAtUnix * 1000;
+  if (!sync?.syncedAt) return 0;
+  const parsed = Date.parse(sync.syncedAt.replace(" ", "T"));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
 
 const TABS: { id: TabId; label: string; icon: string }[] = [
   { id: "dashboard", label: "看板", icon: "dashboard" },
@@ -116,7 +131,9 @@ function LoadingSplash({ text = "正在打开基金看板…" }: { text?: string
 }
 
 export default function MobileApp() {
-  const [cachedSnapshot] = useState(() => readMobileCache());
+  const auth = useOptionalAuth();
+  const scope = cacheScope(auth?.user.id);
+  const [cachedSnapshot] = useState(() => readMobileCache(scope));
   const [board, setBoard] = useState<BoardView | null>(cachedSnapshot?.board ?? null);
   const [indices, setIndices] = useState<IndexRefresh>(cachedSnapshot?.indices ?? EMPTY_INDICES);
   const [loading, setLoading] = useState(!cachedSnapshot?.board);
@@ -133,6 +150,7 @@ export default function MobileApp() {
   const refreshBusy = useRef(false);
   const lastAttemptAt = useRef(cachedSnapshot?.syncedAt ?? 0);
   const toastTimer = useRef<number | undefined>(undefined);
+  const draftTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     routesRef.current = routes;
@@ -159,11 +177,11 @@ export default function MobileApp() {
   }, []);
 
   const selectTab = useCallback((tab: TabId) => {
-    const next: Route[] = [{ kind: "tab", tab }];
-    setRoutes(next);
     localStorage.setItem("funddesk.mobile.tab", tab);
-    window.history.replaceState({ funddeskDepth: 1 }, "");
-  }, []);
+    const current = routesRef.current[routesRef.current.length - 1];
+    if (current?.kind === "tab" && current.tab === tab) return;
+    push({ kind: "tab", tab });
+  }, [push]);
 
   const refresh = useCallback(async (options?: { silent?: boolean }) => {
     if (refreshBusy.current) return;
@@ -181,14 +199,21 @@ export default function MobileApp() {
       setError("");
       const latestIndices = await api.indices(false);
       if (latestIndices) setIndices(latestIndices);
-      writeMobileCache(latest.board, latestIndices ?? null, Date.now());
+      const syncedAt = syncEpoch(auth?.sync);
+      writeMobileCache(
+        scope,
+        latest.board,
+        latestIndices ?? null,
+        Number.isFinite(syncedAt) ? syncedAt : 0,
+        auth?.sync.version ?? 0
+      );
     } catch (reason) {
       setError(formatError(reason));
     } finally {
       refreshBusy.current = false;
       setRefreshing(false);
     }
-  }, [toast]);
+  }, [auth?.sync.version, scope, toast]);
 
   useEffect(() => {
     window.history.replaceState({ funddeskDepth: routesRef.current.length }, "");
@@ -272,10 +297,47 @@ export default function MobileApp() {
   }, [refresh]);
 
   useEffect(() => {
-    if (board) writeMobileCache(board, indices);
-  }, [board, indices]);
+    if (!board) return;
+    const syncedAt = syncEpoch(auth?.sync);
+    writeMobileCache(
+      scope,
+      board,
+      indices,
+      Number.isFinite(syncedAt) ? syncedAt : 0,
+      auth?.sync.version ?? 0
+    );
+  }, [auth?.sync.syncedAt, auth?.sync.syncedAtUnix, auth?.sync.version, board, indices, scope]);
 
-  useEffect(() => () => window.clearTimeout(toastTimer.current), []);
+  useEffect(() => {
+    if (isNative || !auth?.user.id) return;
+    const schedule = () => {
+      auth.markDirty();
+      window.clearTimeout(draftTimer.current);
+      draftTimer.current = window.setTimeout(() => {
+        void authApi.syncDraft()
+          .then((draft) => {
+            writeDraft({
+              userId: auth.user.id,
+              savedAt: Date.now(),
+              version: draft.version,
+              funds: draft.funds,
+              text: draft.text
+            });
+          })
+          .catch(() => undefined);
+      }, 1200);
+    };
+    window.addEventListener("funddesk:dirty", schedule);
+    return () => {
+      window.removeEventListener("funddesk:dirty", schedule);
+      window.clearTimeout(draftTimer.current);
+    };
+  }, [auth?.user.id]);
+
+  useEffect(() => () => {
+    window.clearTimeout(toastTimer.current);
+    window.clearTimeout(draftTimer.current);
+  }, []);
 
   const current = routes[routes.length - 1] ?? { kind: "tab", tab: "dashboard" } as Route;
   const tab = current.kind === "tab" ? current.tab : null;

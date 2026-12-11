@@ -319,15 +319,15 @@ export default function MarketCenter({
                   </div>
                   <div className="market-stat">
                     <span>上涨</span>
-                    <strong className="up">{breadth?.advancing?.toLocaleString("zh-CN") ?? "—"}</strong>
+                    <strong className="up">{formatMoney(breadth?.advancing, 0)}</strong>
                   </div>
                   <div className="market-stat">
                     <span>平盘</span>
-                    <strong>{breadth?.flat?.toLocaleString("zh-CN") ?? "—"}</strong>
+                    <strong>{formatMoney(breadth?.flat, 0)}</strong>
                   </div>
                   <div className="market-stat">
                     <span>下跌</span>
-                    <strong className="down">{breadth?.declining?.toLocaleString("zh-CN") ?? "—"}</strong>
+                    <strong className="down">{formatMoney(breadth?.declining, 0)}</strong>
                   </div>
                 </div>
                 {breadth && (

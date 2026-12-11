@@ -5,64 +5,274 @@ import holdingsImportTemplate from "./holdings-import-template.txt?raw";
 export const isNative =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-let webToken = (() => {
-  if (typeof window === "undefined") return "";
-  const fromUrl = new URLSearchParams(window.location.search).get("token") ?? "";
-  if (fromUrl) {
-    window.localStorage.setItem("funddesk.webToken", fromUrl);
-    const clean = new URL(window.location.href);
-    clean.searchParams.delete("token");
-    window.history.replaceState({}, "", `${clean.pathname}${clean.search}${clean.hash}`);
-    return fromUrl;
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  captchaRequired: boolean;
+
+  constructor(message: string, status: number, code = "", captchaRequired = false) {
+    super(message);
+    this.name = "Error";
+    this.status = status;
+    this.code = code;
+    this.captchaRequired = captchaRequired;
   }
-  return window.localStorage.getItem("funddesk.webToken") ?? "";
-})();
-
-let sessionPromise: Promise<string> | null = null;
-
-async function requestSession(): Promise<string> {
-  const response = await fetch("/api/session", { method: "POST" });
-  const text = await response.text();
-  if (!response.ok) throw new Error(text || `创建会话失败（${response.status}）`);
-  const data = JSON.parse(text) as { token?: string };
-  if (!data.token) throw new Error("会话响应缺少令牌");
-  webToken = data.token;
-  window.localStorage.setItem("funddesk.webToken", webToken);
-  return webToken;
 }
 
-async function ensureToken(): Promise<string> {
-  if (isNative) return "";
-  if (webToken) return webToken;
-  if (!sessionPromise) {
-    sessionPromise = requestSession().finally(() => {
-      sessionPromise = null;
-    });
+if (typeof window !== "undefined") {
+  const url = new URL(window.location.href);
+  if (url.searchParams.has("token")) {
+    url.searchParams.delete("token");
+    window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
   }
-  return sessionPromise;
+  window.localStorage.removeItem("funddesk.webToken");
+}
+
+const MUTATING_COMMANDS = new Set([
+  "add_fund",
+  "remove_fund",
+  "set_holding",
+  "save_settings",
+  "save_menu_bar",
+  "save_visible_columns",
+  "reorder_columns",
+  "move_fund",
+  "set_groups",
+  "move_detail_tab",
+  "import_holdings",
+  "restore_restore_point",
+  "restore_board_backup",
+  "add_futures",
+  "remove_futures",
+  "reorder_futures"
+]);
+
+const DEVICE_ID_KEY = "funddesk.device.id.v1";
+const DEVICE_COOKIE = "fd_device";
+const DEVICE_ID_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/;
+
+function readCookie(name: string): string {
+  if (typeof document === "undefined") return "";
+  const prefix = `${name}=`;
+  for (const part of document.cookie.split(";")) {
+    const item = part.trim();
+    if (!item.startsWith(prefix)) continue;
+    try {
+      return decodeURIComponent(item.slice(prefix.length));
+    } catch {
+      return "";
+    }
+  }
+  return "";
+}
+
+function writeCookie(name: string, value: string) {
+  if (typeof document === "undefined") return;
+  const secure = window.location.protocol === "https:" ? "; Secure" : "";
+  document.cookie = `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=63072000; SameSite=Lax${secure}`;
+}
+
+function createDeviceId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+}
+
+export function getDeviceId(): string {
+  if (typeof window === "undefined") return "";
+  let stored = "";
+  try {
+    stored = window.localStorage.getItem(DEVICE_ID_KEY) ?? "";
+  } catch {
+    stored = "";
+  }
+  const cookie = readCookie(DEVICE_COOKIE);
+  let value = DEVICE_ID_PATTERN.test(stored) ? stored : "";
+  if (!value && DEVICE_ID_PATTERN.test(cookie)) value = cookie;
+  if (!value) value = createDeviceId();
+  if (value !== stored) {
+    try {
+      window.localStorage.setItem(DEVICE_ID_KEY, value);
+    } catch {
+      // 隐私模式下可能禁止 localStorage，Cookie 仍然可以保持标识。
+    }
+  }
+  if (cookie !== value) writeCookie(DEVICE_COOKIE, value);
+  return value;
+}
+
+type UserAgentDataLike = {
+  platform?: string;
+  getHighEntropyValues?: (hints: string[]) => Promise<{
+    model?: string;
+    platformVersion?: string;
+  }>;
+};
+
+type DetectedDevice = {
+  model: string;
+  osName: string;
+  osVersion: string;
+};
+
+let cachedDeviceHeaders: Record<string, string> | null = null;
+
+function headerSafe(value: string, maxLength = 80): string {
+  return value.replace(/[^\x20-\x7e]/g, "").trim().slice(0, maxLength);
+}
+
+function detectWebDevice(): DetectedDevice {
+  if (typeof navigator === "undefined") {
+    return { model: "", osName: "", osVersion: "" };
+  }
+  const ua = navigator.userAgent || "";
+  if (/iPhone/i.test(ua) || /iPad/i.test(ua)) {
+    const model = /iPad/i.test(ua) ? "iPad" : "iPhone";
+    const version = ua.match(/(?:iPhone|iPad).*?OS\s+([\d_]+)/i)?.[1]?.replace(/_/g, ".") ?? "";
+    return { model, osName: "iOS", osVersion: version };
+  }
+  const android = ua.match(/Android\s+([\d.]+)(?:;\s*([^;)]+?)(?:\s+Build\/|\)))/i);
+  if (android) {
+    const rawModel = (android[2] ?? "").trim();
+    const model = /^(K|wv|wv.*)$/i.test(rawModel) ? "" : rawModel;
+    return { model, osName: "Android", osVersion: android[1] ?? "" };
+  }
+  const windows = ua.match(/Windows NT\s+([\d.]+)/i);
+  if (windows) {
+    return { model: "PC", osName: "Windows", osVersion: windows[1] ?? "" };
+  }
+  const mac = ua.match(/Mac OS X\s+([\d_]+)/i);
+  if (mac) {
+    return {
+      model: "Mac",
+      osName: "macOS",
+      osVersion: (mac[1] ?? "").replace(/_/g, ".")
+    };
+  }
+  if (/Linux/i.test(ua)) {
+    return { model: "Linux", osName: "Linux", osVersion: "" };
+  }
+  return { model: "", osName: "", osVersion: "" };
+}
+
+function getDeviceInfoHeaders(): Record<string, string> {
+  if (typeof navigator === "undefined") return {};
+  if (cachedDeviceHeaders) return cachedDeviceHeaders;
+  const detected = detectWebDevice();
+  const headers: Record<string, string> = { "X-App-Version": "web" };
+  if (detected.model) headers["X-Device-Model"] = headerSafe(detected.model);
+  if (detected.osName) headers["X-OS-Name"] = headerSafe(detected.osName, 32);
+  if (detected.osVersion) headers["X-OS-Version"] = headerSafe(detected.osVersion, 32);
+  cachedDeviceHeaders = headers;
+  const userAgentData = (navigator as Navigator & { userAgentData?: UserAgentDataLike })
+    .userAgentData;
+  if (userAgentData?.getHighEntropyValues) {
+    void userAgentData
+      .getHighEntropyValues(["model", "platformVersion"])
+      .then((values) => {
+        if (values.model) {
+          const model = headerSafe(values.model);
+          if (model) headers["X-Device-Model"] = model;
+        }
+        if (values.platformVersion && headers["X-OS-Name"] === "Android") {
+          const version = headerSafe(values.platformVersion, 32);
+          if (version) headers["X-OS-Version"] = version;
+        }
+      })
+      .catch(() => {
+        // 浏览器不允许读取高熵设备信息时，继续使用 UA 中的近似值。
+      });
+  }
+  return headers;
+}
+
+function notifyUnauthorized(message?: string) {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent("funddesk:unauthorized", {
+      detail: message ? { message } : undefined
+    })
+  );
+}
+
+function handleForbidden(text: string) {
+  if (text.includes("账号已停用") || text.includes("设备已被停用")) {
+    notifyUnauthorized(text);
+  }
 }
 
 async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (isNative) return tauriInvoke<T>(cmd, args);
   const body = JSON.stringify({ cmd, args: args ?? {} });
-  const send = (token: string) =>
-    fetch("/api/invoke", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { "x-funddesk-token": token } : {})
-      },
-      body
-    });
-  let response = await send(await ensureToken());
-  if (response.status === 401 && !isNative) {
-    window.localStorage.removeItem("funddesk.webToken");
-    webToken = "";
-    response = await send(await ensureToken());
-  }
+  const response = await fetch("/api/invoke", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Requested-With": "FundDesk",
+      "X-Device-Id": getDeviceId(),
+      ...getDeviceInfoHeaders()
+    },
+    body
+  });
   const text = await response.text();
-  if (!response.ok) throw new Error(text || `请求失败（${response.status}）`);
+  if (!response.ok) {
+    if (response.status === 401) notifyUnauthorized();
+    if (response.status === 403) {
+      if (text.includes("修改密码")) {
+        window.dispatchEvent(new Event("funddesk:password-change"));
+      } else {
+        handleForbidden(text);
+      }
+    }
+    throw new ApiError(text || `请求失败（${response.status}）`, response.status);
+  }
+  if (MUTATING_COMMANDS.has(cmd)) {
+    window.dispatchEvent(new Event("funddesk:dirty"));
+  }
   return (text ? JSON.parse(text) : undefined) as T;
+}
+
+async function webRequest<T>(
+  path: string,
+  init: RequestInit = {}
+): Promise<T> {
+  const response = await fetch(path, {
+    ...init,
+    credentials: "same-origin",
+    headers: {
+      "X-Requested-With": "FundDesk",
+      "X-Device-Id": getDeviceId(),
+      ...getDeviceInfoHeaders(),
+      ...(init.body ? { "Content-Type": "application/json" } : {}),
+      ...(init.headers ?? {})
+    }
+  });
+  const text = await response.text();
+  let data: Record<string, unknown> = {};
+  if (text) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      data = { message: text };
+    }
+  }
+  if (!response.ok) {
+    if (response.status === 401) notifyUnauthorized();
+    if (response.status === 403) handleForbidden(String(data.message || text));
+    throw new ApiError(
+      String(data.message || `请求失败（${response.status}）`),
+      response.status,
+      String(data.code || ""),
+      Boolean(data.captchaRequired)
+    );
+  }
+  return data as T;
 }
 
 function downloadBlob(filename: string, blob: Blob) {
@@ -688,9 +898,104 @@ export type IndexRefresh = {
   incomplete: boolean;
 };
 
+export type AuthUser = {
+  id: number;
+  phoneMasked: string;
+  mustChangePassword: boolean;
+  status: number;
+  createdAt: string;
+  lastLoginAt: string | null;
+  lastSyncAt: string | null;
+};
+
+export type SyncStatus = {
+  version: number;
+  syncedAt: string | null;
+  syncedAtUnix: number | null;
+  dirty: boolean;
+  funds: number;
+  bytes: number;
+  snapshotCount: number;
+};
+
+export type AuthPayload = {
+  user: AuthUser;
+  sync: SyncStatus;
+  mustChangePassword: boolean;
+};
+
+export type SyncDraft = {
+  text: string;
+  version: number;
+  savedAt: string;
+  funds: number;
+};
+
 type HoldingsImportResult = {
   board: BoardView;
   report: { added: number; updated: number; unchanged: number };
+};
+
+export const authApi = {
+  captcha: (purpose: "login" | "register" = "login") =>
+    isNative
+      ? Promise.reject(new Error("仅网页版需要登录"))
+      : webRequest<{ ticket: string; image: string }>(`/api/auth/captcha?purpose=${purpose}`),
+  me: () =>
+    isNative
+      ? Promise.reject(new Error("仅网页版需要登录"))
+      : webRequest<AuthPayload>("/api/auth/me"),
+  register: (payload: {
+    phone: string;
+    password: string;
+    inviteCode: string;
+    captchaTicket: string;
+    captcha: string;
+    consentVersion: string;
+  }) =>
+    webRequest<AuthPayload>("/api/auth/register", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
+  login: (payload: {
+    phone: string;
+    password: string;
+    captchaTicket?: string;
+    captcha?: string;
+  }) =>
+    webRequest<AuthPayload>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
+  logout: () => webRequest<void>("/api/auth/logout", { method: "POST" }),
+  logoutAll: () => webRequest<void>("/api/auth/logout-all", { method: "POST" }),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    webRequest<AuthPayload>("/api/auth/password", {
+      method: "POST",
+      body: JSON.stringify({ currentPassword, newPassword })
+    }),
+  deleteAccount: (password: string, confirm: string) =>
+    webRequest<void>("/api/account/delete", {
+      method: "POST",
+      body: JSON.stringify({ password, confirm })
+    }),
+  syncStatus: () =>
+    webRequest<{ sync: SyncStatus }>("/api/sync/status"),
+  syncDraft: () => webRequest<SyncDraft>("/api/sync/draft"),
+  syncRestore: (text: string, baseVersion: number, force = false) =>
+    webRequest<{ board: BoardView; sync: SyncStatus }>("/api/sync/restore", {
+      method: "POST",
+      body: JSON.stringify({ text, baseVersion, force })
+    }),
+  syncUpload: (baseVersion: number, draft = "", force = false) =>
+    webRequest<{ sync: SyncStatus }>("/api/sync/upload", {
+      method: "POST",
+      body: JSON.stringify({ baseVersion, draft, force })
+    }),
+  syncDownload: () =>
+    webRequest<{ board: BoardView; sync: SyncStatus }>("/api/sync/download", {
+      method: "POST"
+    })
 };
 
 
@@ -976,7 +1281,7 @@ export function formatError(reason: unknown): string {
 
 export function formatMoney(value?: number, digits = 2): string {
   if (value === undefined || value === null || !Number.isFinite(value)) return "—";
-  return value.toLocaleString("zh-CN", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  return value.toFixed(digits);
 }
 
 export function formatSigned(value?: number, digits = 2): string {
