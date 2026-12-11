@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 from pathlib import Path
 
 import requests
@@ -54,7 +55,7 @@ def main() -> int:
         params.update(kwargs.pop("params", {}))
         try:
             response = session.request(
-                method, f"{base}{path}", params=params, timeout=180, **kwargs
+                method, f"{base}{path}", params=params, timeout=(30, 900), **kwargs
             )
         except requests.RequestException as error:
             message = str(error).replace(token, "***")
@@ -115,12 +116,37 @@ def main() -> int:
         if asset.name in existing_names:
             print(f"skip existing attachment: {asset.name}")
             continue
-        with asset.open("rb") as handle:
-            call(
-                "POST",
-                f"/releases/{release_id}/attach_files",
-                files={"file": (asset.name, handle, "application/octet-stream")},
-            )
+        last_error = None
+        for attempt in range(3):
+            try:
+                with asset.open("rb") as handle:
+                    call(
+                        "POST",
+                        f"/releases/{release_id}/attach_files",
+                        files={
+                            "file": (asset.name, handle, "application/octet-stream")
+                        },
+                    )
+                last_error = None
+                break
+            except GiteeError as error:
+                last_error = error
+                print(
+                    f"upload failed ({attempt + 1}/3): {asset.name}: {error}",
+                    file=sys.stderr,
+                )
+                time.sleep(5 * (attempt + 1))
+                current = call("GET", f"/releases/{release_id}/attach_files") or []
+                existing_names = {
+                    str(item.get("name"))
+                    for item in current
+                    if isinstance(item, dict) and item.get("name")
+                }
+                if asset.name in existing_names:
+                    last_error = None
+                    break
+        if last_error is not None:
+            raise last_error
         uploaded += 1
         print(f"uploaded: {asset.name}")
 

@@ -1,0 +1,42 @@
+name: gitee-reupload
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to mirror to Gitee
+        required: true
+        default: v1.0.37
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download published GitHub assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p gitee-assets
+          gh release download "${{ inputs.tag }}" --dir gitee-assets
+          find gitee-assets -maxdepth 1 -name '*.json' -delete
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Gitee publisher dependency
+        run: python3 -m pip install --quiet requests
+      - name: Upload missing Gitee attachments
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          python3 scripts/publish-gitee-release.py \
+            --owner jzq301 \
+            --repo fundDesk \
+            --tag "${{ inputs.tag }}" \
+            --name "基金看板 ${{ inputs.tag }}" \
+            --notes-file "release-notes/${{ inputs.tag }}.md" \
+            --assets-dir gitee-assets \
+            --target-commitish master
