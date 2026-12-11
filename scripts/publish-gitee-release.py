@@ -55,7 +55,7 @@ def main() -> int:
         params.update(kwargs.pop("params", {}))
         try:
             response = session.request(
-                method, f"{base}{path}", params=params, timeout=(30, 900), **kwargs
+                method, f"{base}{path}", params=params, timeout=900, **kwargs
             )
         except requests.RequestException as error:
             message = str(error).replace(token, "***")
