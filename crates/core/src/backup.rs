@@ -180,6 +180,25 @@ pub fn save_restore_point(storage: &BoardStorage, current: &Board) -> std::io::R
     Ok(point)
 }
 
+/// True when the board has data the user would miss after a restore:
+/// holdings, fund observations or T-assistant plans/trades. A fresh board
+/// with only default settings does not deserve a restore point.
+pub fn board_has_data(board: &Board) -> bool {
+    !board.holdings.is_empty()
+        || board
+            .observations
+            .as_ref()
+            .is_some_and(|observations| !observations.is_empty())
+        || board
+            .t_plans
+            .as_ref()
+            .is_some_and(|plans| !plans.is_empty())
+        || board
+            .t_trades
+            .as_ref()
+            .is_some_and(|trades| !trades.is_empty())
+}
+
 pub fn latest_restore_point(storage: &BoardStorage) -> Option<PathBuf> {
     let entries = fs::read_dir(storage.restore_directory()).ok()?;
     entries
@@ -193,14 +212,22 @@ pub fn latest_restore_point(storage: &BoardStorage) -> Option<PathBuf> {
 }
 
 /// Saves a restore point of `current`, then writes `board` as the active board.
+/// An empty `current` board has nothing to protect, so no restore point is
+/// created for it.
 pub fn restore_board(
     storage: &BoardStorage,
     board: &Board,
     current: &Board,
-) -> Result<PathBuf, BackupError> {
-    let point = save_restore_point(storage, current)?;
+) -> Result<Option<PathBuf>, BackupError> {
+    let point = if board_has_data(current) {
+        Some(save_restore_point(storage, current)?)
+    } else {
+        None
+    };
     if let Err(error) = storage.save(board) {
-        let _ = fs::remove_file(&point);
+        if let Some(point) = &point {
+            let _ = fs::remove_file(point);
+        }
         return Err(BackupError::Io(error));
     }
     Ok(point)
@@ -280,5 +307,31 @@ mod tests {
             BoardBackup::decode(invalid.as_bytes()),
             Err(BackupError::InvalidHoldings)
         ));
+    }
+
+    #[test]
+    fn restore_over_empty_board_skips_restore_point() {
+        let directory =
+            std::env::temp_dir().join(format!("funddesk-restore-empty-{}", uuid::Uuid::new_v4()));
+        let storage = BoardStorage::new(&directory);
+        let point = restore_board(&storage, &board(), &Board::default()).unwrap();
+        assert!(point.is_none());
+        assert!(!storage.restore_directory().exists());
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn restore_over_populated_board_saves_restore_point() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-restore-populated-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let storage = BoardStorage::new(&directory);
+        let point = restore_board(&storage, &Board::default(), &board())
+            .unwrap()
+            .expect("populated board should keep a restore point");
+        assert!(point.exists());
+        assert!(board_has_data(&restore_point_for(&point).unwrap()));
+        std::fs::remove_dir_all(&directory).ok();
     }
 }

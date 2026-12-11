@@ -382,7 +382,7 @@ function FuturesDetailPanel({
             <div><span>最低</span><strong>{formatMoney(quote?.low)}</strong></div>
             <div><span>参考价</span><strong>{formatMoney(quote?.reference)}</strong></div>
             <div><span>振幅</span><strong>{amplitude != null ? `${amplitude.toFixed(2)}%` : "—"}</strong></div>
-            <div><span>持仓量</span><strong>{quote?.openInterest?.toLocaleString("zh-CN") ?? "—"}</strong></div>
+            <div><span>持仓量</span><strong>{formatMoney(quote?.openInterest, 0)}</strong></div>
           </div>
         </div>
 

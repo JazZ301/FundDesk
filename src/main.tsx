@@ -8,10 +8,10 @@ const mobileTarget =
 
 async function start() {
   if (mobileTarget) {
-    const { default: MobileApp } = await import("./mobile/MobileApp");
+    const { default: MobileRoot } = await import("./mobile/MobileRoot");
     root.render(
       <React.StrictMode>
-        <MobileApp />
+        <MobileRoot />
       </React.StrictMode>
     );
     void warmShellCache();
@@ -31,10 +31,9 @@ async function warmShellCache() {
   try {
     await navigator.serviceWorker.register("/sw.js");
     await navigator.serviceWorker.ready;
-    const cache = await caches.open("funddesk-shell-v2");
+    const cache = await caches.open("funddesk-shell-v7");
     const assets = new Set<string>([
       "/",
-      "/manifest.webmanifest",
       "/icons/icon-180.png",
       "/icons/icon-192.png",
       "/icons/icon-512.png"

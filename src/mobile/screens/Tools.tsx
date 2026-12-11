@@ -458,6 +458,16 @@ export function HoldingEditorScreen({ code }: { code: string }) {
       setError("份额须为非负数字，每份成本须大于 0。留空表示未填写。");
       return;
     }
+    const sameShares = clear
+      ? row.shares == null
+      : shares === "" ? row.shares == null : row.shares === sharesNumber;
+    const sameCost = clear
+      ? row.cost == null
+      : cost === "" ? row.cost == null : row.cost === costNumber;
+    if (sameShares && sameCost) {
+      back();
+      return;
+    }
     setBusy(true);
     setError("");
     try {

@@ -365,6 +365,9 @@ fn restore_points(state: State<'_, AppState>) -> Result<Vec<RestorePointView>, S
         .filter_map(|entry| {
             let id = entry.file_name().to_string_lossy().to_string();
             let board = funddesk_core::backup::restore_point_for(&entry.path()).ok()?;
+            if !funddesk_core::backup::board_has_data(&board) {
+                return None;
+            }
             let created_at = id
                 .split_once('.')
                 .and_then(|(seconds, _)| seconds.parse::<f64>().ok())

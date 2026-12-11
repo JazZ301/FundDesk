@@ -23,7 +23,7 @@ import {
   Segmented,
   Spinner
 } from "../ui";
-import { MOBILE_VERSION } from "./Me";
+import { MOBILE_VERSION, WEB_BUILD } from "./Me";
 import alipayQr from "../../assets/support-alipay.jpg";
 import wechatQr from "../../assets/support-wechat.jpg";
 import communityQqQr from "../../assets/community-qq.webp";
@@ -158,7 +158,7 @@ export function DataScreen() {
                 <div><span>设置</span><b>{preview.includesSettings ? "覆盖" : "保留"}</b></div>
                 <div><span>快照</span><b>{preview.includesSnapshots ? "恢复" : "无"}</b></div>
               </div>
-              <Banner tone="warn">恢复前会先保存当前看板的恢复点。请确认文件来自可信来源。</Banner>
+              <Banner tone="warn">当前看板有数据时，恢复前会先保存恢复点。请确认文件来自可信来源。</Banner>
               <div className="m-button-row">
                 <Button onClick={() => setPreview(null)}>取消</Button>
                 <Button variant="primary" disabled={Boolean(busy)} onClick={restoreBackup}>确认覆盖并恢复</Button>
@@ -171,7 +171,7 @@ export function DataScreen() {
           } />
           {loadingPoints && <Spinner label="正在读取恢复点…" />}
           {!loadingPoints && points.length === 0 && (
-            <EmptyState icon="lock" title="还没有恢复点" body="每次恢复备份或恢复点前，应用会自动保存当前看板。" />
+            <EmptyState icon="lock" title="还没有恢复点" body="当前看板有数据时，每次恢复备份或恢复点前会自动保存。" />
           )}
           <div className="m-restore-point-list">
             {points.map((point) => (
@@ -192,7 +192,7 @@ export function DataScreen() {
         title="恢复恢复点？"
         subtitle={points.find((point) => point.id === restoreId)?.createdAt}
       >
-        <Banner tone="warn">当前看板会先自动保存为新恢复点，然后用所选恢复点替换。</Banner>
+        <Banner tone="warn">当前看板有数据时会先保存为新恢复点，然后用所选恢复点替换。</Banner>
         <div className="m-button-row">
           <Button onClick={() => setRestoreId("")}>取消</Button>
           <Button variant="primary" disabled={Boolean(busy)} onClick={restorePoint}>确认恢复</Button>
@@ -397,7 +397,10 @@ export function AboutScreen() {
 
   const latestTag = release?.tag_name?.replace(/^v/, "");
   const mobileComparable = MOBILE_VERSION.replace(/\.0$/, "");
-  const updateAvailable = latestTag != null && latestTag !== mobileComparable && latestTag < "1.0";
+  const updateAvailable = isNative
+    && latestTag != null
+    && latestTag !== mobileComparable
+    && latestTag < "1.0";
 
   return (
     <Page>
@@ -406,8 +409,8 @@ export function AboutScreen() {
         <div className="m-container">
           <Card className="m-about-card">
             <div className="m-about-mark"><Icon name="dashboard" size={30} /></div>
-            <h2>基金看板 Android</h2>
-            <p>版本 {MOBILE_VERSION} · Tauri 2 + Rust 内核</p>
+            <h2>{isNative ? "基金看板 Android" : "基金看板 网页版"}</h2>
+            <p>版本 {isNative ? MOBILE_VERSION : WEB_BUILD} · Tauri 2 + Rust 内核</p>
             <span>持仓管理 · 公开行情展示 · 不连接交易账户</span>
           </Card>
           <Card>
@@ -417,9 +420,11 @@ export function AboutScreen() {
                 <div><span>最新公开版本</span><b>{release.tag_name ?? "—"}</b></div>
                 <p>{release.name ?? "FundDesk 发布"}</p>
                 <Banner tone={updateAvailable ? "warn" : "success"}>
-                  {updateAvailable
-                    ? "发现更新的桌面版记录。Android 版本号独立，请以本页版本和实际安装包为准。"
-                    : "当前 Android 版为独立版本线，未发现需要覆盖安装的 Android 包。"}
+                  {!isNative
+                    ? "网页版随服务端部署更新；这里仅查看公开发布记录，不需要安装 Android 包。"
+                    : updateAvailable
+                      ? "发现更新的桌面版记录。Android 版本号独立，请以本页版本和实际安装包为准。"
+                      : "当前 Android 版为独立版本线，未发现需要覆盖安装的 Android 包。"}
                 </Banner>
                 <div className="m-button-row">
                   <Button icon="copy" onClick={() => void copy(release.html_url ?? "https://github.com/JazZ301/FundDesk/releases")}>复制发布页地址</Button>
@@ -435,7 +440,7 @@ export function AboutScreen() {
           </Card>
           <div className="m-settings-group">
             <ActionRow icon="shield" title="免责声明与数据来源" onClick={() => push({ kind: "disclaimer" })} />
-            <ActionRow icon="guide" title="应用版本说明" subtitle="Android 首发 v1.1.0" value="查看" />
+            <ActionRow icon="guide" title="应用版本说明" subtitle={isNative ? "Android 首发 v1.1.0" : `网页版构建 ${WEB_BUILD}`} value="查看" />
           </div>
           <p className="m-about-foot">FundDesk 是本地基金记账与公开行情展示工具，不提供交易、开户、荐股或收益承诺。</p>
         </div>
@@ -458,7 +463,7 @@ export function DisclaimerScreen() {
           <h2>{isNative ? "本地数据" : "数据与隐私"}</h2>
           <p>{isNative
             ? "持仓和设置只保存在本机，不上传账号或持仓。导出备份、图片和分享文件可能包含个人持仓信息，请自行确认接收对象。"
-            : "网页版持仓和设置保存在当前服务实例，不接入交易账户；导出备份、图片和分享文件可能包含个人持仓信息，请自行确认接收对象。"}</p>
+            : "网页版需要手机号账号。编辑后的工作副本默认只保留在当前浏览器和会话中，只有点击「同步到服务端」才写入账号；不接入交易账户。导出备份、图片和分享文件可能包含个人持仓信息，请自行确认接收对象。"}</p>
           <h2>投资风险</h2>
           <p>基金和期货均存在本金损失风险。历史表现、温度、MACD 适配度和红利估值不预示未来收益，任何操作决定均由用户自行承担。</p>
           <h2>数据来源与商标</h2>

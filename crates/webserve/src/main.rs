@@ -1,6 +1,7 @@
 use axum::{
-    extract::{DefaultBodyLimit, State},
-    http::{HeaderMap, StatusCode},
+    extract::{DefaultBodyLimit, Query, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -9,7 +10,7 @@ use funddesk_core::import::HoldingsImportRow;
 use funddesk_core::market::{
     index_session, IndexTradingSession, IndexTrendData, MarketIndex, StockHistoryRange,
 };
-use funddesk_core::model::Fund;
+use funddesk_core::model::{Board, Fund};
 use funddesk_core::provider::MarketClient;
 use funddesk_core::sources::Sources;
 use funddesk_service::{self as service, AppState};
@@ -19,33 +20,133 @@ use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tower_http::services::{ServeDir, ServeFile};
 
+mod auth;
+mod captcha;
 mod redis;
 mod store;
 
 use redis::RedisClient;
-use store::Store;
+use store::{Account, SaveSyncOutcome, Store};
 
 const WEB_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
-const DB_PERSIST_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_USERS: usize = 500;
 // 实测 767 KB 看板约占 3.5–5 MB 常驻内存；200 用户冷启动峰值约 850 MB。
 // 上限取 180，给 MySQL、Redis、Nginx 和系统留出安全余量。
 const MAX_LOADED_USERS: usize = 180;
-const USER_FILES: [&str; 2] = ["custom-futures.json", "futures-order.json"];
+const USER_FILES: [&str; 2] = ["futures-watchlist.json", "futures-order.json"];
+const LEGACY_FUTURES_FILE: &str = "custom-futures.json";
+const SESSION_DAYS: u32 = 30;
+const MAX_SESSIONS: u64 = 5;
+const SYNC_MAX_BYTES: usize = 8 * 1024 * 1024;
+// 请求体还要容纳 JSON 字符串转义，但必须有独立上限，不能让同步接口无限读取。
+const SYNC_REQUEST_MAX_BYTES: usize = 16 * 1024 * 1024;
+const SYNC_KEEP_VERSIONS: u64 = 5;
+const LOGIN_LOG_RETENTION_DAYS: u32 = 180;
+const CONSENT_VERSION: &str = "2026-12-11";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AuthMode {
+    Enforce,
+    Legacy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RegistrationMode {
+    Invite,
+    Open,
+    Closed,
+}
+
+#[derive(Clone)]
+struct Config {
+    auth_mode: AuthMode,
+    registration_mode: RegistrationMode,
+    public_origin: String,
+    cookie_secure: bool,
+    auth_secret: Vec<u8>,
+    internal_token: Option<String>,
+    internal_port: u16,
+}
+
+impl Config {
+    fn from_env() -> Self {
+        let auth_mode = match env_value("FUNDDESK_AUTH_MODE")
+            .unwrap_or_else(|| "enforce".to_string())
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "legacy" => AuthMode::Legacy,
+            _ => AuthMode::Enforce,
+        };
+        let registration_mode = match env_value("FUNDDESK_REGISTRATION_MODE")
+            .unwrap_or_else(|| "invite".to_string())
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "open" => RegistrationMode::Open,
+            "closed" => RegistrationMode::Closed,
+            _ => RegistrationMode::Invite,
+        };
+        let auth_secret = match env_value("FUNDDESK_AUTH_SECRET") {
+            Some(value) if value.len() >= 16 => value.into_bytes(),
+            _ => {
+                eprintln!("警告：未配置 FUNDDESK_AUTH_SECRET，本次进程使用随机邀请码密钥。");
+                auth::generate_secret()
+            }
+        };
+        Self {
+            auth_mode,
+            registration_mode,
+            public_origin: env_value("FUNDDESK_PUBLIC_ORIGIN")
+                .unwrap_or_else(|| "https://fund.52310.cn".to_string()),
+            cookie_secure: env_value("FUNDDESK_COOKIE_SECURE")
+                .map(|value| value != "false" && value != "0")
+                .unwrap_or(true),
+            auth_secret,
+            internal_token: env_value("FUNDDESK_INTERNAL_TOKEN")
+                .filter(|value| !value.trim().is_empty()),
+            internal_port: env_value("FUNDDESK_INTERNAL_PORT")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(8789),
+        }
+    }
+}
+
+fn env_value(name: &str) -> Option<String> {
+    std::env::var(name).ok().or_else(|| {
+        let legacy = name.replacen("FUNDDESK_", "FUNDDSK_", 1);
+        std::env::var(legacy).ok()
+    })
+}
+
+#[derive(Clone, Default)]
+struct SyncMeta {
+    version: u64,
+    synced_at: Option<String>,
+    last_sync_hash: String,
+}
 
 struct WebUser {
     state: AppState,
-    hash: String,
+    key: String,
+    user_id: Option<u64>,
+    board_key: String,
+    dirty: AtomicBool,
+    sync_lock: tokio::sync::Mutex<()>,
+    must_change_password: AtomicBool,
     last_board_refresh: Mutex<Option<Instant>>,
     last_db_touch: Mutex<Option<Instant>>,
     last_db_persist: Mutex<Option<Instant>>,
     last_cache_hash: Mutex<Option<u64>>,
     last_db_hash: Mutex<Option<u64>>,
+    sync: Mutex<SyncMeta>,
 }
 
 struct Ctx {
@@ -61,12 +162,407 @@ struct Ctx {
     index_fetch: tokio::sync::Mutex<()>,
     last_indices_refresh: Mutex<Option<Instant>>,
     last_seen: Mutex<HashMap<String, Instant>>,
+    captchas: Mutex<HashMap<String, CaptchaEntry>>,
+    rate: Mutex<HashMap<String, Vec<Instant>>>,
+    login_fail: Mutex<HashMap<String, Vec<Instant>>>,
+    internal_nonces: Mutex<HashMap<String, Instant>>,
+    password_sem: tokio::sync::Semaphore,
+    config: Config,
+}
+
+struct CaptchaEntry {
+    code: String,
+    expires: Instant,
+    purpose: String,
+    ip: String,
+}
+
+struct AuthSession {
+    user: Arc<WebUser>,
+    account: Account,
+    token_hash: String,
+}
+
+struct AuthError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+    captcha_required: bool,
+}
+
+impl AuthError {
+    fn unauthorized(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            code: "unauthorized",
+            message: message.into(),
+            captcha_required: false,
+        }
+    }
+
+    fn forbidden(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code,
+            message: message.into(),
+            captcha_required: false,
+        }
+    }
+
+    fn bad_request(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code,
+            message: message.into(),
+            captcha_required: false,
+        }
+    }
+
+    fn too_many(message: impl Into<String>, captcha_required: bool) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: if captcha_required {
+                "captcha_required"
+            } else {
+                "rate_limited"
+            },
+            message: message.into(),
+            captcha_required,
+        }
+    }
+
+    fn internal(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "internal",
+            message: message.into(),
+            captcha_required: false,
+        }
+    }
+
+    fn conflict(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code,
+            message: message.into(),
+            captcha_required: false,
+        }
+    }
+
+    fn not_found(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code,
+            message: message.into(),
+            captcha_required: false,
+        }
+    }
+}
+
+impl IntoResponse for AuthError {
+    fn into_response(self) -> Response {
+        let body = Json(json!({
+            "code": self.code,
+            "message": self.message,
+            "captchaRequired": self.captcha_required,
+        }));
+        (self.status, body).into_response()
+    }
 }
 
 impl Ctx {
+    fn account_key(user_id: u64) -> String {
+        format!("u:{user_id}")
+    }
+
+    async fn account_user(&self, account: &Account) -> Result<Arc<WebUser>, String> {
+        let key = Self::account_key(account.id);
+        if let Some(user) = self
+            .users
+            .lock()
+            .ok()
+            .and_then(|users| users.get(&key).cloned())
+        {
+            user.must_change_password
+                .store(account.must_change_password, Ordering::Relaxed);
+            return Ok(user);
+        }
+        let directory = self
+            .data_root
+            .join("users")
+            .join(user_directory_name(&account.board_key));
+        let loaded = self.hydrate_board(&account.board_key, &directory).await;
+        let mut state = AppState::open_with(
+            directory.clone(),
+            self.market.clone(),
+            self.cache.clone(),
+            self.catalog.clone(),
+        );
+        state.save_on_refresh = false;
+        let user = Arc::new(WebUser {
+            state,
+            key: key.clone(),
+            user_id: Some(account.id),
+            board_key: account.board_key.clone(),
+            dirty: AtomicBool::new(false),
+            sync_lock: tokio::sync::Mutex::new(()),
+            must_change_password: AtomicBool::new(account.must_change_password),
+            last_board_refresh: Mutex::default(),
+            last_db_touch: Mutex::default(),
+            last_db_persist: Mutex::default(),
+            last_cache_hash: Mutex::default(),
+            last_db_hash: Mutex::default(),
+            sync: Mutex::new(SyncMeta {
+                version: account.board_version,
+                synced_at: account.last_sync_at.clone(),
+                last_sync_hash: account.last_sync_hash.clone(),
+            }),
+        });
+        if let Some(board) = loaded.as_deref() {
+            seed_user_hashes(&user, board);
+        }
+        self.users
+            .lock()
+            .map_err(|_| "用户表锁定失败".to_string())?
+            .insert(key, user.clone());
+        Ok(user)
+    }
+
+    fn cached_account(&self, user_id: u64) -> Option<Arc<WebUser>> {
+        self.users
+            .lock()
+            .ok()
+            .and_then(|users| users.get(&Self::account_key(user_id)).cloned())
+    }
+
+    fn make_room_for_loaded_user(&self) {
+        let oldest = self.last_seen.lock().ok().and_then(|seen| {
+            seen.iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(key, _)| key.clone())
+        });
+        let Some(oldest) = oldest else {
+            return;
+        };
+        if let Ok(mut users) = self.users.lock() {
+            if users.len() >= MAX_LOADED_USERS {
+                users.remove(&oldest);
+            }
+        }
+    }
+
+    async fn auth_user(&self, headers: &HeaderMap) -> Result<AuthSession, AuthError> {
+        let token =
+            auth::cookie_token(headers).ok_or_else(|| AuthError::unauthorized("请先登录。"))?;
+        let token_hash = auth::token_hash(&token);
+        let store = self
+            .store
+            .as_ref()
+            .ok_or_else(|| AuthError::internal("账号服务未配置数据库。"))?
+            .clone();
+        let lookup_hash = token_hash.clone();
+        let session = tokio::task::spawn_blocking(move || store.session_by_hash(&lookup_hash))
+            .await
+            .map_err(|error| AuthError::internal(error.to_string()))?
+            .map_err(AuthError::internal)?
+            .ok_or_else(|| AuthError::unauthorized("登录已过期，请重新登录。"))?;
+        let store = self.store.as_ref().unwrap().clone();
+        let account = tokio::task::spawn_blocking(move || store.account_by_id(session.user_id))
+            .await
+            .map_err(|error| AuthError::internal(error.to_string()))?
+            .map_err(AuthError::internal)?
+            .ok_or_else(|| AuthError::unauthorized("账号不存在。"))?;
+        if account.status != 1 {
+            return Err(AuthError::forbidden(
+                "account_disabled",
+                "账号已停用，请联系管理员。",
+            ));
+        }
+        let device_info = auth::device_info_from_headers(headers).ok_or_else(|| {
+            AuthError::bad_request(
+                "device_required",
+                "请刷新页面或重新打开应用后再试。",
+            )
+        })?;
+        let device_hash = if session.device_hash.is_empty() {
+            device_info.hash.clone()
+        } else {
+            session.device_hash.clone()
+        };
+        let store = self.store.as_ref().unwrap().clone();
+        let lookup_hash = device_hash.clone();
+        let disabled = tokio::task::spawn_blocking(move || store.device_disabled(&lookup_hash))
+            .await
+            .map_err(|error| AuthError::internal(error.to_string()))?
+            .map_err(AuthError::internal)?;
+        if disabled {
+            return Err(AuthError::forbidden(
+                "device_disabled",
+                "该设备已被停用，请联系管理员。",
+            ));
+        }
+        if session.device_hash.is_empty() {
+            let store = self.store.as_ref().unwrap().clone();
+            let session_id = session.id;
+            let user_id = account.id;
+            let device_info = device_info.clone();
+            if let Err(error) = tokio::task::spawn_blocking(move || {
+                store.set_session_device(session_id, &device_info.hash)?;
+                store.record_device(user_id, &device_info)
+            })
+            .await
+            .map_err(|error| AuthError::internal(error.to_string()))?
+            {
+                eprintln!("旧会话补记设备标识失败：{error}");
+            }
+        }
+        let user = self
+            .account_user(&account)
+            .await
+            .map_err(AuthError::internal)?;
+        if let Ok(mut sync) = user.sync.lock() {
+            sync.version = account.board_version;
+            sync.synced_at = account.last_sync_at.clone();
+            sync.last_sync_hash = account.last_sync_hash.clone();
+        }
+        self.touch(&user, Some(session.id));
+        Ok(AuthSession {
+            user,
+            account,
+            token_hash,
+        })
+    }
+
+    async fn hash_password_slow(&self, password: String) -> Result<String, String> {
+        let _permit = self
+            .password_sem
+            .acquire()
+            .await
+            .map_err(|error| error.to_string())?;
+        tokio::task::spawn_blocking(move || auth::hash_password(&password))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    async fn verify_password_slow(&self, hash: String, password: String) -> Result<bool, String> {
+        let _permit = self
+            .password_sem
+            .acquire()
+            .await
+            .map_err(|error| error.to_string())?;
+        tokio::task::spawn_blocking(move || auth::verify_password(&hash, &password))
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    fn allow(&self, key: &str, limit: usize, window: Duration) -> bool {
+        self.allow_with_wait(key, limit, window).is_ok()
+    }
+
+    fn allow_with_wait(&self, key: &str, limit: usize, window: Duration) -> Result<(), Duration> {
+        let Ok(mut hits) = self.rate.lock() else {
+            return Ok(());
+        };
+        let now = Instant::now();
+        let entries = hits.entry(key.to_string()).or_default();
+        entries.retain(|at| now.duration_since(*at) < window);
+        if entries.len() >= limit {
+            let wait = entries
+                .first()
+                .map(|at| window.saturating_sub(now.duration_since(*at)))
+                .unwrap_or(window);
+            return Err(wait.max(Duration::from_secs(1)));
+        }
+        entries.push(now);
+        if hits.len() > 5000 {
+            hits.retain(|_, values| {
+                values
+                    .last()
+                    .is_some_and(|at| now.duration_since(*at) < window)
+            });
+        }
+        Ok(())
+    }
+
+    fn login_failure_count(&self, key: &str) -> usize {
+        let Ok(mut entries) = self.login_fail.lock() else {
+            return 0;
+        };
+        let now = Instant::now();
+        let values = entries.entry(key.to_string()).or_default();
+        values.retain(|at| now.duration_since(*at) < Duration::from_secs(15 * 60));
+        let count = values.len();
+        if entries.len() > 5000 {
+            entries.retain(|_, values| {
+                values
+                    .last()
+                    .is_some_and(|at| now.duration_since(*at) < Duration::from_secs(15 * 60))
+            });
+        }
+        count
+    }
+
+    fn note_login_failure(&self, key: &str) -> usize {
+        let Ok(mut entries) = self.login_fail.lock() else {
+            return 0;
+        };
+        let now = Instant::now();
+        let values = entries.entry(key.to_string()).or_default();
+        values.retain(|at| now.duration_since(*at) < Duration::from_secs(15 * 60));
+        values.push(now);
+        let count = values.len();
+        if entries.len() > 5000 {
+            entries.retain(|_, values| {
+                values
+                    .last()
+                    .is_some_and(|at| now.duration_since(*at) < Duration::from_secs(15 * 60))
+            });
+        }
+        count
+    }
+
+    fn clear_login_failures(&self, key: &str) {
+        if let Ok(mut entries) = self.login_fail.lock() {
+            entries.remove(key);
+        }
+    }
+
+    fn issue_captcha(&self, purpose: &str, ip: &str) -> (String, String) {
+        let code = captcha::random_code();
+        let ticket = auth::new_ticket();
+        if let Ok(mut captchas) = self.captchas.lock() {
+            let now = Instant::now();
+            captchas.retain(|_, entry| entry.expires > now);
+            captchas.insert(
+                ticket.clone(),
+                CaptchaEntry {
+                    code: code.clone(),
+                    expires: now + Duration::from_secs(300),
+                    purpose: purpose.to_string(),
+                    ip: ip.to_string(),
+                },
+            );
+        }
+        (ticket, code)
+    }
+
+    fn verify_captcha(&self, ticket: &str, code: &str, purpose: &str, ip: &str) -> bool {
+        let Ok(mut captchas) = self.captchas.lock() else {
+            return false;
+        };
+        let Some(entry) = captchas.remove(ticket) else {
+            return false;
+        };
+        entry.expires > Instant::now()
+            && entry.purpose == purpose
+            && entry.ip == ip
+            && entry.code.eq_ignore_ascii_case(code.trim())
+    }
+
     async fn user(&self, token: &str) -> Option<Arc<WebUser>> {
-        let hash = token_hash(token);
-        if let Some(user) = self.users.lock().ok()?.get(&hash) {
+        let hash = auth::token_hash(token);
+        let key = format!("t:{hash}");
+        if let Some(user) = self.users.lock().ok()?.get(&key) {
             return Some(user.clone());
         }
         let directory = self.token_dirs.lock().ok()?.get(&hash)?.clone();
@@ -80,20 +576,27 @@ impl Ctx {
         state.save_on_refresh = false;
         let user = Arc::new(WebUser {
             state,
-            hash: hash.clone(),
+            key,
+            user_id: None,
+            board_key: hash.clone(),
+            dirty: AtomicBool::new(false),
+            sync_lock: tokio::sync::Mutex::new(()),
+            must_change_password: AtomicBool::new(false),
             last_board_refresh: Mutex::default(),
             last_db_touch: Mutex::default(),
             last_db_persist: Mutex::default(),
             last_cache_hash: Mutex::default(),
             last_db_hash: Mutex::default(),
+            sync: Mutex::default(),
         });
         if let Some(board) = loaded.as_deref() {
             seed_user_hashes(&user, board);
         }
+        self.make_room_for_loaded_user();
         self.users
             .lock()
             .ok()?
-            .insert(hash, user.clone());
+            .insert(format!("t:{hash}"), user.clone());
         Some(user)
     }
 
@@ -101,32 +604,38 @@ impl Ctx {
         if let Some(store) = &self.store {
             let store = store.clone();
             let hash = hash.to_string();
-            if let Ok(files) =
-                tokio::task::spawn_blocking(move || store.load_files(&hash)).await
-            {
+            if let Ok(files) = tokio::task::spawn_blocking(move || store.load_files(&hash)).await {
                 if let Ok(files) = files {
                     for (name, content) in files {
                         if USER_FILES.contains(&name.as_str()) {
                             let _ = std::fs::write(directory.join(name), content);
+                        } else if name == LEGACY_FUTURES_FILE
+                            && !directory.join("futures-watchlist.json").exists()
+                        {
+                            let _ =
+                                std::fs::write(directory.join("futures-watchlist.json"), content);
                         }
                     }
                 }
             }
         }
         let key = format!("funddesk:board:{hash}");
-        let mut board = match &self.redis {
-            Some(redis) => redis.get(&key).await,
-            None => None,
+        // 优先读 MySQL（持久化源），Redis 只作为加速层：一份过期的空缓存不能
+        // 掩盖 MySQL 里的完整看板。
+        let mut board = if let Some(store) = &self.store {
+            let store = store.clone();
+            let hash = hash.to_string();
+            tokio::task::spawn_blocking(move || store.load_board(&hash))
+                .await
+                .ok()
+                .and_then(|result| result.ok())
+                .flatten()
+        } else {
+            None
         };
         if board.is_none() {
-            if let Some(store) = &self.store {
-                let store = store.clone();
-                let hash = hash.to_string();
-                board = tokio::task::spawn_blocking(move || store.load_board(&hash))
-                    .await
-                    .ok()
-                    .and_then(|result| result.ok())
-                    .flatten();
+            if let Some(redis) = &self.redis {
+                board = redis.get(&key).await;
             }
         }
         if let Some(board) = board.filter(|value| !value.trim().is_empty()) {
@@ -179,18 +688,23 @@ impl Ctx {
         }
     }
 
-    fn touch(&self, user: &WebUser) {
+    fn touch(&self, user: &WebUser, session_id: Option<u64>) {
         if let Ok(mut seen) = self.last_seen.lock() {
-            seen.insert(user.hash.clone(), Instant::now());
+            seen.insert(user.key.clone(), Instant::now());
         }
         if let Ok(mut touched) = user.last_db_touch.lock() {
-            let due = touched.is_none_or(|at| at.elapsed() >= Duration::from_secs(60));
+            let due = touched.is_none_or(|at| at.elapsed() >= Duration::from_secs(300));
             if due {
                 *touched = Some(Instant::now());
                 if let Some(store) = &self.store {
                     let store = store.clone();
-                    let hash = user.hash.clone();
-                    tokio::task::spawn_blocking(move || store.touch(&hash));
+                    let hash = user.board_key.clone();
+                    tokio::task::spawn_blocking(move || {
+                        store.touch(&hash);
+                        if let Some(session_id) = session_id {
+                            store.touch_session(session_id, SESSION_DAYS);
+                        }
+                    });
                 }
             }
         }
@@ -200,12 +714,15 @@ impl Ctx {
         if !valid_token(token) {
             return Err("访问令牌格式无效。".to_string());
         }
-        let hash = token_hash(token);
+        let hash = auth::token_hash(token);
         if let Some(user) = self.user(token).await {
             return Ok(user);
         }
         let (exists, full) = {
-            let dirs = self.token_dirs.lock().map_err(|_| "用户表锁定失败".to_string())?;
+            let dirs = self
+                .token_dirs
+                .lock()
+                .map_err(|_| "用户表锁定失败".to_string())?;
             (dirs.contains_key(&hash), dirs.len() >= MAX_USERS)
         };
         if exists {
@@ -238,7 +755,8 @@ impl Ctx {
             .data_root
             .join("users")
             .join(user_directory_name(&hash));
-        std::fs::create_dir_all(&directory).map_err(|error| format!("创建用户目录失败：{error}"))?;
+        std::fs::create_dir_all(&directory)
+            .map_err(|error| format!("创建用户目录失败：{error}"))?;
         let empty = serde_json::to_string(&funddesk_core::model::Board::default())
             .unwrap_or_else(|_| "{}".to_string());
         write_board_file(&directory, &empty);
@@ -263,18 +781,24 @@ impl Ctx {
         state.save_on_refresh = false;
         let user = Arc::new(WebUser {
             state,
-            hash: hash.clone(),
+            key: format!("t:{hash}"),
+            user_id: None,
+            board_key: hash.clone(),
+            dirty: AtomicBool::new(false),
+            sync_lock: tokio::sync::Mutex::new(()),
+            must_change_password: AtomicBool::new(false),
             last_board_refresh: Mutex::default(),
             last_db_touch: Mutex::default(),
             last_db_persist: Mutex::default(),
             last_cache_hash: Mutex::default(),
             last_db_hash: Mutex::default(),
+            sync: Mutex::default(),
         });
         seed_user_hashes(&user, &empty);
         self.users
             .lock()
             .map_err(|_| "用户表锁定失败".to_string())?
-            .insert(hash.clone(), user.clone());
+            .insert(format!("t:{hash}"), user.clone());
         self.token_dirs
             .lock()
             .map_err(|_| "用户表锁定失败".to_string())?
@@ -285,12 +809,6 @@ impl Ctx {
 
 fn valid_token(token: &str) -> bool {
     (10..=64).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_alphanumeric())
-}
-
-fn token_hash(token: &str) -> String {
-    use sha2::{Digest, Sha256};
-    let digest = Sha256::digest(token.as_bytes());
-    hex::encode(digest)
 }
 
 fn user_directory_name(hash: &str) -> String {
@@ -470,13 +988,24 @@ struct RestorePointView {
 #[tokio::main]
 async fn main() {
     let mut port: u16 = 8788;
+    let mut host = "0.0.0.0".to_string();
     let mut data: Option<PathBuf> = None;
     let mut dist = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../dist");
     let mut token: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--port" => port = args.next().and_then(|value| value.parse().ok()).unwrap_or(port),
+            "--host" => {
+                if let Some(value) = args.next() {
+                    host = value;
+                }
+            }
+            "--port" => {
+                port = args
+                    .next()
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(port)
+            }
             "--data" => data = args.next().map(PathBuf::from),
             "--dist" => dist = args.next().map(PathBuf::from).unwrap_or(dist),
             "--token" => token = args.next(),
@@ -484,28 +1013,43 @@ async fn main() {
         }
     }
 
+    let config = Config::from_env();
     let directory = data.unwrap_or_else(default_web_dir);
     seed_if_empty(&directory);
-    let sources =
-        Sources::from_json(include_str!("../../../src-tauri/resources/data-sources.json"))
-            .expect("内置数据源配置无效");
+    let sources = Sources::from_json(include_str!(
+        "../../../src-tauri/resources/data-sources.json"
+    ))
+    .expect("内置数据源配置无效");
     let market = MarketClient::with_sources(sources).expect("创建行情客户端");
     let cache = funddesk_core::cache::ResearchCache::new(&directory);
     let catalog = Arc::new(Mutex::new(None));
-    let store = std::env::var("FUNDDESK_MYSQL_URL")
-        .ok()
-        .and_then(|url| match Store::connect(&url) {
+    let store = match env_value("FUNDDESK_MYSQL_URL") {
+        Some(url) => match Store::connect(&url) {
             Ok(store) => Some(store),
             Err(error) => {
                 eprintln!("MySQL 连接失败，回退到文件存储：{error}");
                 None
             }
-        });
-    let redis = std::env::var("FUNDDESK_REDIS_URL")
-        .ok()
+        },
+        None => {
+            eprintln!("未读取到 FUNDDESK_MYSQL_URL");
+            None
+        }
+    };
+    if let Some(store) = &store {
+        if let Err(error) = store.ensure_schema() {
+            eprintln!("账号表初始化失败：{error}");
+        }
+        if let Err(error) = store.purge_login_logs(LOGIN_LOG_RETENTION_DAYS) {
+            eprintln!("登录日志清理失败：{error}");
+        }
+    } else if config.auth_mode == AuthMode::Enforce {
+        eprintln!("警告：未配置 FUNDDESK_MYSQL_URL，手机号账号接口将不可用。");
+    }
+    let redis = env_value("FUNDDESK_REDIS_URL")
         .and_then(|url| RedisClient::from_url(&url));
     let legacy_token = token.unwrap_or_else(random_token);
-    let legacy_hash = token_hash(&legacy_token);
+    let legacy_hash = auth::token_hash(&legacy_token);
     if let Some(store) = &store {
         if let Ok(Some(board)) = store.load_board(&legacy_hash) {
             write_board_file(&directory, &board);
@@ -521,17 +1065,23 @@ async fn main() {
     let mut users = HashMap::new();
     let legacy_user = Arc::new(WebUser {
         state: legacy_state,
-        hash: legacy_hash.clone(),
+        key: format!("t:{legacy_hash}"),
+        user_id: None,
+        board_key: legacy_hash.clone(),
+        dirty: AtomicBool::new(false),
+        sync_lock: tokio::sync::Mutex::new(()),
+        must_change_password: AtomicBool::new(false),
         last_board_refresh: Mutex::default(),
         last_db_touch: Mutex::default(),
         last_db_persist: Mutex::default(),
         last_cache_hash: Mutex::default(),
         last_db_hash: Mutex::default(),
+        sync: Mutex::default(),
     });
     if let Ok(board) = std::fs::read_to_string(directory.join("board.json")) {
         seed_user_hashes(&legacy_user, &board);
     }
-    users.insert(legacy_hash.clone(), legacy_user);
+    users.insert(format!("t:{legacy_hash}"), legacy_user);
     let mut token_dirs = HashMap::new();
     token_dirs.insert(legacy_hash.clone(), directory.clone());
     if let Some(store) = &store {
@@ -563,7 +1113,7 @@ async fn main() {
             if let Ok(token) = std::fs::read_to_string(user_dir.join("token.txt")) {
                 let token = token.trim().to_string();
                 if valid_token(&token) {
-                    let hash = token_hash(&token);
+                    let hash = auth::token_hash(&token);
                     if hash == legacy_hash {
                         continue;
                     }
@@ -590,28 +1140,84 @@ async fn main() {
         index_fetch: tokio::sync::Mutex::default(),
         last_indices_refresh: Mutex::default(),
         last_seen: Mutex::default(),
+        captchas: Mutex::default(),
+        rate: Mutex::default(),
+        login_fail: Mutex::default(),
+        internal_nonces: Mutex::default(),
+        password_sem: tokio::sync::Semaphore::new(4),
+        config: config.clone(),
     });
     tokio::spawn(background(ctx.clone()));
 
     let index = dist.join("index.html");
+    let sync_routes = Router::new()
+        .route("/api/sync/status", get(sync_status))
+        .route("/api/sync/draft", get(sync_draft))
+        .route("/api/sync/restore", post(sync_restore))
+        .route("/api/sync/upload", post(sync_upload))
+        .route("/api/sync/download", post(sync_download))
+        .layer(DefaultBodyLimit::max(SYNC_REQUEST_MAX_BYTES));
     let app = Router::new()
         .route("/healthz", get(health))
+        .route("/api/auth/captcha", get(auth_captcha))
+        .route("/api/auth/register", post(auth_register))
+        .route("/api/auth/login", post(auth_login))
+        .route("/api/auth/logout", post(auth_logout))
+        .route("/api/auth/logout-all", post(auth_logout_all))
+        .route("/api/auth/me", get(auth_me))
+        .route("/api/auth/password", post(auth_password))
+        .route("/api/account/delete", post(account_delete))
+        .merge(sync_routes)
         .route("/api/session", post(session))
         .route(
             "/api/invoke",
-            post(invoke).layer(DefaultBodyLimit::max(80 * 1024 * 1024)),
+            post(invoke).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
         .with_state(ctx.clone())
         .fallback_service(ServeDir::new(dist.clone()).fallback(ServeFile::new(index)));
 
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
+    if config.internal_port > 0 {
+        let internal = Router::new()
+            .route("/internal/admin/reset-password", post(admin_reset_password))
+            .route(
+                "/internal/admin/revoke-sessions",
+                post(admin_revoke_sessions),
+            )
+            .route("/internal/admin/set-status", post(admin_set_status))
+            .route("/internal/admin/delete-account", post(admin_delete_account))
+            .route("/internal/admin/bind-legacy", post(admin_bind_legacy))
+            .route("/internal/admin/invites", post(admin_invites))
+            .route("/internal/admin/invites/create", post(admin_invite_create))
+            .route("/internal/admin/invites/revoke", post(admin_invite_revoke))
+            .with_state(ctx.clone());
+        let internal_port = config.internal_port;
+        tokio::spawn(async move {
+            let listener = match tokio::net::TcpListener::bind(("127.0.0.1", internal_port)).await {
+                Ok(listener) => listener,
+                Err(error) => {
+                    eprintln!("内部管理接口监听失败：{error}");
+                    return;
+                }
+            };
+            println!("内部管理接口：http://127.0.0.1:{internal_port}");
+            if let Err(error) = axum::serve(listener, internal).await {
+                eprintln!("内部管理接口退出：{error}");
+            }
+        });
+    }
+
+    let listener = tokio::net::TcpListener::bind((host.as_str(), port))
         .await
         .unwrap_or_else(|error| panic!("无法监听 {port} 端口：{error}"));
     println!("FundDesk 网页桥已启动");
     println!("数据目录：{}", directory.display());
     println!("静态资源：{}", dist.display());
-    println!("本机访问：http://127.0.0.1:{port}/?token={legacy_token}");
-    println!("手机访问：http://<本机局域网IP>:{port}/?token={legacy_token}");
+    println!("认证模式：{:?}", config.auth_mode);
+    if config.auth_mode == AuthMode::Legacy {
+        println!("本机访问：http://127.0.0.1:{port}/?token={legacy_token}");
+    } else {
+        println!("本机访问：http://127.0.0.1:{port}/");
+    }
     axum::serve(listener, app).await.expect("网页桥运行失败");
 }
 
@@ -624,6 +1230,12 @@ async fn health() -> Json<Value> {
 }
 
 async fn session(State(ctx): State<Arc<Ctx>>) -> Result<Json<Value>, (StatusCode, String)> {
+    if ctx.config.auth_mode == AuthMode::Enforce {
+        return Err((
+            StatusCode::GONE,
+            "匿名会话已停用，请使用手机号登录。".to_string(),
+        ));
+    }
     let token = uuid::Uuid::new_v4().simple().to_string();
     ctx.create_user(&token)
         .await
@@ -631,12 +1243,1663 @@ async fn session(State(ctx): State<Arc<Ctx>>) -> Result<Json<Value>, (StatusCode
     Ok(Json(json!({ "token": token })))
 }
 
+fn require_store(ctx: &Ctx) -> Result<Store, AuthError> {
+    ctx.store
+        .clone()
+        .ok_or_else(|| AuthError::internal("账号服务未配置数据库。"))
+}
+
+fn require_request(ctx: &Ctx, headers: &HeaderMap) -> Result<(), AuthError> {
+    if !auth::check_origin(headers, &ctx.config.public_origin) {
+        return Err(AuthError::forbidden("bad_origin", "请求来源无效。"));
+    }
+    let requested_with = headers
+        .get("x-requested-with")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if !requested_with.eq_ignore_ascii_case("funddesk") {
+        return Err(AuthError::forbidden("bad_request", "请求缺少必要标识。"));
+    }
+    Ok(())
+}
+
+fn json_with_cookie(value: Value, cookie: String) -> Response {
+    let mut response = Json(value).into_response();
+    if let Ok(header) = HeaderValue::from_str(&cookie) {
+        response.headers_mut().insert(header::SET_COOKIE, header);
+    }
+    response
+}
+
+fn clear_cookie_response(ctx: &Ctx, status: StatusCode) -> Response {
+    let mut response = status.into_response();
+    if let Ok(header) = HeaderValue::from_str(&auth::clear_cookie(ctx.config.cookie_secure)) {
+        response.headers_mut().insert(header::SET_COOKIE, header);
+    }
+    response
+}
+
+fn user_view(account: &Account) -> Value {
+    json!({
+        "id": account.id,
+        "phoneMasked": auth::mask_phone(&account.phone),
+        "mustChangePassword": account.must_change_password,
+        "status": account.status,
+        "createdAt": account.created_at,
+        "lastLoginAt": account.last_login_at,
+        "lastSyncAt": account.last_sync_at,
+        "consentVersion": account.consent_version,
+    })
+}
+
+fn sync_view(user: &WebUser, account: &Account, snapshot_count: u64) -> Value {
+    let (funds, bytes) = user
+        .state
+        .board
+        .lock()
+        .map(|board| {
+            (
+                board.holdings.len(),
+                serde_json::to_string(&*board)
+                    .map(|value| value.len())
+                    .unwrap_or(account.board_bytes as usize),
+            )
+        })
+        .unwrap_or((0, account.board_bytes as usize));
+    let sync = user
+        .sync
+        .lock()
+        .map(|sync| sync.clone())
+        .unwrap_or_default();
+    json!({
+        "version": sync.version,
+        "syncedAt": sync.synced_at,
+        "syncedAtUnix": account.last_sync_at_unix,
+        "dirty": user.dirty.load(Ordering::Relaxed),
+        "funds": funds,
+        "bytes": bytes,
+        "snapshotCount": snapshot_count,
+    })
+}
+
+async fn snapshot_count(ctx: &Ctx, user_id: u64) -> u64 {
+    let Some(store) = ctx.store.clone() else {
+        return 0;
+    };
+    tokio::task::spawn_blocking(move || store.snapshot_count(user_id))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(0)
+}
+
+async fn auth_payload(ctx: &Ctx, session: &AuthSession) -> Value {
+    let snapshots = snapshot_count(ctx, session.account.id).await;
+    json!({
+        "user": user_view(&session.account),
+        "sync": sync_view(&session.user, &session.account, snapshots),
+        "mustChangePassword": session
+            .user
+            .must_change_password
+            .load(Ordering::Relaxed),
+    })
+}
+
+fn write_login_log(
+    store: &Store,
+    device: &auth::DeviceInfo,
+    phone: &str,
+    user_id: Option<u64>,
+    result: &str,
+    reason: &str,
+    session_id: Option<u64>,
+) {
+    let entry = store::LoginLogEntry {
+        user_id,
+        phone: phone.chars().take(11).collect(),
+        device: device.clone(),
+        result: result.to_string(),
+        reason: reason.to_string(),
+        session_id,
+    };
+    if let Err(error) = store.log_login(&entry) {
+        eprintln!("写入登录日志失败：{error}");
+    }
+}
+
+async fn create_account_session(
+    ctx: &Ctx,
+    user_id: u64,
+    device: &auth::DeviceInfo,
+) -> Result<(String, u64), AuthError> {
+    let store = require_store(ctx)?;
+    let token = auth::new_token();
+    let token_hash = auth::token_hash(&token);
+    let device = device.clone();
+    let session_id = tokio::task::spawn_blocking(move || {
+        if store.active_session_count(user_id).unwrap_or(0) >= MAX_SESSIONS {
+            store.revoke_oldest_session(user_id);
+        }
+        store.create_session(user_id, &token_hash, &device, SESSION_DAYS)
+    })
+    .await
+    .map_err(|error| AuthError::internal(error.to_string()))?
+    .map_err(AuthError::internal)?;
+    Ok((token, session_id))
+}
+
+#[derive(Deserialize)]
+struct CaptchaQuery {
+    #[serde(default)]
+    purpose: String,
+}
+
+async fn auth_captcha(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Query(query): Query<CaptchaQuery>,
+) -> Result<Json<Value>, AuthError> {
+    let ip = auth::client_ip(&headers);
+    if !ctx.allow(&format!("captcha:{ip}"), 10, Duration::from_secs(60)) {
+        return Err(AuthError::too_many(
+            "验证码请求过于频繁，请稍后再试。",
+            false,
+        ));
+    }
+    let purpose = if query.purpose == "register" {
+        "register"
+    } else {
+        "login"
+    };
+    let (ticket, code) = ctx.issue_captcha(purpose, &ip);
+    let png = captcha::render_png(&code).map_err(AuthError::internal)?;
+    use base64::Engine;
+    let image = base64::engine::general_purpose::STANDARD.encode(png);
+    Ok(Json(json!({
+        "ticket": ticket,
+        "image": format!("data:image/png;base64,{image}"),
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegisterReq {
+    phone: String,
+    password: String,
+    #[serde(default)]
+    invite_code: String,
+    #[serde(default)]
+    captcha_ticket: String,
+    #[serde(default)]
+    captcha: String,
+    #[serde(default)]
+    consent_version: String,
+}
+
+async fn auth_register(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<RegisterReq>,
+) -> Result<Response, AuthError> {
+    require_request(&ctx, &headers)?;
+    let device_info = auth::device_info_from_headers(&headers).ok_or_else(|| {
+        AuthError::bad_request(
+            "device_required",
+            "请刷新页面或重新打开应用后再试。",
+        )
+    })?;
+    let phone_for_log = auth::normalize_phone(&req.phone).unwrap_or_default();
+    if ctx.config.registration_mode == RegistrationMode::Closed {
+        let store = require_store(&ctx)?;
+        write_login_log(
+            &store,
+            &device_info,
+            &phone_for_log,
+            None,
+            "registration_closed",
+            "closed",
+            None,
+        );
+        return Err(AuthError::forbidden(
+            "registration_closed",
+            "当前暂未开放注册。",
+        ));
+    }
+    let ip = auth::client_ip(&headers);
+    if let Err(wait) = ctx.allow_with_wait(
+        &format!("register_attempt:{ip}"),
+        10,
+        Duration::from_secs(60),
+    ) {
+        let seconds = wait.as_secs().max(1);
+        return Err(AuthError::too_many(
+            format!("注册请求过于频繁，请 {seconds} 秒后再试。"),
+            false,
+        ));
+    }
+    let store = require_store(&ctx)?;
+    if store
+        .device_disabled(&device_info.hash)
+        .map_err(AuthError::internal)?
+    {
+        write_login_log(
+            &store,
+            &device_info,
+            &phone_for_log,
+            None,
+            "device_disabled",
+            "device_status",
+            None,
+        );
+        return Err(AuthError::forbidden(
+            "device_disabled",
+            "该设备已被停用，请联系管理员。",
+        ));
+    }
+    if store.count_accounts().map_err(AuthError::internal)? >= MAX_USERS as u64 {
+        write_login_log(
+            &store,
+            &device_info,
+            &phone_for_log,
+            None,
+            "register_failed",
+            "max_users",
+            None,
+        );
+        return Err(AuthError::too_many("测试实例账号数量已达上限。", false));
+    }
+    let Some(phone) = auth::normalize_phone(&req.phone) else {
+        write_login_log(
+            &store,
+            &device_info,
+            &phone_for_log,
+            None,
+            "invalid_phone",
+            "normalize",
+            None,
+        );
+        return Err(AuthError::bad_request(
+            "invalid_phone",
+            "请输入有效的中国大陆手机号。",
+        ));
+    };
+    if let Err(message) = auth::validate_password(&req.password) {
+        write_login_log(
+            &store,
+            &device_info,
+            &phone,
+            None,
+            "invalid_password",
+            "validate",
+            None,
+        );
+        return Err(AuthError::bad_request("invalid_password", message));
+    }
+    if !ctx.verify_captcha(&req.captcha_ticket, &req.captcha, "register", &ip) {
+        write_login_log(
+            &store,
+            &device_info,
+            &phone,
+            None,
+            "captcha_failed",
+            "register",
+            None,
+        );
+        return Err(AuthError::bad_request(
+            "invalid_captcha",
+            "验证码不正确或已过期，请刷新后重试。",
+        ));
+    }
+    if let Err(wait) =
+        ctx.allow_with_wait(&format!("register:{ip}"), 3, Duration::from_secs(60 * 60))
+    {
+        let minutes = ((wait.as_secs() + 59) / 60).max(1);
+        return Err(AuthError::too_many(
+            format!("注册请求过于频繁，请约 {minutes} 分钟后再试。"),
+            false,
+        ));
+    }
+    let invite_hmac = if ctx.config.registration_mode == RegistrationMode::Invite {
+        if auth::normalize_invite(&req.invite_code).len() < 6 {
+            write_login_log(
+                &store,
+                &device_info,
+                &phone,
+                None,
+                "invite_invalid",
+                "format",
+                None,
+            );
+            return Err(AuthError::bad_request(
+                "invalid_invite",
+                "请输入 6 位邀请码。",
+            ));
+        }
+        Some(auth::invite_hmac(&req.invite_code, &ctx.config.auth_secret))
+    } else {
+        None
+    };
+    let password_hash = ctx
+        .hash_password_slow(req.password.clone())
+        .await
+        .map_err(AuthError::internal)?;
+    let board_key = auth::token_hash(&auth::new_token());
+    let empty_board = serde_json::to_string(&Board::default()).unwrap_or_else(|_| "{}".to_string());
+    let consent_version = if req.consent_version.trim().is_empty() {
+        CONSENT_VERSION.to_string()
+    } else {
+        req.consent_version.chars().take(16).collect()
+    };
+    let register_store = store.clone();
+    let phone_for_store = phone.clone();
+    let invite_for_store = invite_hmac.clone();
+    let consent_for_store = consent_version.clone();
+    let empty_for_store = empty_board.clone();
+    let device_for_store = device_info.clone();
+    let register_result = tokio::task::spawn_blocking(move || {
+        register_store.register_account(
+            &phone_for_store,
+            &password_hash,
+            &board_key,
+            &consent_for_store,
+            invite_for_store.as_deref(),
+            &empty_for_store,
+            &device_for_store,
+        )
+    })
+    .await
+    .map_err(|error| AuthError::internal(error.to_string()))?;
+    let user_id = match register_result {
+        Ok(user_id) => user_id,
+        Err(error) => {
+            let (result, reason) = if error.contains("已注册") {
+                ("phone_exists", "duplicate")
+            } else if error.contains("邀请码") {
+                ("invite_invalid", "unusable")
+            } else {
+                ("register_failed", "store")
+            };
+            write_login_log(
+                &store,
+                &device_info,
+                &phone,
+                None,
+                result,
+                reason,
+                None,
+            );
+            let auth_error = if error.contains("已注册") {
+                AuthError::bad_request("phone_exists", error)
+            } else {
+                AuthError::bad_request("register_failed", error)
+            };
+            return Err(auth_error);
+        }
+    };
+    let (token, session_id) = create_account_session(&ctx, user_id, &device_info).await?;
+    write_login_log(
+        &store,
+        &device_info,
+        &phone,
+        Some(user_id),
+        "registered",
+        "register",
+        Some(session_id),
+    );
+    let account = store
+        .account_by_id(user_id)
+        .map_err(AuthError::internal)?
+        .ok_or_else(|| AuthError::internal("账号创建后读取失败。"))?;
+    let user = ctx
+        .account_user(&account)
+        .await
+        .map_err(AuthError::internal)?;
+    let session = AuthSession {
+        user,
+        account,
+        token_hash: auth::token_hash(&token),
+    };
+    let payload = auth_payload(&ctx, &session).await;
+    Ok(json_with_cookie(
+        payload,
+        auth::session_cookie(&token, SESSION_DAYS, ctx.config.cookie_secure),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoginReq {
+    phone: String,
+    password: String,
+    #[serde(default)]
+    captcha_ticket: String,
+    #[serde(default)]
+    captcha: String,
+}
+
+async fn auth_login(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<LoginReq>,
+) -> Result<Response, AuthError> {
+    require_request(&ctx, &headers)?;
+    let device_info = auth::device_info_from_headers(&headers).ok_or_else(|| {
+        AuthError::bad_request(
+            "device_required",
+            "请刷新页面或重新打开应用后再试。",
+        )
+    })?;
+    let ip = auth::client_ip(&headers);
+    if !ctx.allow(&format!("login:{ip}"), 30, Duration::from_secs(60)) {
+        return Err(AuthError::too_many("登录请求过于频繁，请稍后再试。", false));
+    }
+    let store = require_store(&ctx)?;
+    let Some(phone) = auth::normalize_phone(&req.phone) else {
+        write_login_log(
+            &store,
+            &device_info,
+            &req.phone,
+            None,
+            "invalid_phone",
+            "normalize",
+            None,
+        );
+        return Err(AuthError::bad_request(
+            "invalid_phone",
+            "请输入有效的中国大陆手机号。",
+        ));
+    };
+    if req.password.is_empty() {
+        write_login_log(
+            &store,
+            &device_info,
+            &phone,
+            None,
+            "invalid_password",
+            "empty",
+            None,
+        );
+        return Err(AuthError::bad_request("invalid_password", "请输入密码。"));
+    }
+    let account = store
+        .account_by_phone(&phone)
+        .map_err(AuthError::internal)?;
+    if store
+        .device_disabled(&device_info.hash)
+        .map_err(AuthError::internal)?
+    {
+        write_login_log(
+            &store,
+            &device_info,
+            &phone,
+            account.as_ref().map(|account| account.id),
+            "device_disabled",
+            "device_status",
+            None,
+        );
+        return Err(AuthError::forbidden(
+            "device_disabled",
+            "该设备已被停用，请联系管理员。",
+        ));
+    }
+    let fail_key = format!("{phone}|{ip}");
+    let failures = ctx.login_failure_count(&fail_key);
+    let captcha_required = failures >= 3
+        || account
+            .as_ref()
+            .is_some_and(|account| account.failed_attempts >= 3);
+    if captcha_required && !ctx.verify_captcha(&req.captcha_ticket, &req.captcha, "login", &ip) {
+        write_login_log(
+            &store,
+            &device_info,
+            &phone,
+            account.as_ref().map(|account| account.id),
+            "captcha_failed",
+            "login",
+            None,
+        );
+        return Err(AuthError {
+            status: StatusCode::UNAUTHORIZED,
+            code: "captcha_required",
+            message: "请输入正确的验证码。".to_string(),
+            captcha_required: true,
+        });
+    }
+    let locked = account.as_ref().is_some_and(|account| account.locked);
+    if locked {
+        let until = account
+            .as_ref()
+            .and_then(|account| account.locked_until.clone())
+            .unwrap_or_default();
+        write_login_log(
+            &store,
+            &device_info,
+            &phone,
+            account.as_ref().map(|account| account.id),
+            "locked",
+            "failed_attempts",
+            None,
+        );
+        return Err(AuthError::too_many(
+            if until.is_empty() {
+                "尝试次数过多，请 15 分钟后再试。".to_string()
+            } else {
+                format!("尝试次数过多，请于 {until} 后重试。")
+            },
+            true,
+        ));
+    }
+    let password_ok = if let Some(account) = &account {
+        ctx.verify_password_slow(account.password_hash.clone(), req.password.clone())
+            .await
+            .map_err(AuthError::internal)?
+    } else {
+        let hash = auth::dummy_hash().to_string();
+        let _ = ctx
+            .verify_password_slow(hash, req.password.clone())
+            .await
+            .map_err(AuthError::internal)?;
+        false
+    };
+    let Some(account) = account else {
+        let count = ctx.note_login_failure(&fail_key);
+        write_login_log(
+            &store,
+            &device_info,
+            &phone,
+            None,
+            "bad_credentials",
+            "unknown_phone",
+            None,
+        );
+        return Err(AuthError {
+            status: StatusCode::UNAUTHORIZED,
+            code: if count >= 3 {
+                "captcha_required"
+            } else {
+                "bad_credentials"
+            },
+            message: "手机号或密码不正确。".to_string(),
+            captcha_required: count >= 3,
+        });
+    };
+    if !password_ok {
+        store.record_login_failure(account.id);
+        let count = ctx.note_login_failure(&fail_key);
+        write_login_log(
+            &store,
+            &device_info,
+            &phone,
+            Some(account.id),
+            "bad_credentials",
+            "wrong_password",
+            None,
+        );
+        return Err(AuthError {
+            status: StatusCode::UNAUTHORIZED,
+            code: if count >= 3 {
+                "captcha_required"
+            } else {
+                "bad_credentials"
+            },
+            message: "手机号或密码不正确。".to_string(),
+            captcha_required: count >= 3,
+        });
+    }
+    if account.temp_password_expired {
+        write_login_log(
+            &store,
+            &device_info,
+            &phone,
+            Some(account.id),
+            "temp_password_expired",
+            "temp_password",
+            None,
+        );
+        return Err(AuthError::bad_request(
+            "temp_password_expired",
+            "临时密码已过期，请联系管理员重新重置。",
+        ));
+    }
+    if account.status != 1 {
+        let _ = store.record_device(account.id, &device_info);
+        write_login_log(
+            &store,
+            &device_info,
+            &phone,
+            Some(account.id),
+            "account_disabled",
+            "account_status",
+            None,
+        );
+        return Err(AuthError::forbidden(
+            "account_disabled",
+            "账号已停用，请联系管理员。",
+        ));
+    }
+    ctx.clear_login_failures(&fail_key);
+    store.record_login_success(account.id, &device_info.ip_hash);
+    store
+        .record_device(account.id, &device_info)
+        .map_err(AuthError::internal)?;
+    let (token, session_id) = create_account_session(&ctx, account.id, &device_info).await?;
+    write_login_log(
+        &store,
+        &device_info,
+        &phone,
+        Some(account.id),
+        "success",
+        "password",
+        Some(session_id),
+    );
+    let account = store
+        .account_by_id(account.id)
+        .map_err(AuthError::internal)?
+        .ok_or_else(|| AuthError::internal("账号读取失败。"))?;
+    let user = ctx
+        .account_user(&account)
+        .await
+        .map_err(AuthError::internal)?;
+    let session = AuthSession {
+        user,
+        account,
+        token_hash: auth::token_hash(&token),
+    };
+    let payload = auth_payload(&ctx, &session).await;
+    Ok(json_with_cookie(
+        payload,
+        auth::session_cookie(&token, SESSION_DAYS, ctx.config.cookie_secure),
+    ))
+}
+
+async fn auth_me(State(ctx): State<Arc<Ctx>>, headers: HeaderMap) -> Result<Response, AuthError> {
+    let session = ctx.auth_user(&headers).await?;
+    Ok(Json(auth_payload(&ctx, &session).await).into_response())
+}
+
+async fn auth_logout(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+) -> Result<Response, AuthError> {
+    require_request(&ctx, &headers)?;
+    if let Some(token) = auth::cookie_token(&headers) {
+        if let Some(store) = ctx.store.clone() {
+            let hash = auth::token_hash(&token);
+            tokio::task::spawn_blocking(move || store.revoke_session(&hash));
+        }
+    }
+    Ok(clear_cookie_response(&ctx, StatusCode::NO_CONTENT))
+}
+
+async fn auth_logout_all(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+) -> Result<Response, AuthError> {
+    require_request(&ctx, &headers)?;
+    let session = ctx.auth_user(&headers).await?;
+    if let Some(store) = ctx.store.clone() {
+        let user_id = session.account.id;
+        tokio::task::spawn_blocking(move || store.revoke_all_sessions(user_id));
+    }
+    Ok(clear_cookie_response(&ctx, StatusCode::NO_CONTENT))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PasswordReq {
+    current_password: String,
+    new_password: String,
+}
+
+async fn auth_password(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<PasswordReq>,
+) -> Result<Response, AuthError> {
+    require_request(&ctx, &headers)?;
+    let session = ctx.auth_user(&headers).await?;
+    let store = require_store(&ctx)?;
+    if req.new_password == req.current_password {
+        return Err(AuthError::bad_request(
+            "same_password",
+            "新密码不能与当前密码相同。",
+        ));
+    }
+    if !ctx
+        .verify_password_slow(session.account.password_hash.clone(), req.current_password)
+        .await
+        .map_err(AuthError::internal)?
+    {
+        return Err(AuthError::bad_request("bad_password", "当前密码不正确。"));
+    }
+    auth::validate_password(&req.new_password)
+        .map_err(|message| AuthError::bad_request("invalid_password", message))?;
+    let new_hash = ctx
+        .hash_password_slow(req.new_password)
+        .await
+        .map_err(AuthError::internal)?;
+    let user_id = session.account.id;
+    let hash_for_store = new_hash.clone();
+    let token_hash = session.token_hash.clone();
+    tokio::task::spawn_blocking(move || {
+        store.update_password(user_id, &hash_for_store, false, None)?;
+        store.revoke_other_sessions(user_id, &token_hash);
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|error| AuthError::internal(error.to_string()))?
+    .map_err(AuthError::internal)?;
+    session
+        .user
+        .must_change_password
+        .store(false, Ordering::Relaxed);
+    let account = ctx
+        .store
+        .as_ref()
+        .unwrap()
+        .account_by_id(user_id)
+        .map_err(AuthError::internal)?
+        .ok_or_else(|| AuthError::internal("账号读取失败。"))?;
+    let session = AuthSession { account, ..session };
+    Ok(Json(auth_payload(&ctx, &session).await).into_response())
+}
+
+#[derive(Deserialize)]
+struct DeleteAccountReq {
+    password: String,
+    confirm: String,
+}
+
+async fn account_delete(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<DeleteAccountReq>,
+) -> Result<Response, AuthError> {
+    require_request(&ctx, &headers)?;
+    let session = ctx.auth_user(&headers).await?;
+    if req.confirm.trim() != "注销" {
+        return Err(AuthError::bad_request(
+            "bad_confirm",
+            "请输入“注销”完成二次确认。",
+        ));
+    }
+    if !ctx
+        .verify_password_slow(session.account.password_hash.clone(), req.password)
+        .await
+        .map_err(AuthError::internal)?
+    {
+        return Err(AuthError::bad_request("bad_password", "密码不正确。"));
+    }
+    let store = require_store(&ctx)?;
+    let user_id = session.account.id;
+    let board_key = tokio::task::spawn_blocking(move || store.delete_account(user_id))
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?
+        .map_err(AuthError::internal)?;
+    if let Some(board_key) = &board_key {
+        let _ = std::fs::remove_dir_all(
+            ctx.data_root
+                .join("users")
+                .join(user_directory_name(board_key)),
+        );
+    }
+    if let Ok(mut users) = ctx.users.lock() {
+        users.remove(&Ctx::account_key(user_id));
+    }
+    Ok(clear_cookie_response(&ctx, StatusCode::NO_CONTENT))
+}
+
+#[derive(Serialize, Deserialize)]
+struct SyncEnvelope {
+    format: String,
+    board: Board,
+    #[serde(default)]
+    files: HashMap<String, String>,
+}
+
+fn read_user_files(user: &WebUser) -> HashMap<String, String> {
+    let directory = user.state.storage.directory();
+    let mut files = HashMap::new();
+    for name in USER_FILES {
+        if let Ok(content) = std::fs::read_to_string(directory.join(name)) {
+            if !content.trim().is_empty() {
+                files.insert(name.to_string(), content);
+            }
+        }
+    }
+    if !files.contains_key("futures-watchlist.json") {
+        if let Ok(content) = std::fs::read_to_string(directory.join(LEGACY_FUTURES_FILE)) {
+            if !content.trim().is_empty() {
+                files.insert("futures-watchlist.json".to_string(), content);
+            }
+        }
+    }
+    files
+}
+
+fn sync_envelope(user: &WebUser) -> Result<(SyncEnvelope, String), String> {
+    let mut board = user
+        .state
+        .board
+        .lock()
+        .map_err(|_| "看板锁定失败。".to_string())?
+        .clone();
+    board.snapshots.clear();
+    if let Some(observations) = &mut board.observations {
+        for observation in observations.values_mut() {
+            observation.series = None;
+        }
+    }
+    let envelope = SyncEnvelope {
+        format: "funddesk-sync-v1".to_string(),
+        board,
+        files: read_user_files(user),
+    };
+    let text =
+        serde_json::to_string(&envelope).map_err(|error| format!("同步数据序列化失败：{error}"))?;
+    if text.len() > SYNC_MAX_BYTES {
+        return Err("看板同步数据超过 8 MB，请先导出完整备份并精简持仓。".to_string());
+    }
+    Ok((envelope, text))
+}
+
+fn apply_sync_envelope(user: &WebUser, envelope: &SyncEnvelope) -> Result<(), String> {
+    if envelope.format != "funddesk-sync-v1" {
+        return Err("同步数据格式不受支持。".to_string());
+    }
+    let custom = match envelope.files.get("futures-watchlist.json") {
+        Some(content) if !content.trim().is_empty() => {
+            serde_json::from_str::<Vec<service::CustomFutures>>(content)
+                .map_err(|_| "期货自选文件格式无效。".to_string())?
+        }
+        _ => Vec::new(),
+    };
+    let order = match envelope.files.get("futures-order.json") {
+        Some(content) if !content.trim().is_empty() => serde_json::from_str::<Vec<String>>(content)
+            .map_err(|_| "期货排序文件格式无效。".to_string())?,
+        _ => Vec::new(),
+    };
+    let validation = serde_json::to_vec(&json!({
+        "version": 4,
+        "board": envelope.board,
+    }))
+    .map_err(|error| error.to_string())?;
+    let backup = BoardBackup::decode(&validation).map_err(|error| error.to_string())?;
+    if !service::try_begin_refresh(&user.state, false) {
+        return Err("基金数据正在刷新，请稍后重试。".to_string());
+    }
+    let result = (|| {
+        let mut current = user
+            .state
+            .board
+            .lock()
+            .map_err(|_| "看板锁定失败。".to_string())?;
+        let mut restored = backup.board.clone();
+        let codes = restored
+            .holdings
+            .iter()
+            .map(|holding| holding.id().to_string())
+            .collect::<std::collections::HashSet<_>>();
+        restored.snapshots = current
+            .snapshots
+            .iter()
+            .filter(|(code, _)| codes.contains(*code))
+            .map(|(code, snapshot)| (code.clone(), snapshot.clone()))
+            .collect();
+        funddesk_core::backup::restore_board(&user.state.storage, &restored, &current)
+            .map_err(|error| error.to_string())?;
+        *current = restored;
+        Ok::<(), String>(())
+    })();
+    service::finish_refresh(&user.state, false);
+    result?;
+
+    let directory = user.state.storage.directory();
+    for name in USER_FILES {
+        let path = directory.join(name);
+        match envelope.files.get(name) {
+            Some(content) if !content.trim().is_empty() => {
+                std::fs::write(&path, content)
+                    .map_err(|error| format!("写入 {name} 失败：{error}"))?;
+            }
+            _ => {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    let _ = std::fs::remove_file(directory.join(LEGACY_FUTURES_FILE));
+    if let Ok(mut items) = user.state.custom_futures.lock() {
+        *items = custom;
+    }
+    if let Ok(mut items) = user.state.futures_order.lock() {
+        *items = order;
+    }
+    user.dirty.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(data))
+}
+
+fn gzip(data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder
+        .write_all(data)
+        .map_err(|error| format!("同步数据压缩失败：{error}"))?;
+    encoder
+        .finish()
+        .map_err(|error| format!("同步数据压缩失败：{error}"))
+}
+
+async fn sync_status(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+) -> Result<Response, AuthError> {
+    let session = ctx.auth_user(&headers).await?;
+    let snapshots = snapshot_count(&ctx, session.account.id).await;
+    Ok(Json(json!({
+        "sync": sync_view(&session.user, &session.account, snapshots),
+    }))
+    .into_response())
+}
+
+async fn sync_draft(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+) -> Result<Response, AuthError> {
+    let session = ctx.auth_user(&headers).await?;
+    let (_envelope, text) = sync_envelope(&session.user)
+        .map_err(|error| AuthError::bad_request("sync_failed", error))?;
+    let sync = session
+        .user
+        .sync
+        .lock()
+        .map(|sync| sync.clone())
+        .unwrap_or_default();
+    Ok(Json(json!({
+        "text": text,
+        "version": sync.version,
+        "savedAt": chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
+        "funds": session
+            .user
+            .state
+            .board
+            .lock()
+            .map(|board| board.holdings.len())
+            .unwrap_or(0),
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncRestoreReq {
+    text: String,
+    #[serde(default)]
+    base_version: Option<u64>,
+    #[serde(default)]
+    force: bool,
+}
+
+async fn sync_restore(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<SyncRestoreReq>,
+) -> Result<Response, AuthError> {
+    require_request(&ctx, &headers)?;
+    let session = ctx.auth_user(&headers).await?;
+    let _sync_guard = session.user.sync_lock.lock().await;
+    let current_version = session.account.board_version;
+    if let Some(base) = req.base_version {
+        if base != current_version && !req.force {
+            return Err(AuthError::conflict(
+                "version_conflict",
+                format!("服务端已更新到版本 {current_version}，请确认后再覆盖。"),
+            ));
+        }
+    }
+    if req.text.len() > SYNC_MAX_BYTES {
+        return Err(AuthError::bad_request(
+            "sync_too_large",
+            "本机草稿超过 8 MB，无法恢复。",
+        ));
+    }
+    let envelope: SyncEnvelope = serde_json::from_str(&req.text)
+        .map_err(|_| AuthError::bad_request("invalid_sync", "本机草稿格式无效。"))?;
+    apply_sync_envelope(&session.user, &envelope)
+        .map_err(|error| AuthError::bad_request("invalid_sync", error))?;
+    let snapshots = snapshot_count(&ctx, session.account.id).await;
+    Ok(Json(json!({
+        "board": service::bootstrap(&session.user.state).board,
+        "sync": sync_view(&session.user, &session.account, snapshots),
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncUploadReq {
+    #[serde(default)]
+    draft: Option<String>,
+    #[serde(default)]
+    base_version: Option<u64>,
+    #[serde(default)]
+    force: bool,
+}
+
+async fn sync_upload(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<SyncUploadReq>,
+) -> Result<Response, AuthError> {
+    require_request(&ctx, &headers)?;
+    let session = ctx.auth_user(&headers).await?;
+    let Some(user_id) = session.user.user_id else {
+        return Err(AuthError::bad_request(
+            "sync_unavailable",
+            "当前会话不支持账号同步。",
+        ));
+    };
+    let _sync_guard = session.user.sync_lock.lock().await;
+    let store = require_store(&ctx)?;
+    let current_version = store
+        .account_by_id(user_id)
+        .map_err(AuthError::internal)?
+        .map(|account| account.board_version)
+        .ok_or_else(|| AuthError::internal("账号读取失败。"))?;
+    if let Some(base) = req.base_version {
+        if base != current_version && !req.force {
+            return Err(AuthError::conflict(
+                "version_conflict",
+                format!("服务端已更新到版本 {current_version}，请确认后再覆盖。"),
+            ));
+        }
+    }
+    if !req
+        .draft
+        .as_deref()
+        .is_some_and(|text| !text.trim().is_empty())
+    {
+        let account = store
+            .account_by_id(user_id)
+            .map_err(AuthError::internal)?
+            .ok_or_else(|| AuthError::internal("账号读取失败。"))?;
+        let snapshots = snapshot_count(&ctx, account.id).await;
+        return Ok(Json(json!({
+            "sync": sync_view(&session.user, &account, snapshots),
+        }))
+        .into_response());
+    }
+    if let Some(draft) = req.draft.filter(|text| !text.trim().is_empty()) {
+        if draft.len() > SYNC_MAX_BYTES {
+            return Err(AuthError::bad_request(
+                "sync_too_large",
+                "本机草稿超过 8 MB，无法同步。",
+            ));
+        }
+        let envelope: SyncEnvelope = serde_json::from_str(&draft)
+            .map_err(|_| AuthError::bad_request("invalid_sync", "本机草稿格式无效。"))?;
+        apply_sync_envelope(&session.user, &envelope)
+            .map_err(|error| AuthError::bad_request("invalid_sync", error))?;
+    }
+    let (envelope, text) = sync_envelope(&session.user).map_err(AuthError::internal)?;
+    let payload_sha = sha256_hex(text.as_bytes());
+    let current_meta = session
+        .user
+        .sync
+        .lock()
+        .map(|sync| sync.clone())
+        .unwrap_or_default();
+    if current_meta.version > 0 && current_meta.last_sync_hash == payload_sha {
+        session.user.dirty.store(false, Ordering::Relaxed);
+        let snapshots = snapshot_count(&ctx, session.account.id).await;
+        return Ok(Json(json!({
+            "sync": sync_view(&session.user, &session.account, snapshots),
+        }))
+        .into_response());
+    }
+    let compressed = gzip(text.as_bytes()).map_err(AuthError::internal)?;
+    let board_key = session.user.board_key.clone();
+    let board_json = {
+        let board = session
+            .user
+            .state
+            .board
+            .lock()
+            .map_err(|_| AuthError::internal("看板锁定失败。"))?;
+        serde_json::to_string(&*board)
+            .map_err(|error| AuthError::internal(format!("看板序列化失败：{error}")))?
+    };
+    let mut files = envelope
+        .files
+        .iter()
+        .map(|(name, content)| (name.clone(), content.clone()))
+        .collect::<Vec<_>>();
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    let save_store = store.clone();
+    let payload_sha_for_store = payload_sha.clone();
+    let payload_bytes = text.len();
+    let outcome = tokio::task::spawn_blocking(move || {
+        save_store.save_sync(
+            user_id,
+            &board_key,
+            &board_json,
+            &files,
+            req.base_version,
+            req.force,
+            &compressed,
+            payload_bytes,
+            &payload_sha_for_store,
+            SYNC_KEEP_VERSIONS,
+        )
+    })
+    .await
+    .map_err(|error| AuthError::internal(error.to_string()))?
+    .map_err(AuthError::internal)?;
+    let saved_version = match outcome {
+        SaveSyncOutcome::Saved(version) => version,
+        SaveSyncOutcome::Conflict(current) => {
+            return Err(AuthError::conflict(
+                "version_conflict",
+                format!("服务端已更新到版本 {current}，请确认后再覆盖。"),
+            ));
+        }
+    };
+    if let Ok(mut sync) = session.user.sync.lock() {
+        sync.version = saved_version;
+        sync.synced_at = Some(chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string());
+        sync.last_sync_hash = payload_sha;
+    }
+    session.user.dirty.store(false, Ordering::Relaxed);
+    let account = store
+        .account_by_id(user_id)
+        .map_err(AuthError::internal)?
+        .ok_or_else(|| AuthError::internal("账号读取失败。"))?;
+    let snapshots = snapshot_count(&ctx, account.id).await;
+    Ok(Json(json!({
+        "sync": sync_view(&session.user, &account, snapshots),
+    }))
+    .into_response())
+}
+
+async fn sync_download(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+) -> Result<Response, AuthError> {
+    require_request(&ctx, &headers)?;
+    let session = ctx.auth_user(&headers).await?;
+    let _sync_guard = session.user.sync_lock.lock().await;
+    let Some(_user_id) = session.user.user_id else {
+        return Err(AuthError::bad_request(
+            "sync_unavailable",
+            "当前会话不支持账号同步。",
+        ));
+    };
+    if session.account.board_version == 0 {
+        return Err(AuthError::not_found(
+            "not_synced",
+            "尚未同步过，当前没有可恢复的服务端版本。",
+        ));
+    }
+    let store = require_store(&ctx)?;
+    let board_key = session.user.board_key.clone();
+    let board_key_for_load = board_key.clone();
+    let board_json = tokio::task::spawn_blocking(move || store.load_board(&board_key_for_load))
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?
+        .map_err(AuthError::internal)?
+        .ok_or_else(|| AuthError::not_found("not_synced", "服务端没有已同步的看板。"))?;
+    let store = require_store(&ctx)?;
+    let files = tokio::task::spawn_blocking(move || store.load_files(&board_key))
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?
+        .map_err(AuthError::internal)?
+        .into_iter()
+        .collect::<HashMap<_, _>>();
+    let board: Board = serde_json::from_str(&board_json)
+        .map_err(|_| AuthError::internal("服务端看板格式无效。"))?;
+    let envelope = SyncEnvelope {
+        format: "funddesk-sync-v1".to_string(),
+        board,
+        files,
+    };
+    apply_sync_envelope(&session.user, &envelope).map_err(AuthError::internal)?;
+    session.user.dirty.store(false, Ordering::Relaxed);
+    let snapshots = snapshot_count(&ctx, session.account.id).await;
+    Ok(Json(json!({
+        "board": service::bootstrap(&session.user.state).board,
+        "sync": sync_view(&session.user, &session.account, snapshots),
+    }))
+    .into_response())
+}
+
+fn require_internal(ctx: &Ctx, headers: &HeaderMap) -> Result<String, AuthError> {
+    let expected = ctx
+        .config
+        .internal_token
+        .as_deref()
+        .ok_or_else(|| AuthError::forbidden("internal_disabled", "内部管理接口未启用。"))?;
+    let actual = headers
+        .get("x-internal-token")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if actual != expected {
+        return Err(AuthError::forbidden(
+            "internal_denied",
+            "内部管理接口认证失败。",
+        ));
+    }
+    let actor = headers
+        .get("x-internal-actor")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && value.len() <= 64)
+        .ok_or_else(|| AuthError::forbidden("internal_denied", "内部管理调用缺少管理员身份。"))?;
+    let timestamp = headers
+        .get("x-internal-timestamp")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| AuthError::forbidden("internal_denied", "内部管理调用缺少时间戳。"))?;
+    let timestamp_value = timestamp
+        .parse::<i64>()
+        .map_err(|_| AuthError::forbidden("internal_denied", "内部管理调用时间戳无效。"))?;
+    let now = chrono::Utc::now().timestamp();
+    if timestamp_value < now - 300 || timestamp_value > now + 300 {
+        return Err(AuthError::forbidden(
+            "internal_expired",
+            "内部管理调用已过期，请重试。",
+        ));
+    }
+    let nonce = headers
+        .get("x-internal-nonce")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| value.len() >= 16 && value.len() <= 128)
+        .ok_or_else(|| AuthError::forbidden("internal_denied", "内部管理调用缺少随机数。"))?;
+    let signature = headers
+        .get("x-internal-signature")
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| AuthError::forbidden("internal_denied", "内部管理调用缺少签名。"))?;
+    if !auth::verify_internal_actor(expected.as_bytes(), actor, timestamp, nonce, signature) {
+        return Err(AuthError::forbidden(
+            "internal_denied",
+            "内部管理调用签名无效。",
+        ));
+    }
+    let Ok(mut nonces) = ctx.internal_nonces.lock() else {
+        return Err(AuthError::internal("内部管理随机数表锁定失败。"));
+    };
+    let now = Instant::now();
+    nonces.retain(|_, at| now.duration_since(*at) < Duration::from_secs(600));
+    if nonces.contains_key(nonce) {
+        return Err(AuthError::forbidden(
+            "internal_replay",
+            "内部管理调用已重复使用。",
+        ));
+    }
+    nonces.insert(nonce.to_string(), now);
+    Ok(actor.to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AdminUserReq {
+    user_id: u64,
+}
+
+async fn admin_reset_password(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<AdminUserReq>,
+) -> Result<Response, AuthError> {
+    let actor = require_internal(&ctx, &headers)?;
+    let store = require_store(&ctx)?;
+    let temp = auth::temp_password();
+    let hash = ctx
+        .hash_password_slow(temp.clone())
+        .await
+        .map_err(AuthError::internal)?;
+    let user_id = req.user_id;
+    let hash_for_store = hash.clone();
+    tokio::task::spawn_blocking(move || {
+        store.update_password(user_id, &hash_for_store, true, Some(24 * 60 * 60))?;
+        store.revoke_all_sessions(user_id);
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|error| AuthError::internal(error.to_string()))?
+    .map_err(AuthError::internal)?;
+    if let Some(user) = ctx.cached_account(user_id) {
+        user.must_change_password.store(true, Ordering::Relaxed);
+    }
+    if let Some(store) = &ctx.store {
+        store.audit(
+            &actor,
+            "重置用户密码",
+            &format!("user#{user_id}"),
+            "生成 24 小时临时密码并撤销全部会话",
+            "",
+        );
+    }
+    Ok(Json(json!({
+        "tempPassword": temp,
+        "expiresInHours": 24,
+    }))
+    .into_response())
+}
+
+async fn admin_revoke_sessions(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<AdminUserReq>,
+) -> Result<Response, AuthError> {
+    let actor = require_internal(&ctx, &headers)?;
+    let store = require_store(&ctx)?;
+    let user_id = req.user_id;
+    tokio::task::spawn_blocking(move || store.revoke_all_sessions(user_id))
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?;
+    if let Some(store) = &ctx.store {
+        store.audit(
+            &actor,
+            "撤销用户会话",
+            &format!("user#{user_id}"),
+            "管理员撤销全部登录会话",
+            "",
+        );
+    }
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AdminStatusReq {
+    user_id: u64,
+    status: i8,
+}
+
+async fn admin_set_status(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<AdminStatusReq>,
+) -> Result<Response, AuthError> {
+    let actor = require_internal(&ctx, &headers)?;
+    let store = require_store(&ctx)?;
+    let user_id = req.user_id;
+    let status = req.status;
+    if status != 0 && status != 1 {
+        return Err(AuthError::bad_request(
+            "invalid_status",
+            "账号状态只能是 0 或 1。",
+        ));
+    }
+    tokio::task::spawn_blocking(move || {
+        store.set_account_status(user_id, status)?;
+        if status != 1 {
+            store.revoke_all_sessions(user_id);
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|error| AuthError::internal(error.to_string()))?
+    .map_err(AuthError::internal)?;
+    if status != 1 {
+        if let Ok(mut users) = ctx.users.lock() {
+            users.remove(&Ctx::account_key(user_id));
+        }
+    }
+    if let Some(store) = &ctx.store {
+        store.audit(
+            &actor,
+            "修改账号状态",
+            &format!("user#{user_id}"),
+            &format!("status={status}"),
+            "",
+        );
+    }
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+async fn admin_delete_account(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<AdminUserReq>,
+) -> Result<Response, AuthError> {
+    let actor = require_internal(&ctx, &headers)?;
+    let store = require_store(&ctx)?;
+    let user_id = req.user_id;
+    let board_key = tokio::task::spawn_blocking(move || store.delete_account(user_id))
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?
+        .map_err(AuthError::internal)?;
+    if let Some(board_key) = &board_key {
+        let _ = std::fs::remove_dir_all(
+            ctx.data_root
+                .join("users")
+                .join(user_directory_name(board_key)),
+        );
+    }
+    if let Ok(mut users) = ctx.users.lock() {
+        users.remove(&Ctx::account_key(user_id));
+    }
+    if let Some(store) = &ctx.store {
+        store.audit(
+            &actor,
+            "删除账号",
+            &format!("user#{user_id}"),
+            "删除账号、看板、快照与登录会话",
+            "",
+        );
+    }
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AdminBindLegacyReq {
+    user_id: u64,
+    legacy_token: String,
+}
+
+async fn admin_bind_legacy(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<AdminBindLegacyReq>,
+) -> Result<Response, AuthError> {
+    let actor = require_internal(&ctx, &headers)?;
+    let store = require_store(&ctx)?;
+    let board_key = auth::token_hash(req.legacy_token.trim());
+    let empty_board = serde_json::to_string(&Board::default()).unwrap_or_else(|_| "{}".to_string());
+    let user_id = req.user_id;
+    let board_key_for_store = board_key.clone();
+    tokio::task::spawn_blocking(move || {
+        store.bind_legacy(user_id, &board_key_for_store, &empty_board)
+    })
+    .await
+    .map_err(|error| AuthError::internal(error.to_string()))?
+    .map_err(AuthError::internal)?;
+    if let Ok(mut users) = ctx.users.lock() {
+        users.remove(&Ctx::account_key(user_id));
+    }
+    if let Some(store) = &ctx.store {
+        store.audit(
+            &actor,
+            "绑定旧看板",
+            &format!("user#{user_id}"),
+            &format!("boardKey={}", &board_key[..16.min(board_key.len())]),
+            "",
+        );
+    }
+    Ok(Json(json!({ "ok": true, "boardKey": board_key })).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InviteListReq {
+    #[serde(default = "default_invite_limit")]
+    limit: u32,
+}
+
+fn default_invite_limit() -> u32 {
+    100
+}
+
+async fn admin_invites(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<InviteListReq>,
+) -> Result<Response, AuthError> {
+    require_internal(&ctx, &headers)?;
+    let store = require_store(&ctx)?;
+    let mut invites = tokio::task::spawn_blocking(move || store.list_invites(req.limit))
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?
+        .map_err(AuthError::internal)?;
+    for invite in &mut invites {
+        let Some(cipher) = invite.code_cipher.as_deref() else {
+            continue;
+        };
+        match auth::decrypt_invite_code(cipher, &ctx.config.auth_secret) {
+            Ok(code) => {
+                invite.code = Some(code);
+                invite.code_state = "available".to_string();
+            }
+            Err(error) => {
+                eprintln!("邀请码 #{} 解密失败：{error}", invite.id);
+                invite.code_state = "unreadable".to_string();
+            }
+        }
+    }
+    Ok(Json(json!({ "invites": invites })).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InviteCreateReq {
+    #[serde(default = "default_invite_count")]
+    count: u32,
+    #[serde(default = "default_invite_days")]
+    days: u32,
+    #[serde(default)]
+    note: String,
+}
+
+fn default_invite_count() -> u32 {
+    1
+}
+
+fn default_invite_days() -> u32 {
+    7
+}
+
+async fn admin_invite_create(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<InviteCreateReq>,
+) -> Result<Response, AuthError> {
+    let actor = require_internal(&ctx, &headers)?;
+    let store = require_store(&ctx)?;
+    let count = req.count.clamp(1, 50);
+    let days = req.days.clamp(1, 30);
+    let note = req.note.chars().take(100).collect::<String>();
+    let secret = ctx.config.auth_secret.clone();
+    let mut created = Vec::new();
+    for _ in 0..count {
+        let mut stored: Option<(u64, String)> = None;
+        let mut last_error = String::new();
+        for _ in 0..8 {
+            let code = auth::random_invite_code();
+            let hmac = auth::invite_hmac(&code, &secret);
+            let prefix = code.chars().take(3).collect::<String>();
+            let cipher = auth::encrypt_invite_code(&code, &secret)
+                .map_err(AuthError::internal)?;
+            let store = store.clone();
+            let note = note.clone();
+            let actor = actor.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                store.create_invite(&hmac, &prefix, &cipher, days, &note, &actor)
+            })
+            .await
+            .map_err(|error| AuthError::internal(error.to_string()))?;
+            match result {
+                Ok(id) => {
+                    stored = Some((id, code));
+                    break;
+                }
+                Err(message) => {
+                    last_error = message;
+                    if !last_error.contains("Duplicate") {
+                        return Err(AuthError::internal(last_error));
+                    }
+                }
+            }
+        }
+        let Some((id, code)) = stored else {
+            return Err(AuthError::internal(format!(
+                "生成邀请码失败：{last_error}"
+            )));
+        };
+        created.push(json!({ "id": id, "code": code }));
+    }
+    if let Some(store) = &ctx.store {
+        store.audit(
+            &actor,
+            "生成邀请码",
+            "invite",
+            &format!("count={count}, days={days}"),
+            "",
+        );
+    }
+    Ok(Json(json!({ "invites": created })).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InviteRevokeReq {
+    id: u64,
+}
+
+async fn admin_invite_revoke(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<InviteRevokeReq>,
+) -> Result<Response, AuthError> {
+    let actor = require_internal(&ctx, &headers)?;
+    let store = require_store(&ctx)?;
+    let id = req.id;
+    tokio::task::spawn_blocking(move || store.revoke_invite(id))
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?
+        .map_err(AuthError::internal)?;
+    if let Some(store) = &ctx.store {
+        store.audit(
+            &actor,
+            "作废邀请码",
+            &format!("invite#{id}"),
+            "管理员作废未使用的邀请码",
+            "",
+        );
+    }
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
 async fn background(ctx: Arc<Ctx>) {
     let mut ticker = tokio::time::interval(Duration::from_secs(15));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let limit = Arc::new(tokio::sync::Semaphore::new(4));
+    let mut last_login_log_prune = Instant::now();
     loop {
         ticker.tick().await;
+        if last_login_log_prune.elapsed() >= Duration::from_secs(24 * 60 * 60) {
+            if let Some(store) = ctx.store.clone() {
+                let _ = tokio::task::spawn_blocking(move || {
+                    store.purge_login_logs(LOGIN_LOG_RETENTION_DAYS)
+                })
+                .await;
+            }
+            last_login_log_prune = Instant::now();
+        }
         {
             let mut seen = match ctx.last_seen.lock() {
                 Ok(seen) => seen,
@@ -647,10 +2910,7 @@ async fn background(ctx: Arc<Ctx>) {
                 Err(_) => continue,
             };
             let idle = Duration::from_secs(600);
-            users.retain(|token, _| {
-                seen.get(token)
-                    .is_some_and(|at| at.elapsed() < idle)
-            });
+            users.retain(|token, _| seen.get(token).is_some_and(|at| at.elapsed() < idle));
             seen.retain(|_, at| at.elapsed() < idle);
             if users.len() > MAX_LOADED_USERS {
                 let mut loaded = seen
@@ -700,17 +2960,40 @@ async fn invoke(
     headers: HeaderMap,
     Json(req): Json<InvokeReq>,
 ) -> Result<Json<Value>, (StatusCode, String)> {
-    let supplied = headers
-        .get("x-funddesk-token")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    let user = ctx.user(supplied).await.ok_or_else(|| {
-        (StatusCode::UNAUTHORIZED, "访问令牌无效。".to_string())
-    })?;
-    ctx.touch(&user);
+    let legacy = ctx.config.auth_mode == AuthMode::Legacy;
+    let (user, dirty) = if legacy {
+        let supplied = headers
+            .get("x-funddesk-token")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        let user = ctx
+            .user(supplied)
+            .await
+            .ok_or_else(|| (StatusCode::UNAUTHORIZED, "访问令牌无效。".to_string()))?;
+        ctx.touch(&user, None);
+        (user, false)
+    } else {
+        let session = ctx
+            .auth_user(&headers)
+            .await
+            .map_err(|error| (error.status, error.message))?;
+        if session.user.must_change_password.load(Ordering::Relaxed) {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "请先修改密码后再使用基金看板。".to_string(),
+            ));
+        }
+        (session.user, true)
+    };
     let result = dispatch(&ctx, &user, &req.cmd, req.args).await;
-    if result.is_ok() && is_mutating(&req.cmd) {
-        persist_board(&ctx, &user, true).await;
+    if result.is_ok() && may_update_board(&req.cmd) {
+        if dirty {
+            if is_mutating(&req.cmd) {
+                user.dirty.store(true, Ordering::Relaxed);
+            }
+        } else {
+            persist_board(&ctx, &user, true).await;
+        }
     }
     result
         .map(Json)
@@ -770,7 +3053,12 @@ async fn dispatch(ctx: &Ctx, user: &WebUser, cmd: &str, args: Value) -> Result<V
         }
         "set_holding" => {
             let args: SetHoldingArgs = parse(args)?;
-            to_value(service::set_holding(state, &args.code, args.shares, args.cost)?)
+            to_value(service::set_holding(
+                state,
+                &args.code,
+                args.shares,
+                args.cost,
+            )?)
         }
         "save_settings" => {
             let args: SettingsArgs = parse(args)?;
@@ -887,21 +3175,32 @@ async fn dispatch(ctx: &Ctx, user: &WebUser, cmd: &str, args: Value) -> Result<V
             board_backup_data(state, args.portable)
         }
         "holdings_backup_text" => holdings_backup_text(state),
-        "holdings_template_text" => Ok(json!(include_str!("../../../src/holdings-import-template.txt"))),
-        "read_holdings_import_file" | "read_board_backup" | "export_board_backup"
-        | "export_board_portable" | "export_holdings_backup"
+        "holdings_template_text" => Ok(json!(include_str!(
+            "../../../src/holdings-import-template.txt"
+        ))),
+        "read_holdings_import_file"
+        | "read_board_backup"
+        | "export_board_backup"
+        | "export_board_portable"
+        | "export_holdings_backup"
         | "save_mobile_image" => Err("网页版通过浏览器完成文件读写。".to_string()),
         "open_data_directory" => Err("网页版没有可直接打开的本地目录。".to_string()),
-        "choose_temperature_folder" | "create_temperature_export_folder"
-        | "write_temperature_assets" | "write_temperature_video" | "open_temperature_folder"
-        | "choose_red_index_poster_folder" | "write_red_index_posters" => {
-            Err("网页版暂不支持导出到本地文件夹。".to_string())
-        }
+        "choose_temperature_folder"
+        | "create_temperature_export_folder"
+        | "write_temperature_assets"
+        | "write_temperature_video"
+        | "open_temperature_folder"
+        | "choose_red_index_poster_folder"
+        | "write_red_index_posters" => Err("网页版暂不支持导出到本地文件夹。".to_string()),
         other => Err(format!("网页版暂不支持该命令：{other}")),
     }
 }
 
-async fn refresh_all(ctx: &Ctx, user: &WebUser, manual: bool) -> Result<service::BoardView, String> {
+async fn refresh_all(
+    ctx: &Ctx,
+    user: &WebUser,
+    manual: bool,
+) -> Result<service::BoardView, String> {
     let state = &user.state;
     if !service::try_begin_refresh(state, false) {
         return Ok(service::bootstrap(state).board);
@@ -915,17 +3214,9 @@ async fn refresh_all(ctx: &Ctx, user: &WebUser, manual: bool) -> Result<service:
         }
         *last = Some(Instant::now());
     }
-    let (view, ()) = tokio::join!(
-        service::refresh_board(state, manual),
-        refresh_indices(ctx)
-    );
+    let (view, ()) = tokio::join!(service::refresh_board(state, manual), refresh_indices(ctx));
     service::finish_refresh(state, true);
-    let db_due = user
-        .last_db_persist
-        .lock()
-        .map(|last| last.is_none_or(|at| at.elapsed() >= DB_PERSIST_INTERVAL))
-        .unwrap_or(true);
-    if db_due {
+    if ctx.config.auth_mode == AuthMode::Legacy {
         persist_board(ctx, user, false).await;
     }
     Ok(view)
@@ -947,12 +3238,14 @@ fn is_mutating(cmd: &str) -> bool {
             | "import_holdings"
             | "restore_restore_point"
             | "restore_board_backup"
-            | "fund_detail"
-            | "fund_temperature"
             | "add_futures"
             | "remove_futures"
             | "reorder_futures"
     )
+}
+
+fn may_update_board(cmd: &str) -> bool {
+    is_mutating(cmd) || matches!(cmd, "fund_detail" | "fund_temperature")
 }
 
 fn board_hash(board: &str) -> u64 {
@@ -990,7 +3283,7 @@ async fn persist_board(ctx: &Ctx, user: &WebUser, force: bool) {
         .map(|last| last.is_none_or(|value| value != digest))
         .unwrap_or(true);
     if force || cache_changed {
-        ctx.cache_board(&user.hash, &board).await;
+        ctx.cache_board(&user.board_key, &board).await;
         if let Ok(mut last) = user.last_cache_hash.lock() {
             *last = Some(digest);
         }
@@ -1003,10 +3296,10 @@ async fn persist_board(ctx: &Ctx, user: &WebUser, force: bool) {
     let db_due = user
         .last_db_persist
         .lock()
-        .map(|last| last.is_none_or(|at| at.elapsed() >= DB_PERSIST_INTERVAL))
+        .map(|last| last.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)))
         .unwrap_or(true);
     if force || (db_changed && db_due) {
-        ctx.save_board(&user.hash, &board, user.state.storage.directory())
+        ctx.save_board(&user.board_key, &board, user.state.storage.directory())
             .await;
         if let Ok(mut last) = user.last_db_hash.lock() {
             *last = Some(digest);
@@ -1041,10 +3334,18 @@ fn restore_points(state: &AppState) -> Result<Vec<RestorePointView>, String> {
     };
     let mut points = entries
         .filter_map(Result::ok)
-        .filter(|entry| entry.path().extension().is_some_and(|value| value == "json"))
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|value| value == "json")
+        })
         .filter_map(|entry| {
             let id = entry.file_name().to_string_lossy().to_string();
             let board = funddesk_core::backup::restore_point_for(&entry.path()).ok()?;
+            if !funddesk_core::backup::board_has_data(&board) {
+                return None;
+            }
             let created_at = id
                 .split_once('.')
                 .and_then(|(seconds, _)| seconds.parse::<f64>().ok())
@@ -1142,7 +3443,11 @@ fn board_backup_data(state: &AppState, portable: bool) -> Result<Value, String> 
     }
     let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
     let date = chrono::Local::now().format("%Y-%m-%d");
-    let label = if portable { "便携备份" } else { "完整备份" };
+    let label = if portable {
+        "便携备份"
+    } else {
+        "完整备份"
+    };
     to_value(json!({
         "filename": format!("基金看板-{label}-{date}.json"),
         "text": text,
