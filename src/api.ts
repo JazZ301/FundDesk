@@ -1,5 +1,166 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import type { HoldingsImportRow } from "./holdingsImport";
+import holdingsImportTemplate from "./holdings-import-template.txt?raw";
+
+export const isNative =
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+let webToken = (() => {
+  if (typeof window === "undefined") return "";
+  const fromUrl = new URLSearchParams(window.location.search).get("token") ?? "";
+  if (fromUrl) {
+    window.localStorage.setItem("funddesk.webToken", fromUrl);
+    const clean = new URL(window.location.href);
+    clean.searchParams.delete("token");
+    window.history.replaceState({}, "", `${clean.pathname}${clean.search}${clean.hash}`);
+    return fromUrl;
+  }
+  return window.localStorage.getItem("funddesk.webToken") ?? "";
+})();
+
+let sessionPromise: Promise<string> | null = null;
+
+async function requestSession(): Promise<string> {
+  const response = await fetch("/api/session", { method: "POST" });
+  const text = await response.text();
+  if (!response.ok) throw new Error(text || `创建会话失败（${response.status}）`);
+  const data = JSON.parse(text) as { token?: string };
+  if (!data.token) throw new Error("会话响应缺少令牌");
+  webToken = data.token;
+  window.localStorage.setItem("funddesk.webToken", webToken);
+  return webToken;
+}
+
+async function ensureToken(): Promise<string> {
+  if (isNative) return "";
+  if (webToken) return webToken;
+  if (!sessionPromise) {
+    sessionPromise = requestSession().finally(() => {
+      sessionPromise = null;
+    });
+  }
+  return sessionPromise;
+}
+
+async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (isNative) return tauriInvoke<T>(cmd, args);
+  const body = JSON.stringify({ cmd, args: args ?? {} });
+  const send = (token: string) =>
+    fetch("/api/invoke", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { "x-funddesk-token": token } : {})
+      },
+      body
+    });
+  let response = await send(await ensureToken());
+  if (response.status === 401 && !isNative) {
+    window.localStorage.removeItem("funddesk.webToken");
+    webToken = "";
+    response = await send(await ensureToken());
+  }
+  const text = await response.text();
+  if (!response.ok) throw new Error(text || `请求失败（${response.status}）`);
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+function downloadBlob(filename: string, blob: Blob) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadText(filename: string, text: string, type = "application/json") {
+  downloadBlob(filename, new Blob([text], { type }));
+}
+
+function legacyCopyText(text: string) {
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.top = "-1000px";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.select();
+  area.setSelectionRange(0, text.length);
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  }
+  area.remove();
+  return ok;
+}
+
+export function copyText(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    return navigator.clipboard.writeText(text).then(() => true, () => legacyCopyText(text));
+  }
+  return Promise.resolve(legacyCopyText(text));
+}
+
+function downloadBase64(filename: string, data: string, type = "image/png") {
+  const binary = atob(data.replace(/\s+/g, ""));
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  downloadBlob(filename, new Blob([bytes], { type }));
+}
+
+function pickTextFile(accept: string, maxBytes: number): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = accept;
+    input.style.display = "none";
+    document.body.appendChild(input);
+    let settled = false;
+    const finish = (value: string | null) => {
+      if (settled) return;
+      settled = true;
+      input.remove();
+      resolve(value);
+    };
+    input.addEventListener("change", () => {
+      const file = input.files?.[0];
+      if (!file) {
+        finish(null);
+        return;
+      }
+      if (file.size > maxBytes) {
+        input.remove();
+        reject(new Error(`文件超过 ${Math.round(maxBytes / 1024 / 1024)} MB。`));
+        return;
+      }
+      file
+        .text()
+        .then(finish)
+        .catch((error) => {
+          input.remove();
+          reject(error);
+        });
+    });
+    window.addEventListener(
+      "focus",
+      () => {
+        window.setTimeout(() => {
+          if (!input.files?.length) finish(null);
+        }, 600);
+      },
+      { once: true }
+    );
+    input.click();
+  });
+}
 
 export type FundRow = {
   code: string;
@@ -534,22 +695,52 @@ type HoldingsImportResult = {
 
 
 export const api = {
-  readHoldingsImportFile: () => invoke<string | null>("read_holdings_import_file"),
-  readBoardBackup: () => invoke<BoardBackupPreview | null>("read_board_backup"),
-  exportBoardBackup: () => invoke<boolean>("export_board_backup"),
-  exportBoardPortable: () => invoke<boolean>("export_board_portable"),
+  readHoldingsImportFile: async () => {
+    if (isNative) return tauriInvoke<string | null>("read_holdings_import_file");
+    return pickTextFile(".tsv,.txt", 8 * 1024 * 1024);
+  },
+  readBoardBackup: async () => {
+    if (isNative) return tauriInvoke<BoardBackupPreview | null>("read_board_backup");
+    const text = await pickTextFile(".json", 64 * 1024 * 1024);
+    if (text == null) return null;
+    return invoke<BoardBackupPreview>("preview_board_backup", { text });
+  },
+  exportBoardBackup: async () => {
+    if (isNative) return tauriInvoke<boolean>("export_board_backup");
+    const data = await invoke<{ filename: string; text: string }>("board_backup_data", {
+      portable: false
+    });
+    downloadText(data.filename, data.text);
+    return true;
+  },
+  exportBoardPortable: async () => {
+    if (isNative) return tauriInvoke<boolean>("export_board_portable");
+    const data = await invoke<{ filename: string; text: string }>("board_backup_data", {
+      portable: true
+    });
+    downloadText(data.filename, data.text);
+    return true;
+  },
   restorePoints: () => invoke<RestorePoint[]>("restore_points"),
   restoreRestorePoint: (id: string) => invoke<BoardView>("restore_restore_point", { id }),
   restoreBoardBackup: (text: string) => invoke<BoardView>("restore_board_backup", { text }),
   openDataDirectory: () => invoke<void>("open_data_directory"),
-  exportHoldingsBackup: () => invoke<boolean>("export_holdings_backup"),
-  saveHoldingsImportTemplate: () => invoke<boolean>("save_holdings_import_template"),
+  exportHoldingsBackup: async () => {
+    if (isNative) return tauriInvoke<boolean>("export_holdings_backup");
+    const text = await invoke<string>("holdings_backup_text");
+    downloadText("基金看板-持仓备份.tsv", text, "text/tab-separated-values");
+    return true;
+  },
+  copyHoldingsImportTemplate: () => copyText(holdingsImportTemplate),
   importHoldings: (rows: HoldingsImportRow[], overwrite: boolean) =>
     invoke<HoldingsImportResult>("import_holdings", { rows, overwrite }),
   bootstrap: () => invoke<Bootstrap>("bootstrap"),
   boardRefreshRemaining: () => invoke<number | null>("board_refresh_remaining"),
   refreshBoard: () => invoke<void>("refresh_board"),
-  indices: (refresh = true) => invoke<void>("indices", { refresh }),
+  indices: (refresh = true) =>
+    isNative
+      ? tauriInvoke<void>("indices", { refresh })
+      : invoke<IndexRefresh>("indices", { refresh }),
   asianIndices: () => invoke<IndexQuote[]>("asian_indices"),
   redIndexValuation: (force = false) =>
     invoke<RedIndexBoard>("red_index_valuation", { force }),
@@ -565,9 +756,11 @@ export const api = {
   saveSettings: (theme: string, interval: number) => invoke<BoardView>("save_settings", { theme, interval }),
   saveMenuBar: (visible: boolean, items: MenuBarItem[]) =>
     invoke<BoardView>("save_menu_bar", { visible, items }),
-  saveMobileImage: (filename: string, data: string) =>
-    invoke<boolean>("save_mobile_image", { filename, data }),
-  refreshAndroidWidget: () => invoke<void>("refresh_android_widget"),
+  saveMobileImage: async (filename: string, data: string) => {
+    if (isNative) return tauriInvoke<boolean>("save_mobile_image", { filename, data });
+    downloadBase64(filename, data);
+    return true;
+  },
   saveVisibleColumns: (columns: string[]) => invoke<BoardView>("save_visible_columns", { columns }),
   reorderColumns: (columns: string[]) => invoke<BoardView>("reorder_columns", { columns }),
   moveFund: (code: string, target: string, after: boolean, visible: string[]) =>

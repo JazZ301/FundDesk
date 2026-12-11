@@ -14,6 +14,7 @@ async function start() {
         <MobileApp />
       </React.StrictMode>
     );
+    void warmShellCache();
     return;
   }
   await import("./styles.css");
@@ -23,6 +24,34 @@ async function start() {
       <App />
     </React.StrictMode>
   );
+}
+
+async function warmShellCache() {
+  if (!("serviceWorker" in navigator)) return;
+  try {
+    await navigator.serviceWorker.register("/sw.js");
+    await navigator.serviceWorker.ready;
+    const cache = await caches.open("funddesk-shell-v2");
+    const assets = new Set<string>([
+      "/",
+      "/manifest.webmanifest",
+      "/icons/icon-180.png",
+      "/icons/icon-192.png",
+      "/icons/icon-512.png"
+    ]);
+    for (const entry of performance.getEntriesByType("resource")) {
+      const url = entry.name;
+      if (
+        url.startsWith(window.location.origin) &&
+        /\.(js|css|png|jpe?g|svg|woff2?)$/.test(url)
+      ) {
+        assets.add(url);
+      }
+    }
+    await Promise.allSettled([...assets].map((url) => cache.add(url)));
+  } catch {
+    // 离线能力不影响正常使用。
+  }
 }
 
 void start();

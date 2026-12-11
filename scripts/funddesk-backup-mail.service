@@ -1,0 +1,8 @@
+[Unit]
+Description=FundDesk daily backup mail
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/funddesk-backup-mail.sh

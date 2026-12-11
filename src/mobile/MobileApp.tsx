@@ -1,8 +1,9 @@
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   formatError,
+  isNative,
   type BoardView,
   type IndexRefresh
 } from "../api";
@@ -14,16 +15,7 @@ import {
 } from "./context";
 import { Icon, Page, Spinner } from "./ui";
 import DashboardScreen from "./screens/Dashboard";
-import FundDetailScreen from "./screens/FundDetail";
-import MarketScreen, { IndexDetailScreen } from "./screens/Market";
-import FuturesScreen from "./screens/Futures";
 import MeScreen from "./screens/Me";
-import {
-  AddFundScreen,
-  HoldingEditorScreen,
-  StockScreen,
-  TableScreen
-} from "./screens/Tools";
 import {
   AboutScreen,
   AppearanceScreen,
@@ -32,11 +24,36 @@ import {
   DisclaimerScreen,
   GuideScreen,
   ImportScreen,
-  SupportScreen,
-  WidgetScreen
+  SupportScreen
 } from "./screens/DataPages";
-import { RedIndexScreen, TemperatureScreen } from "./screens/RedTemperature";
+import { readMobileCache, writeMobileCache } from "./cache";
+import { MOBILE_MIN_REFRESH_GAP_MS, MOBILE_REFRESH_SECONDS } from "./config";
 import "./mobile.css";
+
+const FundDetailScreen = lazy(() => import("./screens/FundDetail"));
+const MarketScreen = lazy(() => import("./screens/Market"));
+const IndexDetailScreen = lazy(() =>
+  import("./screens/Market").then((module) => ({ default: module.IndexDetailScreen }))
+);
+const FuturesScreen = lazy(() => import("./screens/Futures"));
+const RedIndexScreen = lazy(() =>
+  import("./screens/RedTemperature").then((module) => ({ default: module.RedIndexScreen }))
+);
+const TemperatureScreen = lazy(() =>
+  import("./screens/RedTemperature").then((module) => ({ default: module.TemperatureScreen }))
+);
+const StockScreen = lazy(() =>
+  import("./screens/Tools").then((module) => ({ default: module.StockScreen }))
+);
+const TableScreen = lazy(() =>
+  import("./screens/Tools").then((module) => ({ default: module.TableScreen }))
+);
+const AddFundScreen = lazy(() =>
+  import("./screens/Tools").then((module) => ({ default: module.AddFundScreen }))
+);
+const HoldingEditorScreen = lazy(() =>
+  import("./screens/Tools").then((module) => ({ default: module.HoldingEditorScreen }))
+);
 
 const EMPTY_INDICES: IndexRefresh = {
   quotes: [],
@@ -92,16 +109,17 @@ function LoadingSplash({ text = "正在打开基金看板…" }: { text?: string
     <div className="m-splash">
       <div className="m-splash-mark"><Icon name="dashboard" size={34} /></div>
       <h1>基金看板</h1>
-      <p>本地持仓 · 公开行情 · 不连接交易账户</p>
+      <p>持仓记录 · 公开行情 · 不连接交易账户</p>
       <Spinner label={text} />
     </div>
   );
 }
 
 export default function MobileApp() {
-  const [board, setBoard] = useState<BoardView | null>(null);
-  const [indices, setIndices] = useState<IndexRefresh>(EMPTY_INDICES);
-  const [loading, setLoading] = useState(true);
+  const [cachedSnapshot] = useState(() => readMobileCache());
+  const [board, setBoard] = useState<BoardView | null>(cachedSnapshot?.board ?? null);
+  const [indices, setIndices] = useState<IndexRefresh>(cachedSnapshot?.indices ?? EMPTY_INDICES);
+  const [loading, setLoading] = useState(!cachedSnapshot?.board);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [toastText, setToastText] = useState("");
@@ -113,6 +131,7 @@ export default function MobileApp() {
   ]);
   const routesRef = useRef(routes);
   const refreshBusy = useRef(false);
+  const lastAttemptAt = useRef(cachedSnapshot?.syncedAt ?? 0);
   const toastTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
@@ -146,8 +165,13 @@ export default function MobileApp() {
     window.history.replaceState({ funddeskDepth: 1 }, "");
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (options?: { silent?: boolean }) => {
     if (refreshBusy.current) return;
+    if (Date.now() - lastAttemptAt.current < MOBILE_MIN_REFRESH_GAP_MS) {
+      if (!options?.silent) toast("数据刚刚更新过，请稍后再试");
+      return;
+    }
+    lastAttemptAt.current = Date.now();
     refreshBusy.current = true;
     setRefreshing(true);
     try {
@@ -155,14 +179,16 @@ export default function MobileApp() {
       const latest = await api.bootstrap();
       setBoard(latest.board);
       setError("");
-      await api.indices(false);
+      const latestIndices = await api.indices(false);
+      if (latestIndices) setIndices(latestIndices);
+      writeMobileCache(latest.board, latestIndices ?? null, Date.now());
     } catch (reason) {
       setError(formatError(reason));
     } finally {
       refreshBusy.current = false;
       setRefreshing(false);
     }
-  }, []);
+  }, [toast]);
 
   useEffect(() => {
     window.history.replaceState({ funddeskDepth: routesRef.current.length }, "");
@@ -189,19 +215,21 @@ export default function MobileApp() {
         if (active) setLoading(false);
       }
       if (!active) return;
-      const boardListener = await listen<BoardView>("board://updated", (event) => {
-        if (active) setBoard(event.payload);
-      });
-      const indexListener = await listen<IndexRefresh>("market://indices", (event) => {
-        if (active) setIndices(event.payload);
-      });
-      if (!active) {
-        boardListener();
-        indexListener();
-        return;
+      if (isNative) {
+        const boardListener = await listen<BoardView>("board://updated", (event) => {
+          if (active) setBoard(event.payload);
+        });
+        const indexListener = await listen<IndexRefresh>("market://indices", (event) => {
+          if (active) setIndices(event.payload);
+        });
+        if (!active) {
+          boardListener();
+          indexListener();
+          return;
+        }
+        unlisteners.push(boardListener, indexListener);
       }
-      unlisteners.push(boardListener, indexListener);
-      void refresh();
+      void refresh({ silent: true });
     })();
     return () => {
       active = false;
@@ -229,25 +257,23 @@ export default function MobileApp() {
   }, [effectiveTheme]);
 
   useEffect(() => {
-    if (!board) return;
-    const interval = Math.max(5, board.settings.refreshInterval) * 1000;
+    const interval = MOBILE_REFRESH_SECONDS * 1000;
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") void refresh();
+      if (document.visibilityState === "visible") void refresh({ silent: true });
     }, interval);
     const onVisible = () => {
-      if (document.visibilityState === "visible") void refresh();
+      if (document.visibilityState === "visible") void refresh({ silent: true });
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [board, refresh]);
+  }, [refresh]);
 
   useEffect(() => {
-    if (!board) return;
-    void api.refreshAndroidWidget().catch(() => {});
-  }, [board, indices.checkedAt]);
+    if (board) writeMobileCache(board, indices);
+  }, [board, indices]);
 
   useEffect(() => () => window.clearTimeout(toastTimer.current), []);
 
@@ -340,8 +366,6 @@ export default function MobileApp() {
         return <SupportScreen />;
       case "guide":
         return <GuideScreen />;
-      case "widget":
-        return <WidgetScreen />;
       case "tab":
         switch (current.tab) {
           case "market":
@@ -370,7 +394,9 @@ export default function MobileApp() {
           </div>
         )}
         <main className="m-route" key={`${current.kind}-${routes.length}`}>
-          {routeContent}
+          <Suspense fallback={<div className="m-inline-loading"><Spinner label="正在加载页面…" /></div>}>
+            {routeContent}
+          </Suspense>
         </main>
         {tab && <TabBar active={tab} onChange={selectTab} refreshing={refreshing} />}
         {toastText && <div className="m-toast" role="status">{toastText}</div>}

@@ -1,3 +1,5 @@
+pub mod temperature;
+
 use funddesk_core::board_ops::{FundDetailTab, FundTableColumn, HoldingPlacement};
 use funddesk_core::cache::ResearchCache;
 use funddesk_core::clock::{
@@ -44,11 +46,15 @@ pub struct AppState {
     pub market: MarketClient,
     pub cache: ResearchCache,
     pub board: Mutex<Board>,
-    pub catalog: Mutex<Option<Vec<Fund>>>,
+    /// 桌面端每次刷新都落盘；Web 端由服务端合并写入，避免每个用户每 15 秒重写整份看板。
+    pub save_on_refresh: bool,
+    pub catalog: Arc<Mutex<Option<Vec<Fund>>>>,
     pub custom_futures: Mutex<Vec<CustomFutures>>,
     pub futures_order: Mutex<Vec<String>>,
     pub index_quotes: Mutex<IndexRefreshView>,
     pub index_refresh: tokio::sync::Mutex<()>,
+    futures_cache: Mutex<Option<(Instant, Vec<FuturesQuoteView>)>>,
+    futures_fetch: tokio::sync::Mutex<()>,
     refresh: Mutex<BoardRefresh>,
 }
 
@@ -114,24 +120,51 @@ impl AppState {
         Self::with_storage(BoardStorage::new(directory))
     }
 
+    pub fn open_at(directory: std::path::PathBuf) -> Self {
+        Self::with_storage(BoardStorage::new(directory))
+    }
+
+    pub fn open_with(
+        directory: std::path::PathBuf,
+        market: funddesk_core::provider::MarketClient,
+        cache: ResearchCache,
+        catalog: Arc<Mutex<Option<Vec<Fund>>>>,
+    ) -> Self {
+        Self::with_parts(BoardStorage::new(directory), market, cache, catalog)
+    }
+
     fn with_storage(storage: BoardStorage) -> Self {
+        let cache = ResearchCache::new(storage.directory());
+        let sources =
+            Sources::from_json(include_str!("../../../src-tauri/resources/data-sources.json"))
+            .expect("内置数据源配置无效");
+        assert!(sources.is_configured(), "内置数据源配置缺少必要地址");
+        let market = MarketClient::with_sources(sources).expect("创建行情客户端");
+        Self::with_parts(storage, market, cache, Arc::new(Mutex::new(None)))
+    }
+
+    fn with_parts(
+        storage: BoardStorage,
+        market: funddesk_core::provider::MarketClient,
+        cache: ResearchCache,
+        catalog: Arc<Mutex<Option<Vec<Fund>>>>,
+    ) -> Self {
         let board = storage.open().board;
         let custom_futures = load_custom_futures(&storage);
         let futures_order = load_futures_order(&storage);
-        let cache = ResearchCache::new(storage.directory());
-        let sources = Sources::from_json(include_str!("../resources/data-sources.json"))
-            .expect("内置数据源配置无效");
-        assert!(sources.is_configured(), "内置数据源配置缺少必要地址");
         Self {
             storage,
-            market: MarketClient::with_sources(sources).expect("创建行情客户端"),
+            market,
             cache,
             board: Mutex::new(board),
-            catalog: Mutex::new(None),
+            save_on_refresh: true,
+            catalog,
             custom_futures: Mutex::new(custom_futures),
             futures_order: Mutex::new(futures_order),
             index_quotes: Mutex::default(),
             index_refresh: tokio::sync::Mutex::default(),
+            futures_cache: Mutex::default(),
+            futures_fetch: tokio::sync::Mutex::default(),
             refresh: Mutex::default(),
         }
     }
@@ -639,93 +672,6 @@ pub fn bootstrap(state: &AppState) -> BootstrapView {
     }
 }
 
-#[cfg(mobile)]
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WidgetSnapshot {
-    pub points: String,
-    pub rate: String,
-    pub rate_tone: i32,
-    pub day_profit: String,
-    pub profit_tone: i32,
-    pub holding_value: String,
-    pub updated_at: String,
-}
-
-#[cfg(mobile)]
-pub fn widget_snapshot(state: &AppState) -> WidgetSnapshot {
-    let board = state.board.lock().unwrap().clone();
-    let portfolio = Portfolio::new(&board, chrono::Utc::now());
-    let quote = state
-        .index_quotes
-        .lock()
-        .unwrap()
-        .quotes
-        .iter()
-        .find(|quote| quote.index == MarketIndex::ShanghaiComposite)
-        .cloned();
-    let day_profit = portfolio.day_profit();
-    let signed_money = |value: Option<Decimal>| {
-        let Some(value) = value else {
-            return "¥—".to_string();
-        };
-        let rounded =
-            value.round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
-        let prefix = if rounded > Decimal::ZERO {
-            "+"
-        } else if rounded < Decimal::ZERO {
-            "−"
-        } else {
-            ""
-        };
-        format!("¥{prefix}{:.2}", rounded.abs())
-    };
-    let holding_value = portfolio
-        .value
-        .map_or_else(|| "¥—".to_string(), |value| format!("¥{value:.2}"));
-    let rate = quote.as_ref().map(|quote| quote.rate);
-    let rate_tone = rate
-        .map(|value| value.cmp(&Decimal::ZERO))
-        .map(|order| match order {
-            std::cmp::Ordering::Greater => 1,
-            std::cmp::Ordering::Less => -1,
-            std::cmp::Ordering::Equal => 0,
-        })
-        .unwrap_or_default();
-    let profit_tone = day_profit
-        .map(|value| value.cmp(&Decimal::ZERO))
-        .map(|order| match order {
-            std::cmp::Ordering::Greater => 1,
-            std::cmp::Ordering::Less => -1,
-            std::cmp::Ordering::Equal => 0,
-        })
-        .unwrap_or_default();
-    let rate_text = rate.map_or_else(
-        || "—".to_string(),
-        |value| {
-            let rounded = value
-                .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
-            if rounded > Decimal::ZERO {
-                format!("+{rounded}%")
-            } else if rounded < Decimal::ZERO {
-                format!("{rounded}%")
-            } else {
-                "0.00%".to_string()
-            }
-        },
-    );
-    let stamp = now_text();
-    WidgetSnapshot {
-        points: quote.map_or_else(|| "—".to_string(), |quote| format!("{:.2}", quote.value)),
-        rate: rate_text,
-        rate_tone,
-        day_profit: signed_money(day_profit),
-        profit_tone,
-        holding_value,
-        updated_at: stamp.get(5..16).unwrap_or(&stamp).to_string(),
-    }
-}
-
 fn is_etf_feeder(fund: &Fund) -> bool {
     fund.name.contains("联接")
         && (fund.name.contains("ETF") || fund.name.contains("指数"))
@@ -859,6 +805,7 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
     let mut tasks = JoinSet::new();
     for holding in board.holdings.clone() {
         let market = state.market.clone();
+        let cache = state.cache.clone();
         let target_code = targets.get(holding.id()).cloned().flatten();
         let snapshot = board
             .snapshots
@@ -879,7 +826,23 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
                 None
             };
             let sina = if want_estimate {
-                market.sina_snapshot(&holding.fund).await.ok()
+                let lock = fetch_lock(&format!("fund-snapshot/{}", holding.fund.code));
+                let _guard = lock.lock().await;
+                cached_with_status(
+                    &cache,
+                    &format!("fund-snapshot-v1/{}", holding.fund.code),
+                    5.0,
+                    false,
+                    async {
+                        market
+                            .sina_snapshot(&holding.fund)
+                            .await
+                            .map_err(|error| error.to_string())
+                    },
+                )
+                .await
+                .ok()
+                .map(|(snapshot, _)| snapshot)
             } else {
                 None
             };
@@ -899,10 +862,20 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
     let etf_quotes = if etf_symbols.is_empty() {
         HashMap::new()
     } else {
-        state
-            .market
-            .etf_quotes(&etf_symbols)
+        let mut key_symbols = etf_symbols.iter().cloned().collect::<Vec<_>>();
+        key_symbols.sort();
+        let key = format!("etf-quotes-v1/{}", key_symbols.join(","));
+        let lock = fetch_lock(&format!("etf-quotes/{}", key_symbols.join(",")));
+        let _guard = lock.lock().await;
+        cached_with_status(&state.cache, &key, 5.0, false, async {
+            state
+                .market
+                .etf_quotes(&etf_symbols)
+                .await
+                .map_err(|error| error.to_string())
+        })
             .await
+        .map(|(quotes, _)| quotes)
             .unwrap_or_default()
     };
     let passthrough = target_etf_passthrough();
@@ -959,7 +932,7 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
                 }
             }
         }
-        if changed {
+        if changed && state.save_on_refresh {
             let _ = state.storage.save(&board);
         }
     }
@@ -1027,7 +1000,12 @@ pub async fn search_funds(state: &AppState, keyword: &str) -> Result<Vec<Fund>, 
     if local.len() >= 35 {
         return Ok(local);
     }
-    let remote = state.market.search(keyword).await.unwrap_or_default();
+    let key = format!("fund-search-v1/{}", cache_key_part(keyword));
+    let remote = cached(&state.cache, &key, 600.0, async {
+        Ok(state.market.search(keyword).await.unwrap_or_default())
+    })
+    .await
+    .unwrap_or_default();
     Ok(funddesk_core::search::merge(&local, &remote, 35))
 }
 
@@ -1825,6 +1803,22 @@ pub async fn fund_disclosure(state: &AppState, code: &str) -> Result<FundDisclos
     .await
 }
 
+fn cache_key_part(value: &str) -> String {
+    value.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn fetch_lock(key: &str) -> Arc<tokio::sync::Mutex<()>> {
+    use std::sync::OnceLock;
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+        OnceLock::new();
+    let locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut locks = locks.lock().unwrap();
+    locks
+        .entry(key.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
 async fn cached<T, F>(
     cache: &ResearchCache,
     key: &str,
@@ -1867,7 +1861,7 @@ where
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MarketCenterView {
     pub breadth: Option<MarketBreadth>,
@@ -1877,6 +1871,12 @@ pub struct MarketCenterView {
 }
 
 pub async fn market_center(state: &AppState, category: &str, period: &str) -> MarketCenterView {
+    let key = format!("market-center-v1/{category}/{period}");
+    if let Some(cached) = state.cache.read::<MarketCenterView>(&key) {
+        if cached.age_seconds(funddesk_core::cache::now_seconds()) <= 30.0 {
+            return cached.payload;
+        }
+    }
     let mut view = MarketCenterView {
         breadth: None,
         flows: None,
@@ -1911,6 +1911,7 @@ pub async fn market_center(state: &AppState, category: &str, period: &str) -> Ma
             Err(error) => view.errors.push(format!("板块: {error}")),
         }
     }
+    let _ = state.cache.write(&key, &view);
     view
 }
 
@@ -1935,11 +1936,23 @@ async fn market_flows_cached(state: &AppState) -> Result<MarketFlowSeries, Strin
 }
 
 pub async fn index_trend(state: &AppState, index: MarketIndex) -> Result<IndexTrendData, String> {
-    state
-        .market
-        .index_trend(index)
-        .await
-        .map_err(|error| error.to_string())
+    let key = format!("index-trend-v1/{}", index.raw());
+    cached(&state.cache, &key, 60.0, async {
+        state
+            .market
+            .index_trend(index)
+            .await
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+pub async fn asian_indices(state: &AppState) -> Vec<IndexQuote> {
+    cached(&state.cache, "asian-indices-v1", 60.0, async {
+        Ok(state.market.asian_indices().await)
+    })
+    .await
+    .unwrap_or_default()
 }
 
 pub async fn index_history(
@@ -2022,6 +2035,13 @@ fn custom_futures_view(quote: CustomFuturesQuote, title: &str) -> FuturesQuoteVi
 }
 
 pub async fn futures_quotes(state: &AppState) -> Result<Vec<FuturesQuoteView>, String> {
+    if let Some(views) = cached_futures(state) {
+        return Ok(views);
+    }
+    let _guard = state.futures_fetch.lock().await;
+    if let Some(views) = cached_futures(state) {
+        return Ok(views);
+    }
     let custom_items = state.custom_futures.lock().unwrap().clone();
     let order = state.futures_order.lock().unwrap().clone();
     let builtin = state.market.futures_quotes().await;
@@ -2064,7 +2084,22 @@ pub async fn futures_quotes(state: &AppState) -> Result<Vec<FuturesQuoteView>, S
             .unwrap_or_else(|| "暂无期货报价".to_string()));
     }
     apply_futures_order(&mut views, &order);
+    if let Ok(mut cached) = state.futures_cache.lock() {
+        *cached = Some((Instant::now(), views.clone()));
+    }
     Ok(views)
+}
+
+fn cached_futures(state: &AppState) -> Option<Vec<FuturesQuoteView>> {
+    let cached = state.futures_cache.lock().ok()?;
+    let (saved_at, views) = cached.as_ref()?;
+    (saved_at.elapsed() < Duration::from_secs(10)).then(|| views.clone())
+}
+
+fn clear_futures_cache(state: &AppState) {
+    if let Ok(mut cached) = state.futures_cache.lock() {
+        *cached = None;
+    }
 }
 
 pub fn reorder_futures(state: &AppState, order: Vec<String>) -> Result<(), String> {
@@ -2089,6 +2124,7 @@ pub fn reorder_futures(state: &AppState, order: Vec<String>) -> Result<(), Strin
     }
     save_futures_order(&state.storage, &order);
     *state.futures_order.lock().unwrap() = order;
+    clear_futures_cache(state);
     Ok(())
 }
 
@@ -2108,11 +2144,15 @@ pub async fn search_futures(
     if keyword.is_empty() {
         return Ok(Vec::new());
     }
-    state
-        .market
-        .search_futures(keyword)
-        .await
-        .map_err(|error| error.to_string())
+    let key = format!("futures-search-v1/{}", cache_key_part(keyword));
+    cached(&state.cache, &key, 600.0, async {
+        state
+            .market
+            .search_futures(keyword)
+            .await
+            .map_err(|error| error.to_string())
+    })
+    .await
 }
 
 pub async fn add_futures(
@@ -2160,6 +2200,7 @@ pub async fn add_futures(
         items.push(CustomFutures { symbol, title });
         save_custom_futures(&state.storage, &items);
     }
+    clear_futures_cache(state);
     futures_quotes(state).await
 }
 
@@ -2190,6 +2231,7 @@ pub async fn remove_futures(
             save_futures_order(&state.storage, &order);
         }
     }
+    clear_futures_cache(state);
     futures_quotes(state).await
 }
 
@@ -2525,11 +2567,14 @@ mod tests {
                 holdings: vec![holding.clone()],
                 ..Board::default()
             }),
-            catalog: Mutex::default(),
+            save_on_refresh: true,
+            catalog: Arc::default(),
             custom_futures: Mutex::default(),
             futures_order: Mutex::default(),
             index_quotes: Mutex::default(),
             index_refresh: tokio::sync::Mutex::default(),
+            futures_cache: Mutex::default(),
+            futures_fetch: tokio::sync::Mutex::default(),
             refresh: Mutex::default(),
         };
         let observation = FundObservation {

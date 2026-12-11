@@ -2,16 +2,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   chinaTodayText,
-  formatDataStamp,
   formatError,
   formatMoney,
   formatPercent,
   formatSigned,
-  indexTitle,
   type FundRow,
   type RedIndexBoard
 } from "../../api";
 import { useMobile } from "../context";
+import { MOBILE_REFRESH_SECONDS } from "../config";
 import {
   ActionRow,
   AppBar,
@@ -39,9 +38,6 @@ const FILTERS: { id: Filter; label: string }[] = [
   { id: "red", label: "红利观察" }
 ];
 
-const MACD_BUCKETS = ["优先适配", "适配", "有条件适配", "不推荐"];
-const RED_BUCKETS = ["加仓区", "定投区", "持有区", "观察区", "减仓区"];
-
 function tone(value?: number) {
   return value == null || value === 0 ? "flat" : value > 0 ? "up" : "down";
 }
@@ -57,79 +53,6 @@ function hiddenText(hidden: boolean, text: string) {
 
 function summaryTone(value?: number) {
   return value == null || value === 0 ? "" : value > 0 ? "up" : "down";
-}
-
-function IndexStrip() {
-  const { indices, push, selectTab } = useMobile();
-  const cards = indices.quotes.slice(0, 3);
-  return (
-    <section>
-      <SectionTitle
-        title="市场指数"
-        hint={indices.checkedAt ? `更新于 ${formatDataStamp(indices.checkedAt)}` : "北京时间"}
-        action={
-          <button type="button" className="m-text-link" onClick={() => selectTab("market")}>
-            全部
-          </button>
-        }
-      />
-      <div className="m-index-strip">
-        {cards.length === 0 && (
-          <div className="m-index-placeholder">
-            {indices.failed ? "指数行情暂不可用" : "正在获取指数行情…"}
-          </div>
-        )}
-        {cards.map((quote) => (
-          <button
-            type="button"
-            className="m-index-card"
-            key={quote.index}
-            onClick={() => push({ kind: "index", code: quote.index })}
-          >
-            <span className="m-index-name">{indexTitle(quote.index)}</span>
-            <strong>{formatMoney(quote.value)}</strong>
-            <span className={`m-index-change ${tone(quote.rate)}`}>
-              <b>{formatPercent(quote.rate)}</b>
-              <em>{formatSigned(quote.change)}</em>
-            </span>
-            <small>{formatDataStamp(quote.timestamp)}</small>
-          </button>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function GroupSummary({ filter, rows }: { filter: "macd" | "red"; rows: FundRow[] }) {
-  const held = rows.filter((row) => (row.shares ?? 0) > 0);
-  const totalValue = held.reduce((sum, row) => sum + (row.value ?? 0), 0);
-  const buckets = filter === "macd" ? MACD_BUCKETS : RED_BUCKETS;
-  const countOf = (bucket: string) => rows.filter((row) =>
-    filter === "macd" ? row.macdGrade === bucket : row.redLevel === bucket
-  ).length;
-  const scores = rows
-    .map((row) => filter === "macd" ? row.macdScore : row.redTotal)
-    .filter((value): value is number => value != null);
-  const average = scores.length ? scores.reduce((sum, value) => sum + value, 0) / scores.length : undefined;
-  return (
-    <Card className="m-group-summary">
-      <div className="m-group-stat primary">
-        <span>{filter === "macd" ? "观察池" : "红利池"}</span>
-        <strong>{rows.length}<small>只</small></strong>
-        <em>{filter === "macd" ? "按 MACD 适配度分层" : "按综合估值温度分层"}</em>
-      </div>
-      <div className="m-group-stat">
-        <span>{filter === "macd" ? "平均适配度" : "平均得分"}</span>
-        <strong>{average == null ? "—" : average.toFixed(1)}</strong>
-        <em>持仓 {held.length} 只 · {yuan(totalValue)}</em>
-      </div>
-      <div className="m-bucket-row">
-        {buckets.map((bucket) => (
-          <span className="m-bucket" key={bucket}>{bucket}<b>{countOf(bucket)}</b></span>
-        ))}
-      </div>
-    </Card>
-  );
 }
 
 function FundCard({
@@ -274,7 +197,6 @@ function RedIndexPreview({ onOpen }: { onOpen: () => void }) {
 export default function DashboardScreen() {
   const {
     board,
-    indices,
     loading,
     refreshing,
     refresh,
@@ -358,7 +280,7 @@ export default function DashboardScreen() {
     <Page className={`m-dashboard ${hidden ? "hide-money" : ""}`}>
       <AppBar
         title="基金看板"
-        subtitle={`${board.settings.refreshInterval} 秒前台刷新 · 更新 ${board.updatedAt.slice(11, 16)}`}
+        subtitle={`${MOBILE_REFRESH_SECONDS} 秒前台刷新 · 更新 ${board.updatedAt.slice(11, 16)}`}
         actions={
           <>
             <IconButton icon={hidden ? "eyeOff" : "eye"} label={hidden ? "显示金额" : "隐藏金额"} onClick={() => setHidden((value) => !value)} />
@@ -437,11 +359,8 @@ export default function DashboardScreen() {
             />
           )}
 
-          <IndexStrip />
-
           {filter !== "red" || redView === "funds" ? (
             <>
-              {observation && <GroupSummary filter={filter as "macd" | "red"} rows={rows} />}
               <SectionTitle
                 title={observation ? "观察基金" : filter === "holding" ? "我的持仓" : "我的自选"}
                 hint={`${rows.length} 只`}
@@ -510,8 +429,6 @@ export default function DashboardScreen() {
           )}
 
           <PullHint refreshing={refreshing} />
-          {indices.failed && <Banner tone="warn">指数刷新失败，当前显示上次行情。</Banner>}
-          {indices.incomplete && <Banner tone="warn">部分指数未更新；其他数据仍可正常使用。</Banner>}
         </div>
       </div>
 

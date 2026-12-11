@@ -9,12 +9,12 @@ pub const DAYS: usize = 250;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TemperatureReading {
-    pub(crate) temperature: u32,
-    pub(crate) nav_day: String,
-    pub(crate) window_start: String,
-    pub(crate) rate: f64,
-    pub(crate) from_high: f64,
-    pub(crate) source: String,
+    pub temperature: u32,
+    pub nav_day: String,
+    pub window_start: String,
+    pub rate: f64,
+    pub from_high: f64,
+    pub source: String,
 }
 
 #[derive(Serialize)]
