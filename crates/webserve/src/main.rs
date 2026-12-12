@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,7 +40,11 @@ const MAX_USERS: usize = 500;
 // 实测 767 KB 看板约占 3.5–5 MB 常驻内存；200 用户冷启动峰值约 850 MB。
 // 上限取 180，给 MySQL、Redis、Nginx 和系统留出安全余量。
 const MAX_LOADED_USERS: usize = 180;
-const USER_FILES: [&str; 2] = ["futures-watchlist.json", "futures-order.json"];
+const USER_FILES: [&str; 3] = [
+    "futures-watchlist.json",
+    "futures-order.json",
+    "futures-hidden.json",
+];
 const LEGACY_FUTURES_FILE: &str = "custom-futures.json";
 const SESSION_DAYS: u32 = 30;
 const MAX_SESSIONS: u64 = 5;
@@ -48,6 +52,8 @@ const SYNC_MAX_BYTES: usize = 8 * 1024 * 1024;
 // 请求体还要容纳 JSON 字符串转义，但必须有独立上限，不能让同步接口无限读取。
 const SYNC_REQUEST_MAX_BYTES: usize = 16 * 1024 * 1024;
 const SYNC_KEEP_VERSIONS: u64 = 5;
+// 工作区有未同步修改时落盘标记，重启后保留磁盘看板而不是回退到云端版本。
+const UNSYNCED_MARKER: &str = "unsynced.marker";
 const LOGIN_LOG_RETENTION_DAYS: u32 = 180;
 const CONSENT_VERSION: &str = "2026-12-11";
 
@@ -62,6 +68,89 @@ enum RegistrationMode {
     Invite,
     Open,
     Closed,
+}
+
+impl RegistrationMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Invite => "invite",
+            Self::Open => "open",
+            Self::Closed => "closed",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "invite" | "required" | "true" | "1" => Some(Self::Invite),
+            "open" | "none" | "false" | "0" => Some(Self::Open),
+            "closed" | "disabled" => Some(Self::Closed),
+            _ => None,
+        }
+    }
+
+    fn from_env() -> Self {
+        env_value("FUNDDESK_REGISTRATION_MODE")
+            .and_then(|value| Self::parse(&value))
+            .unwrap_or(Self::Invite)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Invite => "邀请码注册",
+            Self::Open => "开放注册",
+            Self::Closed => "关闭注册",
+        }
+    }
+}
+
+impl From<RegistrationMode> for Value {
+    fn from(mode: RegistrationMode) -> Self {
+        Value::String(mode.as_str().to_string())
+    }
+}
+
+fn registration_setting_view(
+    mode: RegistrationMode,
+    setting: Option<store::AppSetting>,
+) -> Value {
+    let (updated_at, updated_by) = setting
+        .map(|setting| (setting.updated_at, setting.updated_by))
+        .unwrap_or_default();
+    json!({
+        "mode": mode.as_str(),
+        "updatedAt": updated_at,
+        "updatedBy": updated_by,
+    })
+}
+
+#[cfg(test)]
+mod registration_mode_tests {
+    use super::RegistrationMode;
+
+    #[test]
+    fn parses_supported_registration_modes() {
+        assert_eq!(
+            RegistrationMode::parse("invite"),
+            Some(RegistrationMode::Invite)
+        );
+        assert_eq!(
+            RegistrationMode::parse(" OPEN "),
+            Some(RegistrationMode::Open)
+        );
+        assert_eq!(
+            RegistrationMode::parse("closed"),
+            Some(RegistrationMode::Closed)
+        );
+        assert_eq!(
+            RegistrationMode::parse("true"),
+            Some(RegistrationMode::Invite)
+        );
+        assert_eq!(
+            RegistrationMode::parse("false"),
+            Some(RegistrationMode::Open)
+        );
+        assert_eq!(RegistrationMode::parse("unknown"), None);
+    }
 }
 
 #[derive(Clone)]
@@ -85,15 +174,7 @@ impl Config {
             "legacy" => AuthMode::Legacy,
             _ => AuthMode::Enforce,
         };
-        let registration_mode = match env_value("FUNDDESK_REGISTRATION_MODE")
-            .unwrap_or_else(|| "invite".to_string())
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "open" => RegistrationMode::Open,
-            "closed" => RegistrationMode::Closed,
-            _ => RegistrationMode::Invite,
-        };
+        let registration_mode = RegistrationMode::from_env();
         let auth_secret = match env_value("FUNDDESK_AUTH_SECRET") {
             Some(value) if value.len() >= 16 => value.into_bytes(),
             _ => {
@@ -291,7 +372,24 @@ impl Ctx {
             .data_root
             .join("users")
             .join(user_directory_name(&account.board_key));
-        let loaded = self.hydrate_board(&account.board_key, &directory).await;
+        let disk_board = if workspace_is_unsynced(&directory) {
+            match read_unsynced_board(&directory) {
+                Some(board) => Some(board),
+                None => {
+                    // 标记存在但磁盘看板不可读：回退到云端版本并清掉失效标记，
+                    // 否则之后每次同步都会误报版本冲突。
+                    let _ = std::fs::remove_file(marker_path(&directory));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let keep_disk = disk_board.is_some();
+        let loaded = match disk_board {
+            Some(board) => Some(board),
+            None => self.hydrate_board(&account.board_key, &directory).await,
+        };
         let mut state = AppState::open_with(
             directory.clone(),
             self.market.clone(),
@@ -304,7 +402,7 @@ impl Ctx {
             key: key.clone(),
             user_id: Some(account.id),
             board_key: account.board_key.clone(),
-            dirty: AtomicBool::new(false),
+            dirty: AtomicBool::new(keep_disk),
             sync_lock: tokio::sync::Mutex::new(()),
             must_change_password: AtomicBool::new(account.must_change_password),
             last_board_refresh: Mutex::default(),
@@ -826,6 +924,51 @@ fn write_board_file(directory: &Path, board: &str) {
     }
 }
 
+fn marker_path(directory: &Path) -> PathBuf {
+    directory.join(UNSYNCED_MARKER)
+}
+
+fn mark_workspace_unsynced(user: &WebUser, base_version: u64) {
+    let directory = user.state.storage.directory();
+    let _ = std::fs::create_dir_all(directory);
+    let path = marker_path(directory);
+    // 保留首次未同步时的云端版本，后续编辑不覆盖，避免漏掉其他设备的新版本。
+    if path.exists() {
+        return;
+    }
+    let _ = std::fs::write(&path, base_version.to_string());
+}
+
+fn clear_workspace_unsynced(user: &WebUser) {
+    let _ = std::fs::remove_file(marker_path(user.state.storage.directory()));
+}
+
+fn mark_workspace_synced(user: &WebUser) {
+    user.dirty.store(false, Ordering::Relaxed);
+    clear_workspace_unsynced(user);
+}
+
+fn workspace_is_unsynced(directory: &Path) -> bool {
+    marker_path(directory).is_file()
+}
+
+fn workspace_base_version(directory: &Path) -> Option<u64> {
+    std::fs::read_to_string(marker_path(directory))
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+}
+
+fn read_unsynced_board(directory: &Path) -> Option<String> {
+    let board = std::fs::read_to_string(directory.join("board.json")).ok()?;
+    if board.trim().is_empty() {
+        return None;
+    }
+    serde_json::from_str::<Board>(&board).ok()?;
+    Some(board)
+}
+
 #[derive(Deserialize)]
 struct InvokeReq {
     cmd: String,
@@ -1040,6 +1183,13 @@ async fn main() {
         if let Err(error) = store.ensure_schema() {
             eprintln!("账号表初始化失败：{error}");
         }
+        if let Err(error) = store.ensure_setting(
+            "registration_mode",
+            config.registration_mode.as_str(),
+            "startup",
+        ) {
+            eprintln!("注册方式初始化失败：{error}");
+        }
         if let Err(error) = store.purge_login_logs(LOGIN_LOG_RETENTION_DAYS) {
             eprintln!("登录日志清理失败：{error}");
         }
@@ -1153,12 +1303,15 @@ async fn main() {
     let sync_routes = Router::new()
         .route("/api/sync/status", get(sync_status))
         .route("/api/sync/draft", get(sync_draft))
+        .route("/api/sync/snapshots", get(sync_snapshots))
+        .route("/api/sync/snapshots/restore", post(sync_snapshot_restore))
         .route("/api/sync/restore", post(sync_restore))
         .route("/api/sync/upload", post(sync_upload))
         .route("/api/sync/download", post(sync_download))
         .layer(DefaultBodyLimit::max(SYNC_REQUEST_MAX_BYTES));
     let app = Router::new()
         .route("/healthz", get(health))
+        .route("/api/auth/config", get(auth_config))
         .route("/api/auth/captcha", get(auth_captcha))
         .route("/api/auth/register", post(auth_register))
         .route("/api/auth/login", post(auth_login))
@@ -1189,6 +1342,10 @@ async fn main() {
             .route("/internal/admin/invites", post(admin_invites))
             .route("/internal/admin/invites/create", post(admin_invite_create))
             .route("/internal/admin/invites/revoke", post(admin_invite_revoke))
+            .route(
+                "/internal/admin/registration-mode",
+                get(admin_registration_mode).post(admin_set_registration_mode),
+            )
             .with_state(ctx.clone());
         let internal_port = config.internal_port;
         tokio::spawn(async move {
@@ -1213,6 +1370,7 @@ async fn main() {
     println!("数据目录：{}", directory.display());
     println!("静态资源：{}", dist.display());
     println!("认证模式：{:?}", config.auth_mode);
+    println!("注册方式：{}", config.registration_mode.label());
     if config.auth_mode == AuthMode::Legacy {
         println!("本机访问：http://127.0.0.1:{port}/?token={legacy_token}");
     } else {
@@ -1226,6 +1384,31 @@ async fn health() -> Json<Value> {
         "ok": true,
         "service": "funddesk-web",
         "version": env!("CARGO_PKG_VERSION")
+    }))
+}
+
+fn current_registration_mode(ctx: &Ctx) -> RegistrationMode {
+    let Some(store) = &ctx.store else {
+        return RegistrationMode::Closed;
+    };
+    match store.get_setting("registration_mode") {
+        Ok(Some(setting)) => {
+            RegistrationMode::parse(&setting.value).unwrap_or(RegistrationMode::Invite)
+        }
+        Ok(None) => ctx.config.registration_mode,
+        Err(error) => {
+            eprintln!("读取注册方式失败：{error}");
+            RegistrationMode::Closed
+        }
+    }
+}
+
+async fn auth_config(State(ctx): State<Arc<Ctx>>) -> Json<Value> {
+    let mode = current_registration_mode(&ctx);
+    Json(json!({
+        "registrationMode": mode.as_str(),
+        "inviteRequired": mode == RegistrationMode::Invite,
+        "registrationOpen": mode != RegistrationMode::Closed,
     }))
 }
 
@@ -1449,7 +1632,8 @@ async fn auth_register(
         )
     })?;
     let phone_for_log = auth::normalize_phone(&req.phone).unwrap_or_default();
-    if ctx.config.registration_mode == RegistrationMode::Closed {
+    let registration_mode = current_registration_mode(&ctx);
+    if registration_mode == RegistrationMode::Closed {
         let store = require_store(&ctx)?;
         write_login_log(
             &store,
@@ -1559,7 +1743,8 @@ async fn auth_register(
             false,
         ));
     }
-    let invite_hmac = if ctx.config.registration_mode == RegistrationMode::Invite {
+    let invite_required = registration_mode == RegistrationMode::Invite;
+    let invite_hmac = if invite_required {
         if auth::normalize_invite(&req.invite_code).len() < 6 {
             write_login_log(
                 &store,
@@ -1605,6 +1790,7 @@ async fn auth_register(
             invite_for_store.as_deref(),
             &empty_for_store,
             &device_for_store,
+            invite_required,
         )
     })
     .await
@@ -1616,6 +1802,8 @@ async fn auth_register(
                 ("phone_exists", "duplicate")
             } else if error.contains("邀请码") {
                 ("invite_invalid", "unusable")
+            } else if error.contains("注册方式") || error.contains("开放注册") {
+                ("registration_changed", "mode")
             } else {
                 ("register_failed", "store")
             };
@@ -1630,6 +1818,10 @@ async fn auth_register(
             );
             let auth_error = if error.contains("已注册") {
                 AuthError::bad_request("phone_exists", error)
+            } else if error.contains("暂未开放注册") {
+                AuthError::forbidden("registration_closed", error)
+            } else if error.contains("注册方式") {
+                AuthError::conflict("registration_changed", error)
             } else {
                 AuthError::bad_request("register_failed", error)
             };
@@ -2119,6 +2311,11 @@ fn apply_sync_envelope(user: &WebUser, envelope: &SyncEnvelope) -> Result<(), St
             .map_err(|_| "期货排序文件格式无效。".to_string())?,
         _ => Vec::new(),
     };
+    let hidden = match envelope.files.get("futures-hidden.json") {
+        Some(content) if !content.trim().is_empty() => serde_json::from_str::<Vec<String>>(content)
+            .map_err(|_| "期货隐藏品种文件格式无效。".to_string())?,
+        _ => Vec::new(),
+    };
     let validation = serde_json::to_vec(&json!({
         "version": 4,
         "board": envelope.board,
@@ -2174,7 +2371,16 @@ fn apply_sync_envelope(user: &WebUser, envelope: &SyncEnvelope) -> Result<(), St
     if let Ok(mut items) = user.state.futures_order.lock() {
         *items = order;
     }
+    if let Ok(mut items) = user.state.futures_hidden.lock() {
+        *items = hidden;
+    }
     user.dirty.store(true, Ordering::Relaxed);
+    let base = user
+        .sync
+        .lock()
+        .map(|sync| sync.version)
+        .unwrap_or(0);
+    mark_workspace_unsynced(user, base);
     Ok(())
 }
 
@@ -2193,6 +2399,18 @@ fn gzip(data: &[u8]) -> Result<Vec<u8>, String> {
         .map_err(|error| format!("同步数据压缩失败：{error}"))
 }
 
+fn gunzip(data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut decoder = flate2::read::GzDecoder::new(data).take((SYNC_MAX_BYTES + 1) as u64);
+    let mut decoded = Vec::new();
+    decoder
+        .read_to_end(&mut decoded)
+        .map_err(|error| format!("云端备份解压失败：{error}"))?;
+    if decoded.len() > SYNC_MAX_BYTES {
+        return Err("云端备份超过 8 MB，无法恢复。".to_string());
+    }
+    Ok(decoded)
+}
+
 async fn sync_status(
     State(ctx): State<Arc<Ctx>>,
     headers: HeaderMap,
@@ -2201,6 +2419,159 @@ async fn sync_status(
     let snapshots = snapshot_count(&ctx, session.account.id).await;
     Ok(Json(json!({
         "sync": sync_view(&session.user, &session.account, snapshots),
+    }))
+    .into_response())
+}
+
+async fn sync_snapshots(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+) -> Result<Response, AuthError> {
+    let session = ctx.auth_user(&headers).await?;
+    let Some(user_id) = session.user.user_id else {
+        return Err(AuthError::bad_request(
+            "sync_unavailable",
+            "当前会话不支持账号同步。",
+        ));
+    };
+    let store = require_store(&ctx)?;
+    let snapshots =
+        tokio::task::spawn_blocking(move || store.list_snapshots(user_id, SYNC_KEEP_VERSIONS))
+            .await
+            .map_err(|error| AuthError::internal(error.to_string()))?
+            .map_err(AuthError::internal)?;
+    Ok(Json(json!({ "snapshots": snapshots })).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncSnapshotRestoreReq {
+    version: u64,
+    #[serde(default)]
+    base_version: Option<u64>,
+}
+
+async fn sync_snapshot_restore(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<SyncSnapshotRestoreReq>,
+) -> Result<Response, AuthError> {
+    require_request(&ctx, &headers)?;
+    let session = ctx.auth_user(&headers).await?;
+    let Some(user_id) = session.user.user_id else {
+        return Err(AuthError::bad_request(
+            "sync_unavailable",
+            "当前会话不支持账号同步。",
+        ));
+    };
+    let _sync_guard = session.user.sync_lock.lock().await;
+    let store = require_store(&ctx)?;
+    let account = store
+        .account_by_id(user_id)
+        .map_err(AuthError::internal)?
+        .ok_or_else(|| AuthError::internal("账号读取失败。"))?;
+    if let Some(base) = req.base_version {
+        if base != account.board_version {
+            return Err(AuthError::conflict(
+                "version_conflict",
+                format!(
+                    "服务端已更新到版本 {}，请刷新云端备份后再恢复。",
+                    account.board_version
+                ),
+            ));
+        }
+    }
+    if req.version == 0 || req.version > account.board_version {
+        return Err(AuthError::not_found(
+            "snapshot_not_found",
+            "指定的云端备份不存在或已被清理。",
+        ));
+    }
+    let version = req.version;
+    let load_store = store.clone();
+    let payload = tokio::task::spawn_blocking(move || load_store.load_snapshot(user_id, version))
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?
+        .map_err(AuthError::internal)?
+        .ok_or_else(|| {
+            AuthError::not_found("snapshot_not_found", "指定的云端备份不存在或已被清理。")
+        })?;
+    let text = String::from_utf8(gunzip(&payload).map_err(AuthError::internal)?)
+        .map_err(|_| AuthError::internal("云端备份内容不是有效的 UTF-8 文本。"))?;
+    let envelope: SyncEnvelope = serde_json::from_str(&text)
+        .map_err(|_| AuthError::bad_request("invalid_sync", "云端备份格式无效。"))?;
+    apply_sync_envelope(&session.user, &envelope)
+        .map_err(|error| AuthError::bad_request("invalid_sync", error))?;
+
+    // 恢复旧版本后立即保存成新的云端版本，避免页面关闭后工作区又回到最新版本。
+    let (current_envelope, current_text) =
+        sync_envelope(&session.user).map_err(AuthError::internal)?;
+    let payload_sha = sha256_hex(current_text.as_bytes());
+    let compressed = gzip(current_text.as_bytes()).map_err(AuthError::internal)?;
+    let board_key = session.user.board_key.clone();
+    let board_json = {
+        let board = session
+            .user
+            .state
+            .board
+            .lock()
+            .map_err(|_| AuthError::internal("看板锁定失败。"))?;
+        serde_json::to_string(&*board)
+            .map_err(|error| AuthError::internal(format!("看板序列化失败：{error}")))?
+    };
+    let mut files = current_envelope
+        .files
+        .iter()
+        .map(|(name, content)| (name.clone(), content.clone()))
+        .collect::<Vec<_>>();
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    let payload_bytes = current_text.len();
+    let save_store = store.clone();
+    let save_sha = payload_sha.clone();
+    let base_version = account.board_version;
+    let outcome = tokio::task::spawn_blocking(move || {
+        save_store.save_sync(
+            user_id,
+            &board_key,
+            &board_json,
+            &files,
+            Some(base_version),
+            false,
+            &compressed,
+            payload_bytes,
+            &save_sha,
+            SYNC_KEEP_VERSIONS,
+        )
+    })
+    .await
+    .map_err(|error| AuthError::internal(error.to_string()))?
+    .map_err(AuthError::internal)?;
+    let saved_version = match outcome {
+        SaveSyncOutcome::Saved(saved) => saved,
+        SaveSyncOutcome::Conflict(current) => {
+            session.user.dirty.store(true, Ordering::Relaxed);
+            return Err(AuthError::conflict(
+                "version_conflict",
+                format!("服务端已更新到版本 {current}，请刷新后重试。"),
+            ));
+        }
+    };
+    if let Ok(mut sync) = session.user.sync.lock() {
+        sync.version = saved_version;
+        sync.synced_at = Some(chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string());
+        sync.last_sync_hash = payload_sha;
+    }
+    mark_workspace_synced(&session.user);
+    let account = store
+        .account_by_id(user_id)
+        .map_err(AuthError::internal)?
+        .ok_or_else(|| AuthError::internal("账号读取失败。"))?;
+    let snapshots = snapshot_count(&ctx, account.id).await;
+    Ok(Json(json!({
+        "board": web_board_json(&session.user.state).map_err(AuthError::internal)?,
+        "sync": sync_view(&session.user, &account, snapshots),
+        "restoredVersion": version,
+        "savedVersion": saved_version,
     }))
     .into_response())
 }
@@ -2221,6 +2592,7 @@ async fn sync_draft(
     Ok(Json(json!({
         "text": text,
         "version": sync.version,
+        "dirty": session.user.dirty.load(Ordering::Relaxed),
         "savedAt": chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
         "funds": session
             .user
@@ -2272,7 +2644,7 @@ async fn sync_restore(
         .map_err(|error| AuthError::bad_request("invalid_sync", error))?;
     let snapshots = snapshot_count(&ctx, session.account.id).await;
     Ok(Json(json!({
-        "board": service::bootstrap(&session.user.state).board,
+        "board": web_board_json(&session.user.state).map_err(AuthError::internal)?,
         "sync": sync_view(&session.user, &session.account, snapshots),
     }))
     .into_response())
@@ -2317,20 +2689,17 @@ async fn sync_upload(
             ));
         }
     }
-    if !req
-        .draft
-        .as_deref()
-        .is_some_and(|text| !text.trim().is_empty())
-    {
-        let account = store
-            .account_by_id(user_id)
-            .map_err(AuthError::internal)?
-            .ok_or_else(|| AuthError::internal("账号读取失败。"))?;
-        let snapshots = snapshot_count(&ctx, account.id).await;
-        return Ok(Json(json!({
-            "sync": sync_view(&session.user, &account, snapshots),
-        }))
-        .into_response());
+    // 工作区带未同步标记时，标记里的基线版本才是它真正基于的云端版本；
+    // 其他设备在此期间同步过，就必须先让用户确认，避免静默覆盖。
+    if !req.force {
+        if let Some(base) = workspace_base_version(session.user.state.storage.directory()) {
+            if base != current_version {
+                return Err(AuthError::conflict(
+                    "version_conflict",
+                    format!("服务端已更新到版本 {current_version}，请确认后再覆盖。"),
+                ));
+            }
+        }
     }
     if let Some(draft) = req.draft.filter(|text| !text.trim().is_empty()) {
         if draft.len() > SYNC_MAX_BYTES {
@@ -2353,7 +2722,7 @@ async fn sync_upload(
         .map(|sync| sync.clone())
         .unwrap_or_default();
     if current_meta.version > 0 && current_meta.last_sync_hash == payload_sha {
-        session.user.dirty.store(false, Ordering::Relaxed);
+        mark_workspace_synced(&session.user);
         let snapshots = snapshot_count(&ctx, session.account.id).await;
         return Ok(Json(json!({
             "sync": sync_view(&session.user, &session.account, snapshots),
@@ -2412,7 +2781,7 @@ async fn sync_upload(
         sync.synced_at = Some(chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string());
         sync.last_sync_hash = payload_sha;
     }
-    session.user.dirty.store(false, Ordering::Relaxed);
+    mark_workspace_synced(&session.user);
     let account = store
         .account_by_id(user_id)
         .map_err(AuthError::internal)?
@@ -2466,10 +2835,10 @@ async fn sync_download(
         files,
     };
     apply_sync_envelope(&session.user, &envelope).map_err(AuthError::internal)?;
-    session.user.dirty.store(false, Ordering::Relaxed);
+    mark_workspace_synced(&session.user);
     let snapshots = snapshot_count(&ctx, session.account.id).await;
     Ok(Json(json!({
-        "board": service::bootstrap(&session.user.state).board,
+        "board": web_board_json(&session.user.state).map_err(AuthError::internal)?,
         "sync": sync_view(&session.user, &session.account, snapshots),
     }))
     .into_response())
@@ -2745,6 +3114,67 @@ fn default_invite_limit() -> u32 {
     100
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AdminRegistrationModeReq {
+    mode: String,
+}
+
+async fn admin_registration_mode(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+) -> Result<Response, AuthError> {
+    require_internal(&ctx, &headers)?;
+    let store = require_store(&ctx)?;
+    let setting = tokio::task::spawn_blocking(move || store.get_setting("registration_mode"))
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?
+        .map_err(AuthError::internal)?;
+    let mode = setting
+        .as_ref()
+        .and_then(|setting| RegistrationMode::parse(&setting.value))
+        .unwrap_or_else(|| current_registration_mode(&ctx));
+    Ok(Json(registration_setting_view(mode, setting)).into_response())
+}
+
+async fn admin_set_registration_mode(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<AdminRegistrationModeReq>,
+) -> Result<Response, AuthError> {
+    let actor = require_internal(&ctx, &headers)?;
+    let store = require_store(&ctx)?;
+    let Some(mode) = RegistrationMode::parse(&req.mode) else {
+        return Err(AuthError::bad_request(
+            "invalid_registration_mode",
+            "注册方式只能是 invite、open 或 closed。",
+        ));
+    };
+    let update_store = store.clone();
+    let value = mode.as_str().to_string();
+    let actor_for_store = actor.clone();
+    let previous = tokio::task::spawn_blocking(move || {
+        let previous = update_store
+            .get_setting("registration_mode")?
+            .map(|setting| setting.value)
+            .unwrap_or_else(|| "invite".to_string());
+        update_store.set_setting("registration_mode", &value, &actor_for_store)?;
+        Ok::<String, String>(previous)
+    })
+    .await
+    .map_err(|error| AuthError::internal(error.to_string()))?
+    .map_err(AuthError::internal)?;
+    let detail = format!("{} → {}", previous, mode.as_str());
+    store.audit(&actor, "修改注册方式", "registration_mode", &detail, "");
+    Ok(Json(json!({
+        "mode": mode.as_str(),
+        "inviteRequired": mode == RegistrationMode::Invite,
+        "registrationOpen": mode != RegistrationMode::Closed,
+        "previousMode": previous,
+    }))
+    .into_response())
+}
+
 async fn admin_invites(
     State(ctx): State<Arc<Ctx>>,
     headers: HeaderMap,
@@ -2985,11 +3415,20 @@ async fn invoke(
         }
         (session.user, true)
     };
-    let result = dispatch(&ctx, &user, &req.cmd, req.args).await;
+    let mut result = dispatch(&ctx, &user, &req.cmd, req.args).await;
+    if let Ok(value) = &mut result {
+        redact_data_dir(value);
+    }
     if result.is_ok() && may_update_board(&req.cmd) {
         if dirty {
             if is_mutating(&req.cmd) {
                 user.dirty.store(true, Ordering::Relaxed);
+                let base = user
+                    .sync
+                    .lock()
+                    .map(|sync| sync.version)
+                    .unwrap_or(0);
+                mark_workspace_unsynced(&user, base);
             }
         } else {
             persist_board(&ctx, &user, true).await;
@@ -3469,6 +3908,33 @@ fn to_value<T: Serialize>(value: T) -> Result<Value, String> {
     serde_json::to_value(value).map_err(|error| error.to_string())
 }
 
+fn redact_data_dir(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if let Some(data_dir) = map.get_mut("dataDir") {
+                if data_dir.is_string() {
+                    *data_dir = Value::String(String::new());
+                }
+            }
+            for child in map.values_mut() {
+                redact_data_dir(child);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                redact_data_dir(child);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn web_board_json(state: &AppState) -> Result<Value, String> {
+    let mut value = to_value(service::bootstrap(state).board)?;
+    redact_data_dir(&mut value);
+    Ok(value)
+}
+
 fn default_web_dir() -> PathBuf {
     if let Some(home) = std::env::var_os("HOME") {
         return PathBuf::from(home)
@@ -3503,4 +3969,74 @@ fn random_token() -> String {
         .map(|value| value.as_nanos())
         .unwrap_or_default();
     format!("{nanos:x}").chars().take(10).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        gunzip, gzip, marker_path, read_unsynced_board, redact_data_dir,
+        workspace_base_version, workspace_is_unsynced,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn sync_snapshot_gzip_roundtrip() {
+        let payload = br#"{"format":"funddesk-sync-v1","board":{"holdings":[]},"files":{}}"#;
+        let compressed = gzip(payload).unwrap();
+        assert_eq!(gunzip(&compressed).unwrap(), payload);
+    }
+
+    #[test]
+    fn sync_snapshot_rejects_invalid_gzip() {
+        assert!(gunzip(b"not-gzip").is_err());
+    }
+
+    #[test]
+    fn web_responses_redact_nested_data_dir() {
+        let mut value = json!({
+            "board": { "dataDir": "/www/wwwroot/fund/users/1", "rows": [] },
+            "nested": [{ "dataDir": "/www/wwwroot/fund/users/2" }]
+        });
+        redact_data_dir(&mut value);
+        assert_eq!(value["board"]["dataDir"], "");
+        assert_eq!(value["nested"][0]["dataDir"], "");
+    }
+
+    fn temp_workspace(label: &str) -> std::path::PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-webserve-{label}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    #[test]
+    fn unsynced_marker_keeps_base_version_and_readable_board() {
+        let directory = temp_workspace("unsynced");
+        std::fs::write(directory.join("board.json"), br#"{"holdings":[]}"#).unwrap();
+        assert!(!workspace_is_unsynced(&directory));
+        std::fs::write(marker_path(&directory), b"7").unwrap();
+
+        assert!(workspace_is_unsynced(&directory));
+        assert_eq!(workspace_base_version(&directory), Some(7));
+        assert_eq!(
+            read_unsynced_board(&directory).as_deref(),
+            Some(r#"{"holdings":[]}"#)
+        );
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn unsynced_marker_rejects_unreadable_or_empty_board() {
+        let directory = temp_workspace("unsynced-invalid");
+        std::fs::write(directory.join("board.json"), b"not-json").unwrap();
+        std::fs::write(marker_path(&directory), b"3").unwrap();
+        assert!(read_unsynced_board(&directory).is_none());
+
+        std::fs::write(directory.join("board.json"), b"   ").unwrap();
+        assert!(read_unsynced_board(&directory).is_none());
+        assert_eq!(workspace_base_version(&directory), Some(3));
+        std::fs::remove_dir_all(&directory).ok();
+    }
 }

@@ -1,8 +1,12 @@
 import { useEffect, useState } from "react";
-import { ApiError, authApi, formatError, type AuthPayload } from "../../api";
+import { ApiError, authApi, formatError, type AuthPayload, type RegistrationMode } from "../../api";
 import { Banner, Button, Icon } from "../ui";
 
 type Mode = "login" | "register";
+
+function normalizeRegistrationMode(value: unknown): RegistrationMode {
+  return value === "invite" || value === "closed" ? value : "open";
+}
 
 export default function AuthScreen({
   onAuthenticated
@@ -21,6 +25,29 @@ export default function AuthScreen({
   const [policyOpen, setPolicyOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [registrationMode, setRegistrationMode] = useState<RegistrationMode>("invite");
+  const [configLoaded, setConfigLoaded] = useState(false);
+
+  const loadConfig = async () => {
+    try {
+      const config = await authApi.config();
+      setRegistrationMode(normalizeRegistrationMode(config.registrationMode));
+    } catch {
+      setRegistrationMode("invite");
+    } finally {
+      setConfigLoaded(true);
+    }
+  };
+
+  useEffect(() => {
+    void loadConfig();
+  }, []);
+
+  useEffect(() => {
+    if (registrationMode === "closed" && mode === "register") {
+      setMode("login");
+    }
+  }, [mode, registrationMode]);
 
   const loadCaptcha = async () => {
     try {
@@ -59,10 +86,16 @@ export default function AuthScreen({
       setError("密码至少需要 6 位。");
       return;
     }
-    if (mode === "register") {
+    if (mode === "register" && registrationMode === "invite") {
       const normalizedInvite = inviteCode.replace(/[^0-9a-zA-Z]/g, "");
       if (normalizedInvite.length !== 6) {
         setError("请输入 6 位邀请码，字母和数字均可，不区分大小写。");
+        return;
+      }
+    }
+    if (mode === "register") {
+      if (registrationMode === "closed") {
+        setError("当前暂未开放注册。");
         return;
       }
       if (!captchaTicket || !captcha.trim()) {
@@ -85,7 +118,9 @@ export default function AuthScreen({
         ? await authApi.register({
             phone: phone.trim(),
             password,
-            inviteCode: inviteCode.replace(/[^0-9a-zA-Z]/g, "").toUpperCase(),
+            inviteCode: registrationMode === "invite"
+              ? inviteCode.replace(/[^0-9a-zA-Z]/g, "").toUpperCase()
+              : "",
             captchaTicket,
             captcha: captcha.trim(),
             consentVersion: "2026-12-11"
@@ -102,6 +137,8 @@ export default function AuthScreen({
       if (reason instanceof ApiError && reason.captchaRequired) {
         setCaptchaRequired(true);
         await loadCaptcha();
+      } else if (reason instanceof ApiError && reason.code === "registration_closed") {
+        await loadConfig();
       } else if (mode === "register") {
         await loadCaptcha();
       }
@@ -133,6 +170,7 @@ export default function AuthScreen({
           <button
             type="button"
             className={mode === "register" ? "active" : ""}
+            disabled={registrationMode === "closed" || !configLoaded}
             onClick={() => switchMode("register")}
           >
             注册
@@ -140,9 +178,13 @@ export default function AuthScreen({
         </div>
 
         <p className="m-auth-hint">
-          {mode === "login"
-            ? "使用已注册的手机号和密码登录。"
-            : "当前为邀请制注册，邀请码由管理员发放。"}
+          {registrationMode === "closed"
+            ? "当前暂未开放注册。"
+            : mode === "login"
+              ? "使用已注册的手机号和密码登录。"
+              : registrationMode === "invite"
+                ? "当前为邀请制注册，邀请码由管理员发放。"
+                : "当前为开放注册，无需邀请码。"}
         </p>
 
         {error && <Banner tone="error">{error}</Banner>}
@@ -176,7 +218,7 @@ export default function AuthScreen({
           />
         </label>
 
-        {mode === "register" && (
+        {mode === "register" && registrationMode === "invite" && (
           <label className="m-field">
             <span>邀请码</span>
             <input
@@ -273,8 +315,8 @@ export default function AuthScreen({
           <div className="m-auth-policy">
             <h2>隐私政策（摘要）</h2>
             <p>我们保存你的手机号、密码哈希、登录会话，以及你主动同步的持仓看板。为了账号安全，还会记录登录时间与结果、设备标识、设备型号、系统版本和 IP 地址；这些信息仅用于安全审计和异常排查，保留 180 天。</p>
-            <p>网页版的数据保存在服务端；只有点击“同步到服务端”才会写入持久存储。Android、macOS 和 Windows 版仍只保存在本机。</p>
-            <p>你可以在“我的”中修改密码、退出登录或注销账号。注销会立即删除账号、看板、快照、设备记录、登录日志和会话，并清除本机缓存与草稿，无法恢复。</p>
+            <p>网页版编辑会进入账号工作区，点击「同步到云端」后生成可恢复的云端备份。Android、macOS 和 Windows 版仍只保存在本机。</p>
+            <p>你可以在“我的”中修改密码、退出登录或注销账号。注销会立即删除账号、看板、云端备份、设备记录、登录日志和会话，并清除本机缓存与草稿，无法恢复。</p>
             <button type="button" onClick={() => setPolicyOpen(false)}>我知道了</button>
           </div>
         )}

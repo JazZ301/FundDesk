@@ -39,6 +39,14 @@ pub struct SessionRow {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SnapshotMeta {
+    pub version: u64,
+    pub bytes: u64,
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InviteRow {
     pub id: u64,
     pub code_prefix: String,
@@ -66,6 +74,13 @@ pub struct LoginLogEntry {
     pub result: String,
     pub reason: String,
     pub session_id: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AppSetting {
+    pub value: String,
+    pub updated_at: String,
+    pub updated_by: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -290,6 +305,48 @@ impl Store {
             .map_err(|error| error.to_string())
     }
 
+    pub fn get_setting(&self, name: &str) -> Result<Option<AppSetting>, String> {
+        let mut connection = self.pool.get_conn().map_err(|error| error.to_string())?;
+        connection
+            .exec_first::<(String, String, String), _, _>(
+                "SELECT value, DATE_FORMAT(updated_at, '%Y-%m-%d %H:%i:%s'), updated_by \
+                 FROM app_settings WHERE name = ? LIMIT 1",
+                (name,),
+            )
+            .map(|row| {
+                row.map(|(value, updated_at, updated_by)| AppSetting {
+                    value,
+                    updated_at,
+                    updated_by,
+                })
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn set_setting(&self, name: &str, value: &str, actor: &str) -> Result<(), String> {
+        let mut connection = self.pool.get_conn().map_err(|error| error.to_string())?;
+        connection
+            .exec_drop(
+                "INSERT INTO app_settings (name, value, updated_at, updated_by) \
+                 VALUES (?, ?, NOW(3), ?) \
+                 ON DUPLICATE KEY UPDATE value = VALUES(value), \
+                 updated_at = NOW(3), updated_by = VALUES(updated_by)",
+                (name, value, actor),
+            )
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn ensure_setting(&self, name: &str, value: &str, actor: &str) -> Result<(), String> {
+        let mut connection = self.pool.get_conn().map_err(|error| error.to_string())?;
+        connection
+            .exec_drop(
+                "INSERT IGNORE INTO app_settings (name, value, updated_at, updated_by) \
+                 VALUES (?, ?, NOW(3), ?)",
+                (name, value, actor),
+            )
+            .map_err(|error| error.to_string())
+    }
+
     pub fn register_account(
         &self,
         phone: &str,
@@ -299,11 +356,33 @@ impl Store {
         invite_hmac: Option<&str>,
         empty_board: &str,
         device: &DeviceInfo,
+        require_invite: bool,
     ) -> Result<u64, String> {
         let mut tx = self
             .pool
             .start_transaction(TxOpts::default())
             .map_err(|error| error.to_string())?;
+
+        if require_invite && invite_hmac.is_none() {
+            tx.rollback().ok();
+            return Err("当前注册方式需要邀请码。".to_string());
+        }
+        let stored_mode = tx
+            .exec_first::<String, _, _>(
+                "SELECT value FROM app_settings WHERE name = 'registration_mode' FOR UPDATE",
+                (),
+            )
+            .map_err(|error| error.to_string())?
+            .unwrap_or_else(|| "invite".to_string());
+        if stored_mode == "closed" {
+            tx.rollback().ok();
+            return Err("当前暂未开放注册。".to_string());
+        }
+        let invite_required = stored_mode == "invite";
+        if invite_required != require_invite {
+            tx.rollback().ok();
+            return Err("注册方式已变化，请刷新页面后重试。".to_string());
+        }
 
         let mut consumed_invite_id: Option<u64> = None;
         if let Some(hmac) = invite_hmac {
@@ -731,6 +810,38 @@ impl Store {
             .map_err(|error| error.to_string())
     }
 
+    pub fn list_snapshots(&self, user_id: u64, limit: u64) -> Result<Vec<SnapshotMeta>, String> {
+        let mut connection = self.pool.get_conn().map_err(|error| error.to_string())?;
+        connection
+            .exec::<(u64, u64, String), _, _>(
+                "SELECT version, payload_bytes, \
+                 DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') \
+                 FROM app_snapshots WHERE user_id = ? \
+                 ORDER BY version DESC LIMIT ?",
+                (user_id, limit.max(1)),
+            )
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|(version, bytes, created_at)| SnapshotMeta {
+                        version,
+                        bytes,
+                        created_at,
+                    })
+                    .collect()
+            })
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn load_snapshot(&self, user_id: u64, version: u64) -> Result<Option<Vec<u8>>, String> {
+        let mut connection = self.pool.get_conn().map_err(|error| error.to_string())?;
+        connection
+            .exec_first::<Vec<u8>, _, _>(
+                "SELECT payload FROM app_snapshots WHERE user_id = ? AND version = ? LIMIT 1",
+                (user_id, version),
+            )
+            .map_err(|error| error.to_string())
+    }
+
     pub fn create_invite(
         &self,
         code_hmac: &str,
@@ -1014,6 +1125,13 @@ const SCHEMA: &[&str] = &[
      PRIMARY KEY (id), \
      UNIQUE KEY uk_invite_code (code_hmac), \
      KEY idx_invite_status (status, expires_at)\
+     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+    "CREATE TABLE IF NOT EXISTS app_settings (\
+     name VARCHAR(64) NOT NULL, \
+     value VARCHAR(64) NOT NULL, \
+     updated_at DATETIME(3) NOT NULL, \
+     updated_by VARCHAR(64) NOT NULL DEFAULT '', \
+     PRIMARY KEY (name)\
      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
     "CREATE TABLE IF NOT EXISTS app_devices (\
      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, \
