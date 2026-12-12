@@ -1,5 +1,15 @@
 # FundDesk（基金看板）交接
 
+## 2026-12-12 后台工作台精简（已上线并验证）
+
+- 用户明确后台只用于管理和查看数据，不需要汇总持仓，要求避免过度设计。已从 `/admin` 工作台移除全局持仓成本、已估值市值/浮盈亏/收益率、资产数据覆盖、近 14 天新增用户、7 日活跃、资产数据说明和热门持仓基金。
+- 工作台仅保留：待处理事项（邀请码、登录异常）、可用邀请码、最近注册用户、最近管理员操作及快捷入口；单个用户的持仓和估值仍可在用户详情查看。
+- 后端 `app/controller/Dashboard.php` 不再调用 `FundData::refreshMetrics()`、`registeredAggregate()`、`topFunds()`、`userTrend()`，减少不必要的指标刷新和全局 board 统计；同步精简模板 `app/view/dashboard/index.html`。
+- 文档：后台 `README.md`、`AGENTS.md` 同步后台定位与工作台口径，明确不在工作台做全局资产/持仓汇总。
+- 验证：服务器上 PHP 8.3 `php -l` 通过；部署脚本 composer/migrate/clear/reload 成功；真实管理员会话打开工作台返回 200，页面检查“持仓成本/已估值市值/热门持仓基金/资产数据说明/近 14 天新增用户/7 日活跃”均为 0，保留项均存在。
+- 回滚备份：`/www/backup/funddesk/dashboard-simplify-20261212-191629/fundadmin-src.tgz`。
+- 提交：后台仓库 `cc7dc16 refactor: simplify admin dashboard` 已推送 Gitee `master`。
+
 ## 2026-12-12 后台登录异常红点核对（已上线）
 
 - 问题：侧栏“系统健康”和顶部铃铛的红点来自 24 小时内失败登录总数；安全与审计页只展示日志，没有已核对状态，因此查看页面后红点必然重现。
