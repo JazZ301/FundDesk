@@ -1,5 +1,22 @@
 # FundDesk（基金看板）交接
 
+## 2026-12-12 后台登录异常红点核对（已上线）
+
+- 问题：侧栏“系统健康”和顶部铃铛的红点来自 24 小时内失败登录总数；安全与审计页只展示日志，没有已核对状态，因此查看页面后红点必然重现。
+- 后台仓库：新增 `alert_acknowledgements(scope, acknowledged_through, acknowledged_by, ...)` 表，只写 `funddesk_admin`，不改业务库 `app_login_logs`。红点、铃铛和工作台待办统一按“最近一次核对时间点之后的新增失败登录”计数；历史日志继续保留可查。
+- 安全与审计页用户在登录日志 Tab 可点击“标记当前异常已核对”（写权限可见）；接口 `POST /admin/security/ack-login-alerts` 带 CSRF、角色权限和管理员审计。核对后清除 `admin_alert_counts_v3/v2/v1` 缓存，侧栏、铃铛和工作台同步下降；新发生的异常会继续亮红点。
+- 关键文件：`app/service/FundData.php`、`app/controller/Dashboard.php`、`app/controller/Security.php`、`app/middleware/AdminAuth.php`、`app/view/security/index.html`、`bin/migrate.php`、`database/schema.sql`、`route/app.php`。
+- 验证：服务器上 PHP 8.3 `php -l` 检查 6 个改动 PHP 文件全部通过；内联 JS 语法通过；部署脚本执行 composer、migrate、clear 和 PHP-FPM reload 成功；`alert_acknowledgements` 表已存在。真实管理员会话登录后，安全页显示“还有 3 条 24 小时登录异常未核对”、侧栏铃铛为 3；点击“标记当前异常已核对”返回 `{"ok":true}`，随后页面显示“当前没有未核对的登录异常”、侧栏铃铛消失（摘除 `nav-count`），数据库有 1 条核对记录和 1 条管理员审计。真实点击发现并修复 CSRF 隐藏字段输出形式与 ThinkPHP `Query->execute()` 调用错误。
+- 回滚备份：`/www/backup/funddesk/alert-ack-20261212-185000/fundadmin-src.tgz`。
+- 提交：后台仓库 `ae7babc feat: clear reviewed login alerts` 已推送 Gitee `master`。
+- 验证补提交：后台仓库 `4c276ea fix: apply login alert acknowledgement from admin UI` 已推送 Gitee `master`，对应真实点击发现的两个修复。
+
+## 2026-12-12 上线后真实联调（注册开关与开放注册）
+
+- 后台注册方式：真实管理员会话打开 `/admin/invites`，选择 `invite` 保存后公开配置变为 `inviteRequired=true / registrationMode=invite`；再切回 `open` 后公开配置恢复 `inviteRequired=false / registrationMode=open`。两次后台请求均返回 `ok=true`，生产模式最终为开放注册。
+- 开放注册：通过生产 `https://fund.52310.cn/api/auth/register`，使用新设备标识、真实图形验证码、手机号验证码流程，提交空 `inviteCode` 返回 200 并生成会话 Cookie；账号 id=13、`139****5678`，证明开放注册不要求邀请码。验证后已删除测试账号及其孤儿会话/设备，生产账号数恢复为 1。
+- 最终状态：`/api/auth/config` 为 open，`/healthz` 200，后台登录页 200。核对表和审计各 1 条，模式切换审计 2 条，均为本次验证产生。
+
 ## 2026-12-12 后台注册方式开关（代码完成，已上线；完整功能验证延后）
 
 - 需求：当前内测关闭邀请码要求，但保留邀请码功能，并允许后台随时切回邀请码注册或暂停注册。这里的“关闭邀请码”对应 `open`：仍保留手机号、图形验证码、隐私勾选、设备标识、限流和账号上限校验。
