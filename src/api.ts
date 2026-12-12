@@ -924,11 +924,24 @@ export type AuthPayload = {
   mustChangePassword: boolean;
 };
 
+export type RegistrationMode = "invite" | "open" | "closed";
+
+export type AuthConfig = {
+  registrationMode: RegistrationMode;
+};
+
 export type SyncDraft = {
   text: string;
   version: number;
+  dirty: boolean;
   savedAt: string;
   funds: number;
+};
+
+export type CloudBackup = {
+  version: number;
+  bytes: number;
+  createdAt: string;
 };
 
 type HoldingsImportResult = {
@@ -941,6 +954,10 @@ export const authApi = {
     isNative
       ? Promise.reject(new Error("仅网页版需要登录"))
       : webRequest<{ ticket: string; image: string }>(`/api/auth/captcha?purpose=${purpose}`),
+  config: () =>
+    isNative
+      ? Promise.resolve<AuthConfig>({ registrationMode: "open" })
+      : webRequest<AuthConfig>("/api/auth/config", { cache: "no-store" }),
   me: () =>
     isNative
       ? Promise.reject(new Error("仅网页版需要登录"))
@@ -982,6 +999,18 @@ export const authApi = {
   syncStatus: () =>
     webRequest<{ sync: SyncStatus }>("/api/sync/status"),
   syncDraft: () => webRequest<SyncDraft>("/api/sync/draft"),
+  syncSnapshots: () =>
+    webRequest<{ snapshots: CloudBackup[] }>("/api/sync/snapshots", { cache: "no-store" }),
+  syncSnapshotRestore: (version: number, baseVersion: number) =>
+    webRequest<{
+      board: BoardView;
+      sync: SyncStatus;
+      restoredVersion: number;
+      savedVersion: number;
+    }>("/api/sync/snapshots/restore", {
+      method: "POST",
+      body: JSON.stringify({ version, baseVersion })
+    }),
   syncRestore: (text: string, baseVersion: number, force = false) =>
     webRequest<{ board: BoardView; sync: SyncStatus }>("/api/sync/restore", {
       method: "POST",
@@ -1147,20 +1176,6 @@ export const FUTURES_TITLES: Record<string, string> = {
   YM: "道琼斯指数期货"
 };
 
-export const FUTURES_ORDER = [
-  "VX",
-  "CL",
-  "OIL",
-  "GC",
-  "XAU",
-  "SI",
-  "HG",
-  "CAD",
-  "CHA50CFD",
-  "ES",
-  "YM"
-];
-
 export const INDEX_TITLES: Record<string, string> = {
   sh000001: "上证指数",
   sh000300: "沪深300",
@@ -1281,7 +1296,10 @@ export function formatError(reason: unknown): string {
 
 export function formatMoney(value?: number, digits = 2): string {
   if (value === undefined || value === null || !Number.isFinite(value)) return "—";
-  return value.toFixed(digits);
+  const text = value.toFixed(digits);
+  const [integer, fraction] = text.split(".");
+  const grouped = integer.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return fraction === undefined ? grouped : `${grouped}.${fraction}`;
 }
 
 export function formatSigned(value?: number, digits = 2): string {
