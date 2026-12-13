@@ -11,7 +11,6 @@ import {
   formatSigned,
   futuresKind,
   futuresTitle,
-  FUTURES_ORDER,
   FuturesDetail as FuturesDetailData,
   FuturesIntraday,
   FuturesQuote,
@@ -505,7 +504,7 @@ function AddFuturesModal({
 
   return (
     <Modal className="add-modal" title="添加期货" initialFocus=".search" onClose={onClose}>
-      <p className="hint">内置品种固定展示；可拖动列表左侧 ≡ 或按 Alt+↑/↓ 调整顺序，新增品种会追加在末尾，可单独移除。</p>
+      <p className="hint">任意品种都可移除，移除后可用搜索重新添加；可拖动列表左侧 ≡ 或按 Alt+↑/↓ 调整顺序，新增品种会追加在末尾。</p>
       <input
         className="search"
         placeholder="搜索期货名称、代码或拼音"
@@ -602,7 +601,6 @@ export default function FuturesView() {
   );
   const ordered = useMemo(() => {
     const present = quotes.map((quote) => quote.instrument);
-    const missing = FUTURES_ORDER.filter((symbol) => !present.includes(symbol));
     let listed = present;
     if (savedOrder) {
       const rank = new Map(savedOrder.map((symbol, index) => [symbol, index]));
@@ -610,7 +608,7 @@ export default function FuturesView() {
         (left, right) => (rank.get(left) ?? Number.MAX_SAFE_INTEGER) - (rank.get(right) ?? Number.MAX_SAFE_INTEGER)
       );
     }
-    const symbols = [...listed, ...missing];
+    const symbols = [...listed];
     if (order === "default") return symbols;
     return [...symbols].sort((left, right) => {
       const a = quoteRate(bySymbol.get(left));
@@ -763,7 +761,7 @@ export default function FuturesView() {
                   <strong>{quote?.title ?? futuresTitle(symbol)}</strong>
                   <em>
                     {symbol} · {quote?.kind ?? futuresKind(symbol)}
-                    {quote && !quote.builtin && (
+                    {quote && (
                       <button
                         className="link row-remove"
                         onClick={(event) => {
@@ -796,16 +794,10 @@ export default function FuturesView() {
             );
           })}
         </div>
-        {quotes.length < FUTURES_ORDER.length && !loading && (
-          <p className="note">部分报价暂不可用</p>
-        )}
       </div>
       {addOpen && (
         <AddFuturesModal
-          existing={new Set([
-            ...FUTURES_ORDER,
-            ...quotes.map((quote) => quote.instrument.toUpperCase())
-          ])}
+          existing={new Set(quotes.map((quote) => quote.instrument.toUpperCase()))}
           onClose={() => setAddOpen(false)}
           onAdded={(value) => {
             quoteVersion.current++;

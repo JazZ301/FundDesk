@@ -8,21 +8,25 @@ use axum::{
 use funddesk_core::backup::BoardBackup;
 use funddesk_core::import::HoldingsImportRow;
 use funddesk_core::market::{
-    index_session, IndexTradingSession, IndexTrendData, MarketIndex, StockHistoryRange,
+    etf_quote_symbol, index_session, IndexTradingSession, IndexTrendData, MarketIndex,
+    StockHistoryRange,
 };
-use funddesk_core::model::{Board, Fund};
+use funddesk_core::metrics::FundMetrics;
+use funddesk_core::model::{Board, Fund, MAX_HOLDINGS};
 use funddesk_core::provider::MarketClient;
 use funddesk_core::sources::Sources;
 use funddesk_service::{self as service, AppState};
+use rust_decimal::prelude::ToPrimitive;
+use rust_decimal::Decimal;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tower_http::services::{ServeDir, ServeFile};
@@ -37,8 +41,9 @@ use store::{Account, SaveSyncOutcome, Store};
 
 const WEB_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 const MAX_USERS: usize = 500;
-// 实测 767 KB 看板约占 3.5–5 MB 常驻内存；200 用户冷启动峰值约 850 MB。
-// 上限取 180，给 MySQL、Redis、Nginx 和系统留出安全余量。
+// 中央报价台把上游请求与用户数解耦，但每个用户的看板仍完整驻留内存：
+// 实测 767 KB 看板约占 3.5–5 MB 常驻，200 用户冷启动峰值约 850 MB。
+// 上限取 180，给 MySQL、Redis、Nginx 和系统留出安全余量；500+ 并发需先扩容或共享快照。
 const MAX_LOADED_USERS: usize = 180;
 const USER_FILES: [&str; 3] = [
     "futures-watchlist.json",
@@ -51,7 +56,7 @@ const MAX_SESSIONS: u64 = 5;
 const SYNC_MAX_BYTES: usize = 8 * 1024 * 1024;
 // 请求体还要容纳 JSON 字符串转义，但必须有独立上限，不能让同步接口无限读取。
 const SYNC_REQUEST_MAX_BYTES: usize = 16 * 1024 * 1024;
-const SYNC_KEEP_VERSIONS: u64 = 5;
+const SYNC_KEEP_VERSIONS: u64 = 10;
 // 工作区有未同步修改时落盘标记，重启后保留磁盘看板而不是回退到云端版本。
 const UNSYNCED_MARKER: &str = "unsynced.marker";
 const LOGIN_LOG_RETENTION_DAYS: u32 = 180;
@@ -109,10 +114,7 @@ impl From<RegistrationMode> for Value {
     }
 }
 
-fn registration_setting_view(
-    mode: RegistrationMode,
-    setting: Option<store::AppSetting>,
-) -> Value {
+fn registration_setting_view(mode: RegistrationMode, setting: Option<store::AppSetting>) -> Value {
     let (updated_at, updated_by) = setting
         .map(|setting| (setting.updated_at, setting.updated_by))
         .unwrap_or_default();
@@ -232,11 +234,13 @@ struct WebUser {
 
 struct Ctx {
     data_root: PathBuf,
+    started: Instant,
     market: MarketClient,
     cache: funddesk_core::cache::ResearchCache,
     catalog: Arc<Mutex<Option<Vec<Fund>>>>,
     store: Option<Store>,
     redis: Option<RedisClient>,
+    quotes: Arc<service::QuoteHub>,
     users: Mutex<HashMap<String, Arc<WebUser>>>,
     token_dirs: Mutex<HashMap<String, PathBuf>>,
     index_quotes: Mutex<service::IndexRefreshView>,
@@ -248,7 +252,47 @@ struct Ctx {
     login_fail: Mutex<HashMap<String, Vec<Instant>>>,
     internal_nonces: Mutex<HashMap<String, Instant>>,
     password_sem: tokio::sync::Semaphore,
+    metrics: RefreshMetrics,
     config: Config,
+}
+
+#[derive(Default)]
+struct RefreshMetrics {
+    durations: Mutex<VecDeque<u64>>,
+    count: AtomicU64,
+    active_funds: AtomicUsize,
+}
+
+impl RefreshMetrics {
+    fn record(&self, millis: u64) {
+        if let Ok(mut durations) = self.durations.lock() {
+            durations.push_back(millis);
+            while durations.len() > 512 {
+                durations.pop_front();
+            }
+        }
+        self.count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn stats(&self) -> (u64, u64, u64) {
+        let count = self.count.load(Ordering::Relaxed);
+        let mut values = self
+            .durations
+            .lock()
+            .map(|durations| durations.iter().copied().collect::<Vec<_>>())
+            .unwrap_or_default();
+        if values.is_empty() {
+            return (count, 0, 0);
+        }
+        values.sort_unstable();
+        let percentile = |p: f64| {
+            let index = ((values.len() as f64 * p).ceil() as usize)
+                .saturating_sub(1)
+                .min(values.len() - 1);
+            values[index]
+        };
+        (count, percentile(0.50), percentile(0.95))
+    }
 }
 
 struct CaptchaEntry {
@@ -397,6 +441,7 @@ impl Ctx {
             self.catalog.clone(),
         );
         state.save_on_refresh = false;
+        state.quote_hub = Some(self.quotes.clone());
         let user = Arc::new(WebUser {
             state,
             key: key.clone(),
@@ -477,10 +522,7 @@ impl Ctx {
             ));
         }
         let device_info = auth::device_info_from_headers(headers).ok_or_else(|| {
-            AuthError::bad_request(
-                "device_required",
-                "请刷新页面或重新打开应用后再试。",
-            )
+            AuthError::bad_request("device_required", "请刷新页面或重新打开应用后再试。")
         })?;
         let device_hash = if session.device_hash.is_empty() {
             device_info.hash.clone()
@@ -672,6 +714,7 @@ impl Ctx {
             self.catalog.clone(),
         );
         state.save_on_refresh = false;
+        state.quote_hub = Some(self.quotes.clone());
         let user = Arc::new(WebUser {
             state,
             key,
@@ -877,6 +920,7 @@ impl Ctx {
             self.catalog.clone(),
         );
         state.save_on_refresh = false;
+        state.quote_hub = Some(self.quotes.clone());
         let user = Arc::new(WebUser {
             state,
             key: format!("t:{hash}"),
@@ -1166,6 +1210,10 @@ async fn main() {
     let market = MarketClient::with_sources(sources).expect("创建行情客户端");
     let cache = funddesk_core::cache::ResearchCache::new(&directory);
     let catalog = Arc::new(Mutex::new(None));
+    let quotes = Arc::new(service::QuoteHub::new(
+        market.clone(),
+        service::QuoteHubConfig::default(),
+    ));
     let store = match env_value("FUNDDESK_MYSQL_URL") {
         Some(url) => match Store::connect(&url) {
             Ok(store) => Some(store),
@@ -1196,8 +1244,7 @@ async fn main() {
     } else if config.auth_mode == AuthMode::Enforce {
         eprintln!("警告：未配置 FUNDDESK_MYSQL_URL，手机号账号接口将不可用。");
     }
-    let redis = env_value("FUNDDESK_REDIS_URL")
-        .and_then(|url| RedisClient::from_url(&url));
+    let redis = env_value("FUNDDESK_REDIS_URL").and_then(|url| RedisClient::from_url(&url));
     let legacy_token = token.unwrap_or_else(random_token);
     let legacy_hash = auth::token_hash(&legacy_token);
     if let Some(store) = &store {
@@ -1212,6 +1259,7 @@ async fn main() {
         catalog.clone(),
     );
     legacy_state.save_on_refresh = false;
+    legacy_state.quote_hub = Some(quotes.clone());
     let mut users = HashMap::new();
     let legacy_user = Arc::new(WebUser {
         state: legacy_state,
@@ -1279,11 +1327,13 @@ async fn main() {
     }
     let ctx = Arc::new(Ctx {
         data_root: directory.clone(),
+        started: Instant::now(),
         market,
         cache,
         catalog,
         store,
         redis,
+        quotes,
         users: Mutex::new(users),
         token_dirs: Mutex::new(token_dirs),
         index_quotes: Mutex::default(),
@@ -1295,9 +1345,12 @@ async fn main() {
         login_fail: Mutex::default(),
         internal_nonces: Mutex::default(),
         password_sem: tokio::sync::Semaphore::new(4),
+        metrics: RefreshMetrics::default(),
         config: config.clone(),
     });
     tokio::spawn(background(ctx.clone()));
+    tokio::spawn(quote_hub_loop(ctx.clone()));
+    tokio::spawn(metrics_loop(ctx.clone()));
 
     let index = dist.join("index.html");
     let sync_routes = Router::new()
@@ -1319,7 +1372,6 @@ async fn main() {
         .route("/api/auth/logout-all", post(auth_logout_all))
         .route("/api/auth/me", get(auth_me))
         .route("/api/auth/password", post(auth_password))
-        .route("/api/account/delete", post(account_delete))
         .merge(sync_routes)
         .route("/api/session", post(session))
         .route(
@@ -1346,6 +1398,12 @@ async fn main() {
                 "/internal/admin/registration-mode",
                 get(admin_registration_mode).post(admin_set_registration_mode),
             )
+            .route("/internal/admin/holdings/funds", get(admin_holding_funds))
+            .route(
+                "/internal/admin/holdings/fund/{code}",
+                get(admin_holding_fund_detail),
+            )
+            .route("/internal/metrics", get(internal_metrics))
             .with_state(ctx.clone());
         let internal_port = config.internal_port;
         tokio::spawn(async move {
@@ -1626,10 +1684,7 @@ async fn auth_register(
 ) -> Result<Response, AuthError> {
     require_request(&ctx, &headers)?;
     let device_info = auth::device_info_from_headers(&headers).ok_or_else(|| {
-        AuthError::bad_request(
-            "device_required",
-            "请刷新页面或重新打开应用后再试。",
-        )
+        AuthError::bad_request("device_required", "请刷新页面或重新打开应用后再试。")
     })?;
     let phone_for_log = auth::normalize_phone(&req.phone).unwrap_or_default();
     let registration_mode = current_registration_mode(&ctx);
@@ -1807,15 +1862,7 @@ async fn auth_register(
             } else {
                 ("register_failed", "store")
             };
-            write_login_log(
-                &store,
-                &device_info,
-                &phone,
-                None,
-                result,
-                reason,
-                None,
-            );
+            write_login_log(&store, &device_info, &phone, None, result, reason, None);
             let auth_error = if error.contains("已注册") {
                 AuthError::bad_request("phone_exists", error)
             } else if error.contains("暂未开放注册") {
@@ -1876,10 +1923,7 @@ async fn auth_login(
 ) -> Result<Response, AuthError> {
     require_request(&ctx, &headers)?;
     let device_info = auth::device_info_from_headers(&headers).ok_or_else(|| {
-        AuthError::bad_request(
-            "device_required",
-            "请刷新页面或重新打开应用后再试。",
-        )
+        AuthError::bad_request("device_required", "请刷新页面或重新打开应用后再试。")
     })?;
     let ip = auth::client_ip(&headers);
     if !ctx.allow(&format!("login:{ip}"), 30, Duration::from_secs(60)) {
@@ -2196,51 +2240,6 @@ async fn auth_password(
     Ok(Json(auth_payload(&ctx, &session).await).into_response())
 }
 
-#[derive(Deserialize)]
-struct DeleteAccountReq {
-    password: String,
-    confirm: String,
-}
-
-async fn account_delete(
-    State(ctx): State<Arc<Ctx>>,
-    headers: HeaderMap,
-    Json(req): Json<DeleteAccountReq>,
-) -> Result<Response, AuthError> {
-    require_request(&ctx, &headers)?;
-    let session = ctx.auth_user(&headers).await?;
-    if req.confirm.trim() != "注销" {
-        return Err(AuthError::bad_request(
-            "bad_confirm",
-            "请输入“注销”完成二次确认。",
-        ));
-    }
-    if !ctx
-        .verify_password_slow(session.account.password_hash.clone(), req.password)
-        .await
-        .map_err(AuthError::internal)?
-    {
-        return Err(AuthError::bad_request("bad_password", "密码不正确。"));
-    }
-    let store = require_store(&ctx)?;
-    let user_id = session.account.id;
-    let board_key = tokio::task::spawn_blocking(move || store.delete_account(user_id))
-        .await
-        .map_err(|error| AuthError::internal(error.to_string()))?
-        .map_err(AuthError::internal)?;
-    if let Some(board_key) = &board_key {
-        let _ = std::fs::remove_dir_all(
-            ctx.data_root
-                .join("users")
-                .join(user_directory_name(board_key)),
-        );
-    }
-    if let Ok(mut users) = ctx.users.lock() {
-        users.remove(&Ctx::account_key(user_id));
-    }
-    Ok(clear_cookie_response(&ctx, StatusCode::NO_CONTENT))
-}
-
 #[derive(Serialize, Deserialize)]
 struct SyncEnvelope {
     format: String,
@@ -2322,6 +2321,12 @@ fn apply_sync_envelope(user: &WebUser, envelope: &SyncEnvelope) -> Result<(), St
     }))
     .map_err(|error| error.to_string())?;
     let backup = BoardBackup::decode(&validation).map_err(|error| error.to_string())?;
+    if backup.board.holdings.len() > MAX_HOLDINGS {
+        return Err(format!(
+            "同步看板有 {} 只基金，超过每账号 {MAX_HOLDINGS} 只上限",
+            backup.board.holdings.len()
+        ));
+    }
     if !service::try_begin_refresh(&user.state, false) {
         return Err("基金数据正在刷新，请稍后重试。".to_string());
     }
@@ -2375,11 +2380,7 @@ fn apply_sync_envelope(user: &WebUser, envelope: &SyncEnvelope) -> Result<(), St
         *items = hidden;
     }
     user.dirty.store(true, Ordering::Relaxed);
-    let base = user
-        .sync
-        .lock()
-        .map(|sync| sync.version)
-        .unwrap_or(0);
+    let base = user.sync.lock().map(|sync| sync.version).unwrap_or(0);
     mark_workspace_unsynced(user, base);
     Ok(())
 }
@@ -2844,6 +2845,33 @@ async fn sync_download(
     .into_response())
 }
 
+async fn internal_metrics(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, AuthError> {
+    require_metrics_token(&ctx, &headers)?;
+    Ok(Json(metrics_snapshot(&ctx)))
+}
+
+fn require_metrics_token(ctx: &Ctx, headers: &HeaderMap) -> Result<(), AuthError> {
+    let expected = ctx
+        .config
+        .internal_token
+        .as_deref()
+        .ok_or_else(|| AuthError::forbidden("internal_disabled", "内部接口未启用。"))?;
+    let actual = headers
+        .get("x-internal-token")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
+    if actual != expected {
+        return Err(AuthError::forbidden(
+            "internal_denied",
+            "内部接口认证失败。",
+        ));
+    }
+    Ok(())
+}
+
 fn require_internal(ctx: &Ctx, headers: &HeaderMap) -> Result<String, AuthError> {
     let expected = ctx
         .config
@@ -2909,6 +2937,234 @@ fn require_internal(ctx: &Ctx, headers: &HeaderMap) -> Result<String, AuthError>
     }
     nonces.insert(nonce.to_string(), now);
     Ok(actor.to_string())
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AdminFundHoldingStat {
+    code: String,
+    name: String,
+    holder_count: usize,
+    total_shares: f64,
+    total_value: Option<f64>,
+    total_cost: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AdminFundHolder {
+    user_id: u64,
+    phone: String,
+    shares: f64,
+    value: Option<f64>,
+    cost: Option<f64>,
+    fund_name: String,
+    synced_at: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct AdminHolding {
+    code: String,
+    name: String,
+    shares: Decimal,
+    value: Option<Decimal>,
+    cost: Option<Decimal>,
+}
+
+#[derive(Clone, Debug)]
+struct AdminHoldingUser {
+    user_id: u64,
+    phone: String,
+    synced_at: Option<String>,
+    holdings: Vec<AdminHolding>,
+}
+
+fn admin_holding_users(ctx: &Ctx) -> Result<Vec<AdminHoldingUser>, String> {
+    let Some(store) = &ctx.store else {
+        return Err("账号服务未配置数据库。".to_string());
+    };
+    let rows = store.holding_boards()?;
+    let now = chrono::Utc::now();
+    let mut users = Vec::new();
+    for row in rows {
+        let parsed: serde_json::Value = serde_json::from_str(&row.board_json)
+            .map_err(|_| "已同步看板 JSON 无效。".to_string())?;
+        let board: Board = serde_json::from_value(parsed.get("board").cloned().unwrap_or(parsed))
+            .map_err(|_| "已同步看板格式无效。".to_string())?;
+        let holdings = board
+            .holdings
+            .iter()
+            .filter(|holding| holding.shares.is_some_and(|shares| shares > Decimal::ZERO))
+            .map(|holding| {
+                let snapshot = board
+                    .snapshots
+                    .get(holding.id())
+                    .cloned()
+                    .unwrap_or_default();
+                let metrics = FundMetrics::new(holding, &snapshot, now);
+                AdminHolding {
+                    code: holding.id().to_string(),
+                    name: holding.fund.name.clone(),
+                    shares: holding.shares.unwrap_or_default(),
+                    value: metrics.value,
+                    cost: holding
+                        .cost_per_share
+                        .filter(|cost| *cost > Decimal::ZERO)
+                        .map(|cost| cost * holding.shares.unwrap_or_default()),
+                }
+            })
+            .collect::<Vec<_>>();
+        users.push(AdminHoldingUser {
+            user_id: row.user_id,
+            phone: row.phone,
+            synced_at: account_sync_time(&row.board_key),
+            holdings,
+        });
+    }
+    Ok(users)
+}
+
+fn account_sync_time(board_key: &str) -> Option<String> {
+    let hash = auth::token_hash(board_key);
+    let directory = default_web_dir()
+        .join("users")
+        .join(user_directory_name(&hash));
+    std::fs::metadata(directory.join("board.json"))
+        .ok()
+        .and_then(|metadata| metadata.modified().ok())
+        .map(|time| {
+            chrono::DateTime::<chrono::Utc>::from(time)
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
+}
+
+fn admin_fund_holdings(users: &[AdminHoldingUser]) -> Vec<AdminFundHoldingStat> {
+    #[derive(Default)]
+    struct Accumulator {
+        name: String,
+        holder_count: usize,
+        total_shares: Decimal,
+        total_value: Decimal,
+        has_value: bool,
+        total_cost: Decimal,
+        has_cost: bool,
+    }
+
+    let mut funds: std::collections::BTreeMap<String, Accumulator> = Default::default();
+    for user in users {
+        for holding in &user.holdings {
+            let item = funds.entry(holding.code.clone()).or_default();
+            if item.name.is_empty() {
+                item.name = holding.name.clone();
+            }
+            item.holder_count += 1;
+            item.total_shares += holding.shares;
+            if let Some(value) = holding.value {
+                item.total_value += value;
+                item.has_value = true;
+            }
+            if let Some(cost) = holding.cost {
+                item.total_cost += cost;
+                item.has_cost = true;
+            }
+        }
+    }
+    funds
+        .into_iter()
+        .map(|(code, item)| AdminFundHoldingStat {
+            code,
+            name: item.name,
+            holder_count: item.holder_count,
+            total_shares: item.total_shares.to_f64().unwrap_or_default(),
+            total_value: item
+                .has_value
+                .then(|| item.total_value.to_f64().unwrap_or_default()),
+            total_cost: item
+                .has_cost
+                .then(|| item.total_cost.to_f64().unwrap_or_default()),
+        })
+        .collect()
+}
+
+async fn admin_holding_funds(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+) -> Result<Response, AuthError> {
+    require_internal(&ctx, &headers)?;
+    let ctx = ctx.clone();
+    let users = tokio::task::spawn_blocking(move || admin_holding_users(&ctx))
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?
+        .map_err(AuthError::internal)?;
+    let funds = admin_fund_holdings(&users);
+    Ok(Json(json!({
+        "funds": funds,
+        "holderCount": users.len(),
+        "syncedAt": chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+    }))
+    .into_response())
+}
+
+async fn admin_holding_fund_detail(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    axum::extract::Path(requested_code): axum::extract::Path<String>,
+) -> Result<Response, AuthError> {
+    let code = requested_code;
+    require_internal(&ctx, &headers)?;
+    let ctx = ctx.clone();
+    let users = tokio::task::spawn_blocking(move || admin_holding_users(&ctx))
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?
+        .map_err(AuthError::internal)?;
+    let mut holders = users
+        .iter()
+        .flat_map(|user| {
+            let code = code.clone();
+            user.holdings.iter().filter_map(move |holding| {
+                (holding.code == code).then(|| AdminFundHolder {
+                    user_id: user.user_id,
+                    phone: user.phone.clone(),
+                    shares: holding.shares.to_f64().unwrap_or_default(),
+                    value: holding.value.and_then(|value| value.to_f64()),
+                    cost: holding.cost.and_then(|cost| cost.to_f64()),
+                    fund_name: holding.name.clone(),
+                    synced_at: user.synced_at.clone(),
+                })
+            })
+        })
+        .collect::<Vec<_>>();
+    holders.sort_by(|left, right| {
+        right
+            .value
+            .or(right.cost)
+            .unwrap_or_default()
+            .partial_cmp(&left.value.or(left.cost).unwrap_or_default())
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| left.phone.cmp(&right.phone))
+    });
+    let fund = admin_fund_holdings(&users)
+        .into_iter()
+        .find(|fund| fund.code == code);
+    let name = fund
+        .as_ref()
+        .map(|fund| fund.name.clone())
+        .or_else(|| holders.first().map(|holder| holder.fund_name.clone()))
+        .unwrap_or_default();
+    Ok(Json(json!({
+        "fund": fund.unwrap_or(AdminFundHoldingStat {
+            code,
+            name,
+            holder_count: holders.len(),
+            total_shares: holders.iter().map(|holder| holder.shares).sum(),
+            total_value: holders.iter().filter_map(|holder| holder.value).reduce(|left, right| left + right),
+            total_cost: holders.iter().filter_map(|holder| holder.cost).reduce(|left, right| left + right),
+        }),
+        "holders": holders,
+    }))
+    .into_response())
 }
 
 #[derive(Deserialize)]
@@ -3242,8 +3498,7 @@ async fn admin_invite_create(
             let code = auth::random_invite_code();
             let hmac = auth::invite_hmac(&code, &secret);
             let prefix = code.chars().take(3).collect::<String>();
-            let cipher = auth::encrypt_invite_code(&code, &secret)
-                .map_err(AuthError::internal)?;
+            let cipher = auth::encrypt_invite_code(&code, &secret).map_err(AuthError::internal)?;
             let store = store.clone();
             let note = note.clone();
             let actor = actor.clone();
@@ -3266,9 +3521,7 @@ async fn admin_invite_create(
             }
         }
         let Some((id, code)) = stored else {
-            return Err(AuthError::internal(format!(
-                "生成邀请码失败：{last_error}"
-            )));
+            return Err(AuthError::internal(format!("生成邀请码失败：{last_error}")));
         };
         created.push(json!({ "id": id, "code": code }));
     }
@@ -3312,6 +3565,133 @@ async fn admin_invite_revoke(
         );
     }
     Ok(Json(json!({ "ok": true })).into_response())
+}
+
+async fn quote_hub_loop(ctx: Arc<Ctx>) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(10));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut last_fund_count = 0;
+    loop {
+        ticker.tick().await;
+        let active: HashSet<String> = match ctx.last_seen.lock() {
+            Ok(seen) => seen
+                .iter()
+                .filter(|(_, at)| at.elapsed() < Duration::from_secs(300))
+                .map(|(key, _)| key.clone())
+                .collect(),
+            Err(_) => continue,
+        };
+        let users: Vec<_> = match ctx.users.lock() {
+            Ok(users) => users
+                .iter()
+                .filter(|(key, _)| {
+                    active.contains(*key)
+                        || (ctx.config.auth_mode == AuthMode::Legacy && key.starts_with("t:"))
+                })
+                .map(|(_, user)| user.clone())
+                .collect(),
+            Err(_) => continue,
+        };
+        let mut seen = HashSet::new();
+        let mut funds = Vec::new();
+        let mut etf_symbols = HashSet::new();
+        for user in users {
+            let board = match user.state.board.lock() {
+                Ok(board) => board,
+                Err(_) => continue,
+            };
+            for holding in &board.holdings {
+                if seen.insert(holding.fund.code.clone()) {
+                    funds.push(holding.fund.clone());
+                }
+                if let Some(symbol) = board
+                    .snapshots
+                    .get(holding.id())
+                    .and_then(|snapshot| snapshot.target_etf_code.as_deref())
+                    .and_then(etf_quote_symbol)
+                {
+                    etf_symbols.insert(symbol);
+                }
+            }
+        }
+        ctx.metrics
+            .active_funds
+            .store(funds.len(), Ordering::Relaxed);
+        if funds.len() != last_fund_count {
+            eprintln!("报价中心：{} 只基金", funds.len());
+            last_fund_count = funds.len();
+        }
+        if !funds.is_empty() {
+            ctx.quotes.refresh(funds).await;
+        }
+        if !etf_symbols.is_empty() {
+            ctx.quotes.refresh_etfs(etf_symbols).await;
+        }
+    }
+}
+
+fn rss_kb() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        return status.lines().find_map(|line| {
+            let value = line.strip_prefix("VmRSS:")?;
+            value.split_whitespace().next()?.parse().ok()
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+fn metrics_snapshot(ctx: &Ctx) -> Value {
+    let loaded_users = ctx.users.lock().map(|users| users.len()).unwrap_or(0);
+    let active_users = ctx
+        .last_seen
+        .lock()
+        .map(|seen| {
+            seen.values()
+                .filter(|at| at.elapsed() < Duration::from_secs(300))
+                .count()
+        })
+        .unwrap_or(0);
+    let hub = ctx.quotes.stats();
+    let upstream = ctx.market.stats();
+    let (refresh_count, refresh_p50, refresh_p95) = ctx.metrics.stats();
+    let snapshot_total = hub.snapshot_hits + hub.snapshot_misses;
+    let snapshot_hit_rate = if snapshot_total == 0 {
+        0.0
+    } else {
+        (hub.snapshot_hits as f64 * 1000.0 / snapshot_total as f64).round() / 10.0
+    };
+    json!({
+        "activeUsers": active_users,
+        "loadedUsers": loaded_users,
+        "activeFunds": ctx.metrics.active_funds.load(Ordering::Relaxed),
+        "quoteFunds": hub.funds,
+        "snapshotHits": hub.snapshot_hits,
+        "snapshotMisses": hub.snapshot_misses,
+        "snapshotHitRate": snapshot_hit_rate,
+        "navHits": hub.nav_hits,
+        "navMisses": hub.nav_misses,
+        "upstreamRequests": upstream.requests,
+        "upstreamFailures": upstream.failures,
+        "refreshCount": refresh_count,
+        "refreshP50Ms": refresh_p50,
+        "refreshP95Ms": refresh_p95,
+        "rssKb": rss_kb(),
+        "uptimeSeconds": ctx.started.elapsed().as_secs(),
+    })
+}
+
+async fn metrics_loop(ctx: Arc<Ctx>) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(300));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        eprintln!("监控：{}", metrics_snapshot(&ctx));
+    }
 }
 
 async fn background(ctx: Arc<Ctx>) {
@@ -3423,11 +3803,7 @@ async fn invoke(
         if dirty {
             if is_mutating(&req.cmd) {
                 user.dirty.store(true, Ordering::Relaxed);
-                let base = user
-                    .sync
-                    .lock()
-                    .map(|sync| sync.version)
-                    .unwrap_or(0);
+                let base = user.sync.lock().map(|sync| sync.version).unwrap_or(0);
                 mark_workspace_unsynced(&user, base);
             }
         } else {
@@ -3555,11 +3931,7 @@ async fn dispatch(ctx: &Ctx, user: &WebUser, cmd: &str, args: Value) -> Result<V
         "stock_history" => {
             let args: StockArgs = parse(args)?;
             to_value(
-                state
-                    .market
-                    .stock_history(&args.symbol, args.range.unwrap_or_default())
-                    .await
-                    .map_err(|error| error.to_string())?,
+                service::stock_history(state, &args.symbol, args.range.unwrap_or_default()).await?,
             )
         }
         "market_center" => {
@@ -3653,7 +4025,10 @@ async fn refresh_all(
         }
         *last = Some(Instant::now());
     }
+    let refresh_started = Instant::now();
     let (view, ()) = tokio::join!(service::refresh_board(state, manual), refresh_indices(ctx));
+    ctx.metrics
+        .record(refresh_started.elapsed().as_millis() as u64);
     service::finish_refresh(state, true);
     if ctx.config.auth_mode == AuthMode::Legacy {
         persist_board(ctx, user, false).await;
@@ -3824,6 +4199,13 @@ fn restore_restore_point(state: &AppState, id: &str) -> Result<Value, String> {
             return Err(error.to_string());
         }
     };
+    if restored.holdings.len() > MAX_HOLDINGS {
+        service::finish_refresh(state, false);
+        return Err(format!(
+            "恢复点有 {} 只基金，超过每账号 {MAX_HOLDINGS} 只上限",
+            restored.holdings.len()
+        ));
+    }
     let result = {
         let mut current = state.board.lock().unwrap();
         funddesk_core::backup::restore_board(&state.storage, &restored, &current)
@@ -3842,6 +4224,12 @@ fn restore_board_backup(state: &AppState, text: &str) -> Result<Value, String> {
         return Err("完整备份超过 64 MB。".to_string());
     }
     let backup = BoardBackup::decode(text.as_bytes()).map_err(|error| error.to_string())?;
+    if backup.board.holdings.len() > MAX_HOLDINGS {
+        return Err(format!(
+            "备份有 {} 只基金，超过每账号 {MAX_HOLDINGS} 只上限",
+            backup.board.holdings.len()
+        ));
+    }
     if !service::try_begin_refresh(state, false) {
         return Err("基金数据正在刷新，请稍后重试。".to_string());
     }
@@ -3862,6 +4250,8 @@ fn preview_board_backup(text: &str) -> Result<Value, String> {
     to_value(json!({
         "text": text,
         "funds": backup.board.holdings.len(),
+        "exceedsLimit": backup.board.holdings.len() > MAX_HOLDINGS,
+        "maxFunds": MAX_HOLDINGS,
         "includesSettings": backup.includes_settings(),
         "includesSnapshots": backup.includes_snapshots(),
     }))
@@ -3974,10 +4364,24 @@ fn random_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        gunzip, gzip, marker_path, read_unsynced_board, redact_data_dir,
-        workspace_base_version, workspace_is_unsynced,
+        admin_fund_holdings, gunzip, gzip, marker_path, read_unsynced_board, redact_data_dir,
+        workspace_base_version, workspace_is_unsynced, AdminHolding, AdminHoldingUser,
+        RefreshMetrics,
     };
+    use rust_decimal::Decimal;
     use serde_json::json;
+
+    #[test]
+    fn refresh_metrics_reports_p50_p95() {
+        let metrics = RefreshMetrics::default();
+        for value in [10, 20, 30, 40, 50] {
+            metrics.record(value);
+        }
+        let (count, p50, p95) = metrics.stats();
+        assert_eq!(count, 5);
+        assert_eq!(p50, 30);
+        assert_eq!(p95, 50);
+    }
 
     #[test]
     fn sync_snapshot_gzip_roundtrip() {
@@ -4038,5 +4442,54 @@ mod tests {
         assert!(read_unsynced_board(&directory).is_none());
         assert_eq!(workspace_base_version(&directory), Some(3));
         std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn admin_fund_holdings_aggregates_users_and_values() {
+        let users = vec![
+            AdminHoldingUser {
+                user_id: 1,
+                phone: "13800000001".into(),
+                synced_at: None,
+                holdings: vec![AdminHolding {
+                    code: "000001".into(),
+                    name: "测试基金A".into(),
+                    shares: Decimal::new(1000, 0),
+                    value: Some(Decimal::new(12345, 2)),
+                    cost: Some(Decimal::new(12000, 2)),
+                }],
+            },
+            AdminHoldingUser {
+                user_id: 2,
+                phone: "13800000002".into(),
+                synced_at: None,
+                holdings: vec![
+                    AdminHolding {
+                        code: "000001".into(),
+                        name: "测试基金A".into(),
+                        shares: Decimal::new(2000, 0),
+                        value: None,
+                        cost: Some(Decimal::new(25000, 2)),
+                    },
+                    AdminHolding {
+                        code: "000002".into(),
+                        name: "测试基金B".into(),
+                        shares: Decimal::new(500, 0),
+                        value: Some(Decimal::new(5000, 0)),
+                        cost: None,
+                    },
+                ],
+            },
+        ];
+
+        let funds = admin_fund_holdings(&users);
+        assert_eq!(funds.len(), 2);
+        assert_eq!(funds[0].code, "000001");
+        assert_eq!(funds[0].holder_count, 2);
+        assert_eq!(funds[0].total_shares, 3000.0);
+        assert_eq!(funds[0].total_value, Some(123.45));
+        assert_eq!(funds[0].total_cost, Some(370.0));
+        assert_eq!(funds[1].code, "000002");
+        assert_eq!(funds[1].holder_count, 1);
     }
 }

@@ -15,6 +15,8 @@ import {
 } from "../../api";
 import { CandleChart, FuturesIntradayChart, LineChart, MacdChart } from "../../chart";
 import { futuresSession } from "../../futuresSession";
+import { MOBILE_REFRESH_SECONDS } from "../config";
+import { readCached } from "../readCache";
 import {
   ActionRow,
   AppBar,
@@ -112,7 +114,7 @@ export default function FuturesScreen() {
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible" && !refreshing) void load(true);
-    }, 15_000);
+    }, MOBILE_REFRESH_SECONDS * 1000);
     return () => window.clearInterval(timer);
   }, [load, refreshing]);
 
@@ -170,6 +172,9 @@ export default function FuturesScreen() {
     }
   };
 
+  const quoteTimes = quotes.map((quote) => quote.time).filter(Number.isFinite);
+  const latestQuoteTime = quoteTimes.length ? Math.max(...quoteTimes) : undefined;
+
   return (
     <Page className="m-futures-page">
       <AppBar
@@ -185,19 +190,21 @@ export default function FuturesScreen() {
       <div className="m-scroll">
         <div className="m-container">
           {error && <Banner tone="warn">{error}</Banner>}
-          <div className="m-futures-summary">
-            <div><span>自选品种</span><b>{quotes.length}</b></div>
-            <div><span>上涨</span><b className="up">{quotes.filter((quote) => (change(quote) ?? 0) > 0).length}</b></div>
-            <div><span>下跌</span><b className="down">{quotes.filter((quote) => (change(quote) ?? 0) < 0).length}</b></div>
-            <div><span>数据</span><b>{quotes[0] ? quoteTime(quotes[0].time) : "—"}</b></div>
-          </div>
+          {quotes.length > 0 && (
+            <div className="m-futures-summary">
+              <div><span>自选品种</span><b>{quotes.length}</b></div>
+              <div><span>上涨</span><b className="up">{quotes.filter((quote) => (change(quote) ?? 0) > 0).length}</b></div>
+              <div><span>下跌</span><b className="down">{quotes.filter((quote) => (change(quote) ?? 0) < 0).length}</b></div>
+              <div><span>最近报价</span><b>{latestQuoteTime == null ? "—" : quoteTime(latestQuoteTime)}</b></div>
+            </div>
+          )}
           {loading && quotes.length === 0 && <Spinner label="正在获取期货报价…" />}
           {!loading && quotes.length === 0 && (
             <EmptyState icon="futures" title="暂无期货报价" body="网络恢复后可重试，或添加自定义外盘期货代码。">
               <Button variant="primary" icon="plus" onClick={() => setAddOpen(true)}>添加期货</Button>
             </EmptyState>
           )}
-          <Card className="m-futures-list-card">
+          {quotes.length > 0 && <Card className="m-futures-list-card">
             <div className="m-futures-head">
               <span>品种</span><span>最新价</span><span>涨跌</span><span />
             </div>
@@ -232,8 +239,8 @@ export default function FuturesScreen() {
                 </span>
               </button>
             ))}
-          </Card>
-          <p className="m-chart-note">点击行情行查看分时与 K 线；右侧菜单可调整顺序或移除自选品种。</p>
+          </Card>}
+          <p className="m-chart-note">点击行情行查看分时与 K 线；右侧菜单可调整顺序或移除品种。</p>
           <Card className="m-market-note">
             <Icon name="info" size={18} />
             <div><b>交易时段</b><p>不同期货市场休市时间不同；报价时间和参考价以公开数据源为准。</p></div>
@@ -248,13 +255,22 @@ export default function FuturesScreen() {
         </label>
         {searching && <Spinner label="正在搜索…" />}
         <div className="m-search-list">
-          {suggestions.map((item) => (
-            <button type="button" className="m-search-row" key={item.symbol} onClick={() => void addFutures(item)}>
-              <span className="m-search-code">{item.symbol.slice(0, 2)}</span>
-              <span className="m-search-copy"><b>{item.title}</b><small>{item.symbol} · {item.kind}</small></span>
-              <span className="m-text-link">添加</span>
-            </button>
-          ))}
+          {suggestions.map((item) => {
+            const added = quotes.some((quote) => quote.instrument === item.symbol);
+            return (
+              <button
+                type="button"
+                className="m-search-row"
+                key={item.symbol}
+                disabled={added}
+                onClick={() => void addFutures(item)}
+              >
+                <span className="m-search-code">{item.symbol.slice(0, 2)}</span>
+                <span className="m-search-copy"><b>{item.title}</b><small>{item.symbol} · {item.kind}</small></span>
+                <span className="m-text-link">{added ? "已添加" : "添加"}</span>
+              </button>
+            );
+          })}
           {!searching && query.trim() && suggestions.length === 0 && <div className="m-inline-loading">没有找到匹配品种。</div>}
         </div>
       </BottomSheet>
@@ -278,7 +294,7 @@ export default function FuturesScreen() {
             />
             <ActionRow icon="up" title="上移排序" onClick={() => void moveQuote(-1)} />
             <ActionRow icon="down" title="下移排序" onClick={() => void moveQuote(1)} />
-            {actionQuote.builtin === false && <ActionRow icon="trash" title="移除自选期货" danger onClick={() => void remove()} />}
+            <ActionRow icon="trash" title="移除品种" danger onClick={() => void remove()} />
           </div>
         )}
       </BottomSheet>
@@ -299,7 +315,11 @@ function FuturesDetailOverlay({ quote, onClose }: { quote: FuturesQuote | null; 
     let active = true;
     setLoading(true);
     setDetail(null);
-    api.futuresDetail(quote.instrument)
+    readCached(
+      `mobile:futures-detail:${quote.instrument}`,
+      30 * 1000,
+      () => api.futuresDetail(quote.instrument)
+    )
       .then((value) => { if (active) setDetail(value); })
       .catch((reason) => { if (active) setError(formatError(reason)); })
       .finally(() => { if (active) setLoading(false); });

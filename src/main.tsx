@@ -1,5 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import { bootstrapMobileTheme } from "./mobile/theme";
 
 const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
 const mobileTarget =
@@ -8,6 +9,7 @@ const mobileTarget =
 
 async function start() {
   if (mobileTarget) {
+    bootstrapMobileTheme();
     const { default: MobileRoot } = await import("./mobile/MobileRoot");
     root.render(
       <React.StrictMode>

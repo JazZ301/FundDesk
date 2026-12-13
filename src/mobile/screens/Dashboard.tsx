@@ -10,6 +10,7 @@ import {
   type RedIndexBoard
 } from "../../api";
 import { useMobile } from "../context";
+import { loadRedIndex } from "../redIndexCache";
 import { MOBILE_REFRESH_SECONDS } from "../config";
 import {
   ActionRow,
@@ -106,7 +107,7 @@ function FundCard({
           <em>{advice || "等待观察数据"}</em>
         </div>
         <div className="m-observation-score">
-          <b className={red ? (score != null && score < 0 ? "down" : "") : ""}>{score == null ? "—" : score.toFixed(1)}</b>
+          <b className={red && score != null && score !== 0 ? (score < 0 ? "up" : "down") : ""}>{score == null ? "—" : score.toFixed(1)}</b>
           <span>{red ? "综合得分" : "适配度"}</span>
           {label && <i>{label}</i>}
         </div>
@@ -166,7 +167,7 @@ function RedIndexPreview({ onOpen }: { onOpen: () => void }) {
   const [failed, setFailed] = useState("");
   useEffect(() => {
     let active = true;
-    api.redIndexValuation()
+    loadRedIndex()
       .then((value) => { if (active) setBoard(value); })
       .catch((reason) => { if (active) setFailed(formatError(reason)); });
     return () => { active = false; };
@@ -272,6 +273,7 @@ export default function DashboardScreen() {
   };
 
   const observation = filter === "macd" || filter === "red";
+  const hasAnyFunds = board.counts.all > 0;
   const summary = board.summary;
   const closure = summary.estimateHealth.marketClosure;
   const dayLabel = closure ? "最近交易日收益" : "当日收益";
@@ -280,14 +282,16 @@ export default function DashboardScreen() {
     <Page className={`m-dashboard ${hidden ? "hide-money" : ""}`}>
       <AppBar
         title="基金看板"
-        subtitle={`${MOBILE_REFRESH_SECONDS} 秒前台刷新 · 更新 ${board.updatedAt.slice(11, 16)}`}
-        actions={
+        subtitle={hasAnyFunds
+          ? `每 ${MOBILE_REFRESH_SECONDS} 秒更新 · ${board.updatedAt.slice(11, 16)}`
+          : "添加基金或导入持仓开始使用"}
+        actions={hasAnyFunds ? (
           <>
             <IconButton icon={hidden ? "eyeOff" : "eye"} label={hidden ? "显示金额" : "隐藏金额"} onClick={() => setHidden((value) => !value)} />
             <IconButton icon="search" label="搜索自选" onClick={() => setSearchOpen(true)} />
             <IconButton icon="refresh" label="刷新行情" onClick={() => void refresh()} disabled={refreshing} primary />
           </>
-        }
+        ) : undefined}
       />
       <div
         className="m-scroll"
@@ -304,10 +308,21 @@ export default function DashboardScreen() {
         }}
       >
         <div className="m-container">
+          {!hasAnyFunds ? (
+            <EmptyState
+              title="从第一只基金开始"
+              body="添加基金，或在「数据与备份」选择备份文件恢复。行情与净值只用于展示，不连接交易账户。"
+              icon="dashboard"
+            >
+              <Button variant="primary" icon="plus" onClick={() => push({ kind: "add-fund" })}>添加基金</Button>
+              <Button icon="download" onClick={() => push({ kind: "data" })}>导入备份</Button>
+            </EmptyState>
+          ) : (
+            <>
           <section className="m-hero" aria-label="全部持仓汇总">
             <div className="m-hero-head">
               <span><Icon name="wallet" size={15} />持有金额</span>
-              <em>{summary.missingCount > 0 ? `${summary.missingCount} 只待更新` : "按最近最新净值"}</em>
+              <em>{summary.missingCount > 0 ? `${summary.missingCount} 只待更新` : "按最新披露净值"}</em>
             </div>
             <strong className="m-hero-value">{hiddenText(hidden, yuan(summary.value))}</strong>
             <div className="m-hero-meta">
@@ -339,9 +354,9 @@ export default function DashboardScreen() {
             </div>
           </div>
 
-          <div className="m-filter-row" role="tablist" aria-label="看板筛选">
+              <div className="m-filter-row" role="group" aria-label="看板筛选">
             {FILTERS.map((item) => (
-              <Chip key={item.id} active={filter === item.id} onClick={() => selectFilter(item.id)}>
+                  <Chip key={item.id} active={filter === item.id} pressed={filter === item.id} onClick={() => selectFilter(item.id)}>
                 {item.label}
                 <b>{item.id === "all" ? board.counts.all : item.id === "holding" ? board.counts.holding : item.id === "macd" ? board.counts.macd : board.counts.red}</b>
               </Chip>
@@ -377,17 +392,19 @@ export default function DashboardScreen() {
                         红利指数
                       </button>
                     )}
-                    <button type="button" className="m-text-link" onClick={() => push({ kind: "table" })}>
-                      表格视图
-                    </button>
+                    {rows.length > 0 && (
+                      <button type="button" className="m-text-link" onClick={() => push({ kind: "table" })}>
+                        表格视图
+                      </button>
+                    )}
                   </div>
                 }
               />
               {loading && rows.length === 0 && <div className="m-inline-loading">正在读取看板…</div>}
               {!loading && rows.length === 0 && (
                 <EmptyState
-                  title={filter === "holding" ? "还没有持仓" : observation ? "观察组还是空的" : "看板还是空的"}
-                  body="可以添加基金、编辑持仓，或从电脑端导入完整备份。"
+                  title={filter === "holding" ? "还没有持仓" : observation ? "观察组还是空的" : "当前分组没有基金"}
+                  body="可以添加基金、编辑持仓，或在「数据与备份」选择备份文件恢复。"
                   icon="dashboard"
                 >
                   <Button variant="primary" icon="plus" onClick={() => push({
@@ -429,6 +446,8 @@ export default function DashboardScreen() {
           )}
 
           <PullHint refreshing={refreshing} />
+            </>
+          )}
         </div>
       </div>
 
@@ -488,13 +507,6 @@ export default function DashboardScreen() {
                 setActionFund(null);
                 push({ kind: "holding", code });
               }} />
-              {actionFund.groups.includes("red") && (
-                <ActionRow icon="temperature" title="生成温度卡" onClick={() => {
-                  const code = actionFund.code;
-                  setActionFund(null);
-                  push({ kind: "temperature", code });
-                }} />
-              )}
               <ActionRow icon="table" title="表格视图与排序" onClick={() => {
                 setActionFund(null);
                 push({ kind: "table" });

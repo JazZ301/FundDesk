@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent
+} from "react";
 import {
   api,
   COLUMN_TITLES,
@@ -6,12 +12,14 @@ import {
   formatMoney,
   formatPercent,
   formatSigned,
+  isNative,
   type FundRow,
   type StockHistory,
   type StockHistoryRange
 } from "../../api";
 import { LineChart } from "../../chart";
 import { useMobile } from "../context";
+import { readCached } from "../readCache";
 import {
   AppBar,
   Banner,
@@ -26,17 +34,19 @@ import {
   Segmented,
   Spinner
 } from "../ui";
-
-type SortKey = "estimateRate" | "dayProfit" | "value" | "profit" | "profitRate" | "navRate";
-
-const SORTS: { key: SortKey; label: string }[] = [
-  { key: "estimateRate", label: "估算涨跌" },
-  { key: "dayProfit", label: "日收益" },
-  { key: "value", label: "持有金额" },
-  { key: "profit", label: "持有收益" },
-  { key: "profitRate", label: "持有收益率" },
-  { key: "navRate", label: "净值涨跌" }
-];
+import {
+  RECOMMENDED_COLUMN_ORDER,
+  RECOMMENDED_VISIBLE_COLUMNS,
+  SORTS,
+  configurableColumns,
+  displayedColumns,
+  nextSort,
+  persistTableLayout,
+  reorderColumnDraft,
+  sortFundRows,
+  type SortKey,
+  type TableSort
+} from "../tableModel";
 
 function tone(value?: number) {
   return value == null || value === 0 ? "flat" : value > 0 ? "up" : "down";
@@ -60,38 +70,55 @@ function columnText(row: FundRow, column: string): string {
   }
 }
 
-function sortValue(row: FundRow, key: SortKey): number {
-  const value = row[key];
-  return value == null || !Number.isFinite(value) ? Number.NEGATIVE_INFINITY : value;
+function RatePill({ value }: { value?: number }) {
+  return <span className={`m-rate-pill ${tone(value)}`}>{formatPercent(value)}</span>;
 }
+
+type ColumnDrag = { column: string; startY: number; active: boolean };
+type FundDrag = {
+  code: string;
+  startY: number;
+  active: boolean;
+  target?: string;
+  after: boolean;
+};
 
 export function TableScreen() {
   const { board, back, push, updateBoard, toast } = useMobile();
-  const [sort, setSort] = useState<{ key: SortKey; direction: 1 | -1 }>({
-    key: "estimateRate",
-    direction: -1
-  });
+  const [sort, setSort] = useState<TableSort>(null);
   const [optionsOpen, setOptionsOpen] = useState(false);
-  const [optionsMode, setOptionsMode] = useState<"columns" | "sort" | "order">("columns");
+  const [optionsMode, setOptionsMode] = useState<"columns" | "sort">("columns");
   const [visibleDraft, setVisibleDraft] = useState(board.visibleColumns);
   const [columnDraft, setColumnDraft] = useState(board.columns);
   const [busy, setBusy] = useState(false);
+  const [draggingColumn, setDraggingColumn] = useState<string | null>(null);
+  const [dragOverColumn, setDragOverColumn] = useState<string | null>(null);
+  const columnDrag = useRef<ColumnDrag | null>(null);
+  const [draggingFund, setDraggingFund] = useState<string | null>(null);
+  const [fundDrop, setFundDrop] = useState<{ code: string; after: boolean } | null>(null);
+  const fundDrag = useRef<FundDrag | null>(null);
+  const suppressFundClick = useRef(false);
+  const suppressFundClickTimer = useRef<number | null>(null);
 
   useEffect(() => {
+    if (optionsOpen) return;
     setVisibleDraft(board.visibleColumns);
     setColumnDraft(board.columns);
-  }, [board.visibleColumns, board.columns]);
+  }, [board.visibleColumns, board.columns, optionsOpen]);
 
-  const rows = useMemo(() => {
-    return [...board.rows].sort((left, right) => {
-      const delta = sortValue(left, sort.key) - sortValue(right, sort.key);
-      return delta * sort.direction;
-    });
-  }, [board.rows, sort]);
+  useEffect(() => () => {
+    if (suppressFundClickTimer.current != null) {
+      window.clearTimeout(suppressFundClickTimer.current);
+    }
+  }, []);
 
-  const visible = columnDraft.filter((column) => visibleDraft.includes(column));
-  const nameColumn = visible.includes("name") ? "name" : visible[0];
-  const otherColumns = visible.filter((column) => column !== nameColumn);
+  const rows = useMemo(() => sortFundRows(board.rows, sort), [board.rows, sort]);
+  const visible = displayedColumns(columnDraft, visibleDraft);
+  const otherColumns = visible.filter((column) => column !== "name");
+  const settingsColumns = configurableColumns(columnDraft);
+  const sortLabel = sort
+    ? `${SORTS.find((item) => item.key === sort.key)?.label ?? sort.key} ${sort.direction < 0 ? "↓" : "↑"}`
+    : "排序";
 
   const toggleColumn = (column: string) => {
     setVisibleDraft((current) => {
@@ -103,23 +130,18 @@ export function TableScreen() {
     });
   };
 
-  const moveColumn = (column: string, direction: -1 | 1) => {
-    setColumnDraft((current) => {
-      const index = current.indexOf(column);
-      const target = index + direction;
-      if (index < 0 || target < 0 || target >= current.length) return current;
-      const next = [...current];
-      [next[index], next[target]] = [next[target], next[index]];
-      return next;
-    });
+  const openOptions = (mode: "columns" | "sort") => {
+    setVisibleDraft(board.visibleColumns);
+    setColumnDraft(board.columns);
+    setOptionsMode(mode);
+    setOptionsOpen(true);
   };
 
   const saveOptions = async () => {
     if (busy) return;
     setBusy(true);
     try {
-      let next = await api.reorderColumns(columnDraft);
-      next = await api.saveVisibleColumns(visibleDraft);
+      const next = await persistTableLayout(api, columnDraft, visibleDraft);
       updateBoard(next);
       toast("列设置已保存");
       setOptionsOpen(false);
@@ -130,31 +152,197 @@ export function TableScreen() {
     }
   };
 
-  const moveFundOrder = async (code: string, direction: -1 | 1) => {
+  const restoreRecommendedColumns = () => {
+    const available = new Set(board.columns);
+    const recommended = RECOMMENDED_COLUMN_ORDER.filter((column) => available.has(column));
+    setColumnDraft([
+      ...recommended,
+      ...board.columns.filter((column) => !recommended.includes(column))
+    ]);
+    setVisibleDraft(RECOMMENDED_VISIBLE_COLUMNS.filter((column) => available.has(column)));
+  };
+
+  const startColumnDrag = (event: ReactPointerEvent<HTMLButtonElement>, column: string) => {
     if (busy) return;
-    const codes = board.rows.map((row) => row.code);
-    const index = codes.indexOf(code);
-    const targetIndex = index + direction;
-    if (index < 0 || targetIndex < 0 || targetIndex >= codes.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    columnDrag.current = { column, startY: event.clientY, active: false };
+    setDraggingColumn(column);
+    setDragOverColumn(null);
+  };
+
+  const columnDropAt = (source: string, clientX: number, clientY: number) => {
+    const row = (document.elementFromPoint?.(clientX, clientY) as HTMLElement | null)
+      ?.closest<HTMLElement>("[data-column-row]");
+    const target = row?.dataset.columnRow;
+    if (!row || !target || target === source) return null;
+    const rect = row.getBoundingClientRect();
+    return {
+      target,
+      after: clientY > rect.top + rect.height / 2
+    };
+  };
+
+  const moveColumnDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = columnDrag.current;
+    if (!drag) return;
+    if (!drag.active) {
+      if (Math.abs(event.clientY - drag.startY) < 6) return;
+      drag.active = true;
+    }
+    const sheet = document.querySelector<HTMLElement>(".m-sheet");
+    if (sheet && typeof sheet.scrollBy === "function") {
+      const rect = sheet.getBoundingClientRect();
+      if (event.clientY < rect.top + 54) sheet.scrollBy({ top: -14 });
+      else if (event.clientY > rect.bottom - 54) sheet.scrollBy({ top: 14 });
+    }
+    const drop = columnDropAt(drag.column, event.clientX, event.clientY);
+    if (!drop) {
+      setDragOverColumn(null);
+      return;
+    }
+    setColumnDraft((current) => reorderColumnDraft(current, drag.column, drop.target, drop.after));
+    setDragOverColumn(drop.target);
+  };
+
+  const cancelColumnDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    columnDrag.current = null;
+    setDraggingColumn(null);
+    setDragOverColumn(null);
+  };
+
+  const finishColumnDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = columnDrag.current;
+    if (
+      drag
+      && (drag.active || Math.abs(event.clientY - drag.startY) >= 6)
+    ) {
+      const drop = columnDropAt(drag.column, event.clientX, event.clientY);
+      if (drop) {
+        setColumnDraft((current) => reorderColumnDraft(current, drag.column, drop.target, drop.after));
+      }
+    }
+    cancelColumnDrag(event);
+  };
+
+  const startFundDrag = (event: ReactPointerEvent<HTMLButtonElement>, code: string) => {
+    if (busy || sort) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    fundDrag.current = { code, startY: event.clientY, active: false, after: false };
+    setDraggingFund(code);
+    setFundDrop(null);
+  };
+
+  const fundDropAt = (source: string, clientX: number, clientY: number) => {
+    const row = (document.elementFromPoint?.(clientX, clientY) as HTMLElement | null)
+      ?.closest<HTMLElement>("[data-fund-code]");
+    const target = row?.dataset.fundCode;
+    if (!row || !target || target === source) return null;
+    const rect = row.getBoundingClientRect();
+    return {
+      target,
+      after: clientY >= rect.top + rect.height / 2
+    };
+  };
+
+  const moveFundDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = fundDrag.current;
+    if (!drag) return;
+    if (!drag.active) {
+      if (Math.abs(event.clientY - drag.startY) < 6) return;
+      drag.active = true;
+    }
+    const scroller = document.querySelector<HTMLElement>(".m-table-page .m-scroll");
+    if (scroller && typeof scroller.scrollBy === "function") {
+      const rect = scroller.getBoundingClientRect();
+      if (event.clientY < rect.top + 54) scroller.scrollBy({ top: -14 });
+      else if (event.clientY > rect.bottom - 54) scroller.scrollBy({ top: 14 });
+    }
+    const drop = fundDropAt(drag.code, event.clientX, event.clientY);
+    if (!drop) {
+      drag.target = undefined;
+      setFundDrop(null);
+      return;
+    }
+    drag.target = drop.target;
+    drag.after = drop.after;
+    setFundDrop({ code: drop.target, after: drop.after });
+  };
+
+  const cancelFundDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    fundDrag.current = null;
+    setDraggingFund(null);
+    setFundDrop(null);
+  };
+
+  const finishFundDrag = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const drag = fundDrag.current;
+    if (
+      drag
+      && (drag.active || Math.abs(event.clientY - drag.startY) >= 6)
+      && !drag.target
+    ) {
+      const drop = fundDropAt(drag.code, event.clientX, event.clientY);
+      if (drop) {
+        drag.active = true;
+        drag.target = drop.target;
+        drag.after = drop.after;
+      }
+    }
+    cancelFundDrag(event);
+    if (!drag?.active || !drag.target) return;
+    suppressFundClick.current = true;
+    if (suppressFundClickTimer.current != null) {
+      window.clearTimeout(suppressFundClickTimer.current);
+    }
+    suppressFundClickTimer.current = window.setTimeout(() => {
+      suppressFundClick.current = false;
+    }, 400);
     setBusy(true);
-    try {
-      const next = await api.moveFund(code, codes[targetIndex], direction > 0, codes);
+    void api.moveFund(
+      drag.code,
+      drag.target,
+      drag.after,
+      board.rows.map((row) => row.code)
+    ).then((next) => {
       updateBoard(next);
       toast("基金顺序已更新");
-    } catch (reason) {
+    }).catch((reason) => {
       toast(formatError(reason));
-    } finally {
+    }).finally(() => {
       setBusy(false);
+    });
+  };
+
+  const chooseSort = (key: SortKey | null) => {
+    const next = key ? nextSort(sort, key) : null;
+    setSort(next);
+    setOptionsOpen(false);
+    if (!next) {
+      toast("已切换为添加顺序");
+      return;
     }
+    const label = SORTS.find((item) => item.key === next.key)?.label ?? next.key;
+    toast(`已按${label}${next.direction < 0 ? "从高到低" : "从低到高"}排序`);
   };
 
   return (
     <Page className="m-table-page">
       <AppBar
         title="完整表格"
-        subtitle={`${rows.length} 只 · 名称列冻结，横向滚动其余字段`}
+        subtitle={sort
+          ? `${rows.length} 只 · ${sortLabel}`
+          : `${rows.length} 只 · 拖动基金行左侧手柄调整顺序`}
         onBack={back}
-        actions={<Button icon="sliders" variant="ghost" onClick={() => { setOptionsMode("columns"); setOptionsOpen(true); }}>列与排序</Button>}
         compact
       />
       <div className="m-scroll">
@@ -162,11 +350,11 @@ export function TableScreen() {
           <div className="m-table-toolbar">
             <span>{rows.length} 只基金</span>
             <div>
-              <button type="button" className="m-table-tool" onClick={() => { setOptionsMode("columns"); setOptionsOpen(true); }}>
-                <Icon name="sliders" size={14} />显示列
+              <button type="button" className="m-table-tool" onClick={() => openOptions("columns")}>
+                <Icon name="sliders" size={14} />列设置
               </button>
-              <button type="button" className="m-table-tool" onClick={() => { setOptionsMode("sort"); setOptionsOpen(true); }}>
-                <Icon name="sort" size={14} />排序
+              <button type="button" className={`m-table-tool${sort ? " active" : ""}`} onClick={() => openOptions("sort")}>
+                <Icon name="sort" size={14} />{sortLabel}
               </button>
               <button type="button" className="m-table-tool" onClick={back}>
                 <Icon name="cards" size={14} />卡片
@@ -177,19 +365,7 @@ export function TableScreen() {
             <table className="m-fund-table">
               <thead>
                 <tr>
-                  {nameColumn && (
-                    <th className="sticky-column">
-                      <button
-                        type="button"
-                        onClick={() => setSort((current) => ({
-                          key: "value",
-                          direction: current.key === "value" && current.direction === -1 ? 1 : -1
-                        }))}
-                      >
-                        {COLUMN_TITLES[nameColumn] ?? nameColumn}
-                      </button>
-                    </th>
-                  )}
+                  <th className="sticky-column">{COLUMN_TITLES.name}</th>
                   {otherColumns.map((column) => (
                     <th key={column}>
                       <button
@@ -197,14 +373,11 @@ export function TableScreen() {
                         onClick={() => {
                           const key = SORTS.find((sort) => sort.key === column)?.key;
                           if (!key) return;
-                          setSort((current) => ({
-                            key,
-                            direction: current.key === key && current.direction === -1 ? 1 : -1
-                          }));
+                          setSort(nextSort(sort, key));
                         }}
                       >
                         {COLUMN_TITLES[column] ?? column}
-                        {sort.key === column && <Icon name={sort.direction > 0 ? "up" : "down"} size={11} />}
+                        {sort?.key === column && <Icon name={sort.direction > 0 ? "up" : "down"} size={11} />}
                       </button>
                     </th>
                   ))}
@@ -212,22 +385,54 @@ export function TableScreen() {
               </thead>
               <tbody>
                 {rows.map((row) => (
-                  <tr key={row.code} onClick={() => push({ kind: "fund", code: row.code })}>
-                    {nameColumn && (
-                      <td className="sticky-column">
+                  <tr
+                    key={row.code}
+                    data-fund-code={row.code}
+                    className={[
+                      draggingFund === row.code ? "dragging" : "",
+                      fundDrop?.code === row.code ? (fundDrop.after ? "drop-after" : "drop-before") : ""
+                    ].join(" ")}
+                    onClick={() => {
+                      if (suppressFundClick.current) {
+                        suppressFundClick.current = false;
+                        return;
+                      }
+                      push({ kind: "fund", code: row.code });
+                    }}
+                  >
+                    <td className="sticky-column">
+                      <div className="m-table-name-wrap">
+                        {!sort && (
+                          <button
+                            type="button"
+                            className="m-fund-grip"
+                            aria-label={`拖动${row.name}调整顺序`}
+                            onPointerDown={(event) => startFundDrag(event, row.code)}
+                            onPointerMove={moveFundDrag}
+                            onPointerUp={finishFundDrag}
+                            onPointerCancel={cancelFundDrag}
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            <Icon name="grip" size={15} />
+                          </button>
+                        )}
                         <div className="m-table-name">
                           <b>{row.name}</b>
-                          <small>{row.code} · {row.kind}</small>
+                          <small>{row.code}</small>
                         </div>
-                      </td>
-                    )}
+                      </div>
+                    </td>
                     {otherColumns.map((column) => (
                       <td key={column} className={
-                        ["estimateRate", "dayProfit", "profit", "profitRate", "navRate"].includes(column)
-                          ? tone(row[column as keyof FundRow] as number)
-                          : ""
+                        ["estimateRate", "navRate"].includes(column)
+                          ? "m-rate-cell"
+                          : ["dayProfit", "profit", "profitRate"].includes(column)
+                            ? tone(row[column as keyof FundRow] as number)
+                            : ""
                       }>
-                        {columnText(row, column)}
+                        {["estimateRate", "navRate"].includes(column)
+                          ? <RatePill value={row[column as keyof FundRow] as number | undefined} />
+                          : columnText(row, column)}
                       </td>
                     ))}
                   </tr>
@@ -236,7 +441,11 @@ export function TableScreen() {
             </table>
             {rows.length === 0 && <div className="m-table-empty">看板中没有基金。</div>}
           </div>
-          <p className="m-chart-note">表格字段与桌面端相同。长按或拖动排序在手机端改为列设置中的上移/下移。</p>
+          <p className="m-chart-note">
+            {sort
+              ? "点表头或排序按钮可切换字段和方向；切换为添加顺序后可拖动基金行。"
+              : "拖动基金行左侧手柄调整顺序；横向滑动查看其余字段。"}
+          </p>
         </div>
       </div>
 
@@ -244,79 +453,96 @@ export function TableScreen() {
         open={optionsOpen}
         onClose={() => setOptionsOpen(false)}
         title="列与排序"
-        subtitle="选择显示字段、调整顺序和默认排序"
-        footer={<Button variant="primary" block disabled={busy} onClick={() => void saveOptions()}>{busy ? "正在保存…" : "保存设置"}</Button>}
+        subtitle={optionsMode === "columns"
+          ? "拖动左侧手柄调整列顺序，选择需要显示的字段"
+          : "选择排序字段；再次选择同一字段可切换方向"}
+        footer={optionsMode === "columns"
+          ? <Button variant="primary" block disabled={busy} onClick={() => void saveOptions()}>{busy ? "正在保存…" : "保存设置"}</Button>
+          : undefined}
       >
         <Segmented
           value={optionsMode}
           options={[
             { value: "columns", label: "显示列" },
-            { value: "sort", label: "排序" },
-            { value: "order", label: "基金顺序" }
+            { value: "sort", label: "排序" }
           ]}
           onChange={setOptionsMode}
         />
         {optionsMode === "columns" && (
-          <div className="m-column-list">
-            {columnDraft.map((column, index) => (
-              <div className="m-column-row" key={column}>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={visibleDraft.includes(column)}
-                    onChange={() => toggleColumn(column)}
-                  />
-                  <span>{COLUMN_TITLES[column] ?? column}</span>
-                </label>
-                <div>
-                  <button type="button" disabled={index === 0} aria-label="上移" onClick={() => moveColumn(column, -1)}>
-                    <Icon name="up" size={15} />
+          <>
+            <div className="m-column-hint">
+              <span>推荐顺序：涨跌、金额在前</span>
+              <button type="button" onClick={restoreRecommendedColumns}>恢复推荐顺序</button>
+            </div>
+            <div className="m-column-list">
+              {settingsColumns.map((column, index) => (
+                <div
+                  className={[
+                    "m-column-row",
+                    draggingColumn === column ? "dragging" : "",
+                    dragOverColumn === column ? "drag-over" : ""
+                  ].join(" ")}
+                  data-column-row={column}
+                  key={column}
+                >
+                  <button
+                    type="button"
+                    className="m-drag-grip"
+                    aria-label={`拖动${COLUMN_TITLES[column] ?? column}调整顺序`}
+                    onPointerDown={(event) => startColumnDrag(event, column)}
+                    onPointerMove={moveColumnDrag}
+                    onPointerUp={finishColumnDrag}
+                    onPointerCancel={cancelColumnDrag}
+                    onKeyDown={(event) => {
+                      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                      event.preventDefault();
+                      const direction = event.key === "ArrowUp" ? -1 : 1;
+                      const target = settingsColumns[index + direction];
+                      if (!target) return;
+                      setColumnDraft((current) =>
+                        reorderColumnDraft(current, column, target, direction > 0)
+                      );
+                    }}
+                  >
+                    <Icon name="grip" size={16} />
                   </button>
-                  <button type="button" disabled={index === columnDraft.length - 1} aria-label="下移" onClick={() => moveColumn(column, 1)}>
-                    <Icon name="down" size={15} />
-                  </button>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={column === "name" || visibleDraft.includes(column)}
+                      disabled={column === "name"}
+                      onChange={() => toggleColumn(column)}
+                    />
+                    <span>{COLUMN_TITLES[column] ?? column}</span>
+                  </label>
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          </>
         )}
         {optionsMode === "sort" && (
           <div className="m-sort-list">
+            <button
+              type="button"
+              className={!sort ? "active" : ""}
+              onClick={() => chooseSort(null)}
+            >
+              <span>添加顺序</span>
+              <b>{!sort ? "当前 · 拖动基金行调整" : "手动顺序"}</b>
+            </button>
             {SORTS.map((item) => (
               <button
                 type="button"
                 key={item.key}
-                className={sort.key === item.key ? "active" : ""}
-                onClick={() => setSort((current) => ({
-                  key: item.key,
-                  direction: current.key === item.key && current.direction === -1 ? 1 : -1
-                }))}
+                className={sort?.key === item.key ? "active" : ""}
+                onClick={() => chooseSort(item.key)}
               >
                 <span>{item.label}</span>
-                {sort.key === item.key && <b>{sort.direction < 0 ? "从高到低" : "从低到高"}</b>}
+                <b>{sort?.key === item.key
+                  ? `${sort.direction < 0 ? "从高到低" : "从低到高"} · 再点切换`
+                  : "从高到低"}</b>
               </button>
             ))}
-          </div>
-        )}
-        {optionsMode === "order" && (
-          <div className="m-column-list">
-            {board.rows.map((row, index) => (
-              <div className="m-column-row" key={row.code}>
-                <span className="m-order-name">
-                  <b>{row.name}</b>
-                  <small>{row.code}</small>
-                </span>
-                <div>
-                  <button type="button" disabled={busy || index === 0} aria-label={`${row.name}上移`} onClick={() => void moveFundOrder(row.code, -1)}>
-                    <Icon name="up" size={15} />
-                  </button>
-                  <button type="button" disabled={busy || index === board.rows.length - 1} aria-label={`${row.name}下移`} onClick={() => void moveFundOrder(row.code, 1)}>
-                    <Icon name="down" size={15} />
-                  </button>
-                </div>
-              </div>
-            ))}
-            <p className="m-chart-note">此顺序用于看板卡片和桌面列表；表格可按任意字段临时排序。</p>
           </div>
         )}
       </BottomSheet>
@@ -359,7 +585,9 @@ export function AddFundScreen({ group }: { group?: "macd" | "red" }) {
     try {
       const next = await api.addFund(code, groupChoice === "none" ? null : groupChoice);
       updateBoard(next);
-      toast(groupChoice === "none" ? "基金已加入看板" : "基金已加入，观察数据会在后台计算");
+      toast(groupChoice === "none"
+        ? (isNative ? "基金已加入看板" : "基金已加入工作区，尚未同步到云端")
+        : "基金已加入工作区，观察数据会在后台计算，尚未同步到云端");
       back();
     } catch (reason) {
       setError(formatError(reason));
@@ -394,7 +622,7 @@ export function AddFundScreen({ group }: { group?: "macd" | "red" }) {
               <div>
                 <b>搜索全市场基金</b>
                 <p>可以输入六位基金代码、名称或拼音首字母。添加后可编辑份额与每份成本。</p>
-                <small>基金目录来自公开数据源，搜索不到时可以先去电脑端添加。</small>
+                <small>基金目录来自公开数据源，搜索不到时请检查代码或换一个名称。</small>
               </div>
             </Card>
           )}
@@ -418,7 +646,7 @@ export function AddFundScreen({ group }: { group?: "macd" | "red" }) {
               );
             })}
             {!searching && query.trim() && results.length === 0 && !error && (
-              <EmptyState icon="search" title="没有找到基金" body="请检查代码或换一个名称。也可先在电脑端添加后导入备份。" />
+              <EmptyState icon="search" title="没有找到基金" body="请确认六位代码是否正确，或换一个名称再试。" />
             )}
           </div>
         </div>
@@ -477,7 +705,9 @@ export function HoldingEditorScreen({ code }: { code: string }) {
         clear || cost === "" ? null : costNumber
       );
       updateBoard(next);
-      toast(clear ? "持仓已清空" : "持仓已保存");
+      toast(clear
+        ? (isNative ? "持仓已清空" : "持仓已清空，尚未同步到云端")
+        : (isNative ? "持仓已保存" : "持仓已保存到工作区，尚未同步到云端"));
       back();
     } catch (reason) {
       setError(formatError(reason));
@@ -544,7 +774,11 @@ export function StockScreen({ symbol, title }: { symbol: string; title: string }
   useEffect(() => {
     let active = true;
     setLoading(true);
-    api.stockHistory(symbol, range)
+    readCached(
+      `mobile:stock-history:${symbol}:${range}`,
+      range === "recent" ? 5 * 60 * 1000 : 6 * 60 * 60 * 1000,
+      () => api.stockHistory(symbol, range)
+    )
       .then((value) => {
         if (!active) return;
         setHistory(value);

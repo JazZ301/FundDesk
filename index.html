@@ -11,6 +11,32 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="基金看板" />
     <title>FundDesk · 基金看板</title>
+    <script>
+      (() => {
+        try {
+          const mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+            || new URLSearchParams(location.search).get("mobile") === "1";
+          const stored = localStorage.getItem("funddesk.mobile.theme.v1");
+          if (!mobile && !stored) return;
+          const dark = stored === "dark"
+            || (stored !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+          const theme = dark ? "dark" : "light";
+          const scheme = `only ${theme}`;
+          document.documentElement.dataset.theme = theme;
+          document.documentElement.style.colorScheme = scheme;
+          const colorScheme = document.createElement("meta");
+          colorScheme.name = "color-scheme";
+          colorScheme.content = scheme;
+          document.head.appendChild(colorScheme);
+          document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
+            meta.removeAttribute("media");
+            meta.setAttribute("content", dark ? "#071725" : "#f3f5fb");
+          });
+        } catch {
+          // 首次启动或禁用存储时交给 React 初始化主题。
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

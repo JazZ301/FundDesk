@@ -5,7 +5,9 @@ export type AuthContextValue = {
   user: AuthUser;
   sync: SyncStatus;
   offline: boolean;
+  syncBusy: boolean;
   payload: AuthPayload;
+  setSyncBusy: (busy: boolean) => void;
   refresh: () => Promise<void>;
   setSync: (sync: SyncStatus) => void;
   markDirty: () => void;

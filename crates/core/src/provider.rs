@@ -7,8 +7,10 @@ use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use thiserror::Error;
+use tokio::sync::Semaphore;
 
 #[derive(Debug, Error)]
 pub enum ProviderError {
@@ -25,6 +27,22 @@ pub enum ProviderError {
 }
 
 const MAX_RESPONSE_BYTES: usize = 10_000_000;
+
+/// 全局上游并发闸门。所有用户、所有行情请求共用，
+/// 防止一次冷启动或上游抖动时把几百个连接同时打到第三方接口。
+const UPSTREAM_CONCURRENCY: usize = 24;
+
+#[derive(Default)]
+pub struct UpstreamStats {
+    requests: AtomicU64,
+    failures: AtomicU64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UpstreamStatsSnapshot {
+    pub requests: u64,
+    pub failures: u64,
+}
 
 pub(crate) async fn read_response(
     mut response: reqwest::Response,
@@ -92,6 +110,8 @@ pub struct IndexTrend {
 pub struct MarketClient {
     client: reqwest::Client,
     sources: Arc<RwLock<Sources>>,
+    limit: Arc<Semaphore>,
+    stats: Arc<UpstreamStats>,
 }
 
 impl MarketClient {
@@ -109,11 +129,38 @@ impl MarketClient {
         Ok(Self {
             client,
             sources: Arc::new(RwLock::new(sources)),
+            limit: Arc::new(Semaphore::new(UPSTREAM_CONCURRENCY)),
+            stats: Arc::default(),
         })
     }
 
     pub(crate) fn http(&self) -> &reqwest::Client {
         &self.client
+    }
+
+    pub(crate) async fn upstream_permit(
+        &self,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, ProviderError> {
+        self.limit
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| ProviderError::Missing("上游并发限制"))
+    }
+
+    pub fn stats(&self) -> UpstreamStatsSnapshot {
+        UpstreamStatsSnapshot {
+            requests: self.stats.requests.load(Ordering::Relaxed),
+            failures: self.stats.failures.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(crate) fn record_upstream_request(&self) {
+        self.stats.requests.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_upstream_failure(&self) {
+        self.stats.failures.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn sources(&self) -> Sources {

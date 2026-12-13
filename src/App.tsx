@@ -28,6 +28,7 @@ import FuturesView from "./Futures";
 import HoldingsDataImport from "./HoldingsDataImport";
 import UsageGuide from "./UsageGuide";
 import UpdatePanel, { ProjectLinks, useAppUpdater } from "./UpdatePanel";
+import { tapOwnerToolsTrigger, useOwnerTools } from "./ownerTools";
 import alipayQr from "./assets/support-alipay.jpg";
 import wechatQr from "./assets/support-wechat.jpg";
 import communityQqQr from "./assets/community-qq.webp";
@@ -219,15 +220,20 @@ function IndexStrip({
   );
 }
 
-function ShanghaiTicker({ indexRefresh }: { indexRefresh: IndexRefresh }) {
+function ShanghaiTicker({ indexRefresh, onOpen }: { indexRefresh: IndexRefresh; onOpen: () => void }) {
   const quote = indexRefresh.quotes.find((item) => item.index === "sh000001");
   const direction = quote ? tone(quote.rate) : "flat";
   return (
-    <div
+    <button
+      type="button"
       className={`index-ticker ${direction}`}
+      onClick={onOpen}
+      aria-label={quote
+        ? `上证指数 ${formatMoney(quote.value)}，${formatSigned(quote.change)}，${formatPercent(quote.rate)}，查看行情中心详情`
+        : "上证指数，查看行情中心详情"}
       title={quote
-        ? `上证指数 · 行情时间 ${formatDataStamp(quote.timestamp)}`
-        : indexRefresh.failed ? "上证指数行情暂不可用" : "上证指数行情加载中"}
+        ? `上证指数 · 行情时间 ${formatDataStamp(quote.timestamp)} · 点击查看行情中心`
+        : indexRefresh.failed ? "上证指数行情暂不可用 · 点击查看行情中心" : "上证指数行情加载中 · 点击查看行情中心"}
     >
       <span className="index-ticker-name">上证指数</span>
       <strong>{quote ? formatMoney(quote.value) : "—"}</strong>
@@ -237,7 +243,7 @@ function ShanghaiTicker({ indexRefresh }: { indexRefresh: IndexRefresh }) {
           <span>{formatPercent(quote.rate)}</span>
         </span>
       )}
-    </div>
+    </button>
   );
 }
 
@@ -953,7 +959,7 @@ const SETTINGS_TABS: {
   { id: "refresh", label: "刷新间隔", hint: "自动检查", icon: "timer" },
   { id: "menuBar", label: "菜单栏", hint: "上证与收益", icon: "menuBar" },
   { id: "transfer", label: "导入导出持仓", hint: "批量导入与备份", icon: "transfer" },
-  { id: "community", label: "加入社群", hint: "QQ 群与微信", icon: "chat" },
+  { id: "community", label: "加入社群", hint: "微信群与 QQ 群", icon: "chat" },
   { id: "support", label: "支持开发", hint: "赞赏与鼓励", icon: "heart" },
   { id: "about", label: "关于", hint: "版本与更新", icon: "info" },
   { id: "disclaimer", label: "免责声明", hint: "使用风险", icon: "shield" }
@@ -962,14 +968,6 @@ const SETTINGS_TABS: {
 type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
 
 const COMMUNITY_CHANNELS = {
-  qq: {
-    label: "QQ 群",
-    account: "1136019309",
-    accountLabel: "群号",
-    qr: communityQqQr,
-    scan: "用手机 QQ 扫码加入基金看板交流群",
-    search: "也可以在 QQ「找群」中搜索群号。"
-  },
   wechat: {
     label: "微信",
     account: "jzq301",
@@ -977,31 +975,28 @@ const COMMUNITY_CHANNELS = {
     qr: communityWechatQr,
     scan: "用微信扫一扫添加好友",
     search: "也可以在微信「添加朋友」中搜索微信号。添加好友后会邀请你进群。"
+  },
+  qq: {
+    label: "QQ 群",
+    account: "1136019309",
+    accountLabel: "群号",
+    qr: communityQqQr,
+    scan: "用手机 QQ 扫码加入基金看板交流群",
+    search: "也可以在 QQ「找群」中搜索群号。"
   }
 };
 
 function CommunitySettings() {
-  const [selectedChannel, setSelectedChannel] = useState<keyof typeof COMMUNITY_CHANNELS>("qq");
-  const channel = COMMUNITY_CHANNELS[selectedChannel];
-
   return (
     <section className="settings-card settings-community">
       <h3><span className="settings-icon"><Icon name="chat" /></span>加入社群</h3>
       <p>欢迎交流使用体验、反馈问题和提出功能建议。</p>
-      <div className="settings-segmented community-channels" role="group" aria-label="社群渠道">
-        {(Object.keys(COMMUNITY_CHANNELS) as (keyof typeof COMMUNITY_CHANNELS)[]).map((id) => (
-          <button
-            key={id}
-            className={selectedChannel === id ? "active" : undefined}
-            type="button"
-            aria-pressed={selectedChannel === id}
-            onClick={() => setSelectedChannel(id)}
-          >
-            {COMMUNITY_CHANNELS[id].label}
-          </button>
-        ))}
-      </div>
-      <CommunityContact key={selectedChannel} channel={channel} />
+      {(Object.keys(COMMUNITY_CHANNELS) as (keyof typeof COMMUNITY_CHANNELS)[]).map((id) => (
+        <div className="community-channel" key={id}>
+          <h4>{COMMUNITY_CHANNELS[id].label}</h4>
+          <CommunityContact channel={COMMUNITY_CHANNELS[id]} />
+        </div>
+      ))}
     </section>
   );
 }
@@ -1058,6 +1053,7 @@ function SettingsDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [draggingMenuItem, setDraggingMenuItem] = useState<MenuBarItem | null>(null);
   const importHeadingRef = useRef<HTMLHeadingElement>(null);
   const aboutTabRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
@@ -1094,6 +1090,23 @@ function SettingsDialog({
       ? current.filter((value) => value !== item)
       : [...current, item];
     void saveMenuBar(board.settings.menuBarVisible, next);
+  };
+  const moveMenuItem = (item: MenuBarItem, offset: -1 | 1) => {
+    const current = [...board.settings.menuBarItems];
+    const index = current.indexOf(item);
+    const target = index + offset;
+    if (index < 0 || target < 0 || target >= current.length) return;
+    [current[index], current[target]] = [current[target], current[index]];
+    void saveMenuBar(board.settings.menuBarVisible, current);
+  };
+  const reorderMenuItem = (source: MenuBarItem, target: MenuBarItem) => {
+    const current = [...board.settings.menuBarItems];
+    const from = current.indexOf(source);
+    const to = current.indexOf(target);
+    if (from < 0 || to < 0 || from === to) return;
+    current.splice(from, 1);
+    current.splice(to, 0, source);
+    void saveMenuBar(board.settings.menuBarVisible, current);
   };
   return (
     <Modal className="settings-modal" title="设置" onClose={onClose}>
@@ -1185,7 +1198,7 @@ function SettingsDialog({
                 <label className="settings-toggle">
                   <span>
                     <strong>显示菜单栏信息</strong>
-                    <small>关闭后不再显示上证点数、涨跌幅和持仓收益</small>
+                    <small>关闭后不再显示上证点数、涨跌点数、涨跌幅和持仓收益</small>
                   </span>
                   <input
                     type="checkbox"
@@ -1200,23 +1213,89 @@ function SettingsDialog({
                   disabled={saving || !board.settings.menuBarVisible}
                 >
                   <legend>显示内容</legend>
-                  {([
-                    ["points", "上证点数", "当前上证指数点位，如 3555.27"],
-                    ["rate", "涨跌幅", "相对昨收的涨跌幅，如 +1.57%"],
-                    ["dayProfit", "当日持仓收益", "全部持仓的当日收益，前面加 ¥，如 ¥+123.45"]
-                  ] as [MenuBarItem, string, string][]).map(([value, label, hint]) => (
-                    <label className="settings-option" key={value}>
-                      <input
-                        type="checkbox"
-                        checked={board.settings.menuBarItems.includes(value)}
-                        onChange={() => toggleMenuItem(value)}
-                      />
-                      <span>
-                        <strong>{label}</strong>
-                        <small>{hint}</small>
-                      </span>
-                    </label>
-                  ))}
+                  <p className="settings-options-hint">勾选后按列表顺序显示；可拖动项目或使用箭头调整顺序。</p>
+                  {(() => {
+                    const options = [
+                      ["points", "上证点数", "当前上证指数点位，如 3555.27"],
+                      ["rate", "涨跌幅", "相对昨收的涨跌幅，如 +1.57%"],
+                      ["change", "涨跌点数", "相对昨收的涨跌点数，如 +12.34"],
+                      ["dayProfit", "当日持仓收益", "全部持仓的当日收益，前面加 ¥，如 ¥+123.45"]
+                    ] as [MenuBarItem, string, string][];
+                    const selected = board.settings.menuBarItems
+                      .map((value) => options.find(([option]) => option === value))
+                      .filter((option): option is [MenuBarItem, string, string] => Boolean(option));
+                    const unselected = options.filter(
+                      ([value]) => !board.settings.menuBarItems.includes(value)
+                    );
+                    return [...selected, ...unselected].map(([value, label, hint]) => {
+                      const checked = board.settings.menuBarItems.includes(value);
+                      const index = board.settings.menuBarItems.indexOf(value);
+                      return (
+                        <div
+                          className={`settings-option menu-bar-option${checked ? " selected" : ""}${draggingMenuItem === value ? " dragging" : ""}`}
+                          key={value}
+                          draggable={checked && !saving}
+                          onDragStart={(event) => {
+                            if (!checked) {
+                              event.preventDefault();
+                              return;
+                            }
+                            setDraggingMenuItem(value);
+                            event.dataTransfer.effectAllowed = "move";
+                          }}
+                          onDragOver={(event) => {
+                            if (checked && draggingMenuItem && draggingMenuItem !== value) {
+                              event.preventDefault();
+                              event.dataTransfer.dropEffect = "move";
+                            }
+                          }}
+                          onDrop={(event) => {
+                            event.preventDefault();
+                            if (draggingMenuItem && draggingMenuItem !== value) {
+                              reorderMenuItem(draggingMenuItem, value);
+                            }
+                            setDraggingMenuItem(null);
+                          }}
+                          onDragEnd={() => setDraggingMenuItem(null)}
+                        >
+                          <span className="menu-bar-drag" title={checked ? "拖动排序" : undefined} aria-hidden="true">
+                            {checked ? "≡" : ""}
+                          </span>
+                          <label className="menu-bar-option-main">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleMenuItem(value)}
+                            />
+                            <span>
+                              <strong>{label}</strong>
+                              <small>{hint}</small>
+                            </span>
+                          </label>
+                          {checked && (
+                            <span className="menu-bar-order">
+                              <button
+                                type="button"
+                                className="icon"
+                                aria-label={`上移${label}`}
+                                title={`上移${label}`}
+                                disabled={saving || index === 0}
+                                onClick={() => moveMenuItem(value, -1)}
+                              >↑</button>
+                              <button
+                                type="button"
+                                className="icon"
+                                aria-label={`下移${label}`}
+                                title={`下移${label}`}
+                                disabled={saving || index === board.settings.menuBarItems.length - 1}
+                                onClick={() => moveMenuItem(value, 1)}
+                              >↓</button>
+                            </span>
+                          )}
+                        </div>
+                      );
+                    });
+                  })()}
                 </fieldset>
               </section>
             )}
@@ -1320,6 +1399,7 @@ function BoardRefreshControls({ interval, refreshing, onRefresh }: {
 
 export default function App() {
   const updater = useAppUpdater();
+  const ownerTools = useOwnerTools();
   const [board, setBoard] = useState<BoardView | null>(null);
   const [booting, setBooting] = useState(true);
   const [bootAttempt, setBootAttempt] = useState(0);
@@ -1402,6 +1482,14 @@ export default function App() {
     setSelectedIndex(code);
     if (code === null) setIndexOpenedFromBoard(false);
   };
+
+  const openShanghaiIndex = useCallback(() => {
+    rememberBoardScroll();
+    if (section !== "market" && section !== "settings") setReturnSection(section);
+    setIndexOpenedFromBoard(true);
+    setSelectedIndex("sh000001");
+    setSection("market");
+  }, [rememberBoardScroll, section]);
 
   const marketBackTarget = selectedIndex && !indexOpenedFromBoard ? "market" : returnSection;
   const backFromMarket = () => {
@@ -1602,6 +1690,7 @@ export default function App() {
   const counts = board?.counts ?? { all: 0, holding: 0, macd: 0, red: 0 };
   const showBoard = section === "all" || section === "holding" || section === "macd" || section === "red";
   const title = SECTIONS.find((item) => item.id === section)?.label ?? "全部自选";
+  const hiddenToolsTitle = section === "red" && ownerTools ? "点击 6 次关闭海报与温度卡工具" : undefined;
   const detailRow = board && detailCode ? board.rows.find((row) => row.code === detailCode) : undefined;
   const estimateHealth = board?.summary.estimateHealth;
   const marketClosure = estimateHealth?.marketClosure;
@@ -1761,19 +1850,26 @@ export default function App() {
           <>
         {section !== "market" && section !== "futures" && <header className="topbar">
           <div className="page-heading">
-            <h1>{title}</h1>
+            <h1
+              className={section === "red" ? "owner-tools-trigger" : undefined}
+              title={hiddenToolsTitle}
+              onClick={section === "red" ? () => {
+                const next = tapOwnerToolsTrigger();
+                if (next !== null) setNotice(next ? "已开启海报与温度卡工具" : "已关闭海报与温度卡工具");
+              } : undefined}
+            >{title}</h1>
             <p className="subtitle">
               {new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" })} · 北京时间
             </p>
           </div>
           <div className="topbar-actions">
-            {showBoard && <ShanghaiTicker indexRefresh={indexRefresh} />}
+            {showBoard && <ShanghaiTicker indexRefresh={indexRefresh} onOpen={openShanghaiIndex} />}
             {showBoard && (
               <button className="ghost" onClick={() => void refresh()} disabled={refreshing}>
                 <Icon name="refresh" />{refreshing ? "刷新中…" : "刷新"}
               </button>
             )}
-            {showBoard && section === "red" && (
+            {showBoard && section === "red" && ownerTools && (
               <button className="ghost" disabled={!board.rows.some((row) => row.groups.includes("red"))}
                 onClick={() => openTemperature()}>批量生成温度卡</button>
             )}
@@ -1814,7 +1910,7 @@ export default function App() {
               onError={setError}
               group={section === "macd" ? "macd" : section === "red" ? "red" : null}
               emptyState={emptyState}
-              onTemperature={section === "red" ? openTemperature : undefined}
+              onTemperature={section === "red" && ownerTools ? openTemperature : undefined}
               onRemoveFund={(row) => {
                 if (!window.confirm(`将从自选中移除 ${row.name} 及本地持仓。`)) return;
                 api.removeFund(row.code).then(updateBoard).catch((reason) => setError(formatError(reason)));

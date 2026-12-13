@@ -7,7 +7,12 @@ import {
   isNative
 } from "../../api";
 import { useOptionalAuth } from "../auth";
-import { cacheScope, clearDraft, clearMobileCache, readDraft } from "../cache";
+import { readDraft } from "../cache";
+import {
+  formatCloudTime,
+  restoreCloudLatest,
+  syncToCloud
+} from "../cloudSync";
 import { useMobile } from "../context";
 import { MOBILE_REFRESH_SECONDS } from "../config";
 import {
@@ -24,27 +29,55 @@ import {
 } from "../ui";
 
 export const MOBILE_VERSION = "1.1.0";
-export const WEB_BUILD = "2026.12.11";
-
-function formatSyncTime(value: string | null | undefined): string {
-  if (!value) return "尚未同步";
-  return value.replace("T", " ").slice(0, 16);
-}
+export const WEB_BUILD = "2026.12.13.2";
 
 export default function MeScreen() {
-  const { board, push, toast, updateBoard } = useMobile();
+  const {
+    board,
+    push,
+    toast,
+    updateBoard,
+    nativeUpdate,
+    syncReminderDismissed,
+    dismissSyncReminder,
+    showSyncReminder: reopenSyncReminder,
+    draftRecoveryPending,
+    openDraftRecovery
+  } = useMobile();
   const auth = useOptionalAuth();
-  const [busy, setBusy] = useState<"backup" | "holdings" | "template" | "sync" | "download" | "password" | "logout" | "delete" | "">("");
+  const [busy, setBusy] = useState<"backup" | "holdings" | "template" | "download" | "password" | "logout" | "">("");
   const [error, setError] = useState("");
+  const [conflict, setConflict] = useState<{
+    message: string;
+    localVersion: number;
+    localSyncedAt: string | null;
+  } | null>(null);
+  const [conflictBusy, setConflictBusy] = useState<"force" | "cloud" | "">("");
+  const [conflictError, setConflictError] = useState("");
   const [passwordOpen, setPasswordOpen] = useState(false);
-  const [deleteOpen, setDeleteOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  const [deletePassword, setDeletePassword] = useState("");
-  const [deleteConfirm, setDeleteConfirm] = useState("");
   const observationCount = board.rows.filter((row) => row.hasObservation).length;
   const versionLabel = isNative ? `v${MOBILE_VERSION}` : `网页 ${WEB_BUILD}`;
+  const needsSync = Boolean(auth && (auth.sync.dirty || auth.sync.version === 0));
+  const showSyncReminder = Boolean(auth && needsSync && !draftRecoveryPending && !syncReminderDismissed);
+  const syncStateLabel = draftRecoveryPending ? "待处理" : needsSync ? "未同步" : "已同步";
+  const syncStateDirty = draftRecoveryPending || needsSync;
+  const firstBackup = auth?.sync.version === 0;
+  const syncReminderTitle = firstBackup ? "还没有云端备份" : "有修改尚未同步";
+  const syncReminderBody = auth?.offline
+    ? "当前离线，修改已保存在本机。联网后可以同步到云端。"
+    : firstBackup
+      ? "创建首个云端版本后，换设备或重新安装时可以恢复。"
+      : "持仓、分组和设置目前只保存在本机。换设备或清理浏览器前请同步。";
+  const syncNote = draftRecoveryPending
+    ? "先处理本机草稿，再决定是否同步。"
+    : needsSync
+      ? firstBackup
+        ? "首次同步会创建云端版本，之后可随时恢复。"
+        : "同步会生成新的云端版本，旧版本可在云端备份中找回。"
+      : "当前工作区已与云端同步。";
 
   const run = async (kind: "backup" | "holdings" | "template") => {
     if (busy) return;
@@ -54,7 +87,7 @@ export default function MeScreen() {
       if (kind === "backup") {
         if (await api.exportBoardBackup()) toast("完整备份已保存，可发送到电脑恢复。");
       } else if (kind === "holdings") {
-        if (await api.exportHoldingsBackup()) toast("持仓 TSV 已保存。");
+        if (await api.exportHoldingsBackup()) toast("持仓表格已保存。");
       } else {
         if (await api.copyHoldingsImportTemplate()) toast("AI 导入模板已复制，可直接粘贴给豆包等 AI。");
       }
@@ -66,42 +99,40 @@ export default function MeScreen() {
   };
 
   const syncUpload = async () => {
-    if (!auth || busy) return;
-    setBusy("sync");
+    if (!auth || busy || auth.syncBusy) return;
     setError("");
-    const upload = async (force: boolean) => {
-      const draft = readDraft(auth.user.id);
-      return authApi.syncUpload(
-        draft?.version ?? auth.sync.version,
-        draft?.text ?? "",
-        force
-      );
-    };
+    setConflictError("");
     try {
-      const draft = readDraft(auth.user.id);
-      const result = await upload(false);
-      auth.setSync(result.sync);
-      if (draft) clearDraft(auth.user.id);
-      toast("已同步到服务端");
+      const result = await syncToCloud(auth);
+      setConflict(null);
+      toast(`已同步到云端，版本 ${result.sync.version}`);
     } catch (reason) {
+      if (reason instanceof Error && reason.message === "正在同步，请稍后再试。") return;
       if (reason instanceof ApiError && reason.status === 409) {
-        const detail = reason.message || "服务端已有更新。";
-        const local = `本机版本 ${auth.sync.version || "—"} · ${formatSyncTime(auth.sync.syncedAt)}`;
-        if (window.confirm(
-          `${detail}\n\n本机：${local}\n覆盖后服务端会生成新版本，并保留最近 5 个同步快照。\n\n确定用当前工作区覆盖服务端吗？`
-        )) {
-          try {
-            const draft = readDraft(auth.user.id);
-            const result = await upload(true);
-            auth.setSync(result.sync);
-            if (draft) clearDraft(auth.user.id);
-            toast("已同步到服务端");
-          } catch (forceError) {
-            setError(formatError(forceError));
-          }
-          return;
-        }
+        setConflict({
+          message: reason.message || "云端已有更新。",
+          localVersion: auth.sync.version,
+          localSyncedAt: auth.sync.syncedAt
+        });
       } else {
+        setError(formatError(reason));
+      }
+    }
+  };
+
+  const syncDownload = async () => {
+    if (!auth || busy || auth.syncBusy) return;
+    if (!window.confirm("将用云端最新版覆盖当前工作区；当前工作区有数据时会先创建恢复前备份。继续？")) {
+      return;
+    }
+    setBusy("download");
+    setError("");
+    try {
+      const result = await restoreCloudLatest(auth);
+      updateBoard(result.board);
+      toast(`已恢复云端最新版，版本 ${result.sync.version}`);
+    } catch (reason) {
+      if (!(reason instanceof Error && reason.message === "正在同步，请稍后再试。")) {
         setError(formatError(reason));
       }
     } finally {
@@ -109,30 +140,41 @@ export default function MeScreen() {
     }
   };
 
-  const syncDownload = async () => {
-    if (!auth || busy) return;
-    if (!window.confirm("将用服务端最近一次同步的版本覆盖当前工作区；当前工作区有数据时会先创建恢复点。继续？")) {
-      return;
-    }
-    setBusy("download");
-    setError("");
+  const forceSync = async () => {
+    if (!auth || !conflict || conflictBusy) return;
+    setConflictBusy("force");
+    setConflictError("");
     try {
-      const result = await authApi.syncDownload();
-      updateBoard(result.board);
-      auth.setSync(result.sync);
-      if (auth.user.id) clearDraft(auth.user.id);
-      toast("已从服务端恢复");
+      const result = await syncToCloud(auth, true);
+      setConflict(null);
+      toast(`已同步到云端，版本 ${result.sync.version}`);
     } catch (reason) {
-      setError(formatError(reason));
+      setConflictError(formatError(reason));
     } finally {
-      setBusy("");
+      setConflictBusy("");
+    }
+  };
+
+  const restoreConflictCloud = async () => {
+    if (!auth || !conflict || conflictBusy) return;
+    setConflictBusy("cloud");
+    setConflictError("");
+    try {
+      const result = await restoreCloudLatest(auth);
+      updateBoard(result.board);
+      setConflict(null);
+      toast(`已恢复云端最新版，版本 ${result.sync.version}`);
+    } catch (reason) {
+      setConflictError(formatError(reason));
+    } finally {
+      setConflictBusy("");
     }
   };
 
   const logout = async () => {
     if (!auth || busy) return;
     const draft = readDraft(auth.user.id);
-    if ((auth.sync.dirty || draft) && !window.confirm("当前有未同步修改。退出登录不会删除本机草稿，下次登录仍可恢复。确定退出？")) {
+    if ((auth.sync.dirty || draft) && !window.confirm("当前有未同步修改。退出登录会清除本机看板缓存；本机草稿仍会保留，但云端已有更新工作区时会以服务端为准。确定退出？")) {
       return;
     }
     setBusy("logout");
@@ -174,27 +216,6 @@ export default function MeScreen() {
     }
   };
 
-  const deleteAccount = async () => {
-    if (!auth || busy) return;
-    if (deleteConfirm.trim() !== "注销") {
-      setError("请输入“注销”完成二次确认。");
-      return;
-    }
-    setBusy("delete");
-    setError("");
-    try {
-      await authApi.deleteAccount(deletePassword, deleteConfirm);
-      clearDraft(auth.user.id);
-      clearMobileCache(cacheScope(auth.user.id));
-      setDeleteOpen(false);
-      await auth.signOut();
-    } catch (reason) {
-      setError(formatError(reason));
-    } finally {
-      setBusy("");
-    }
-  };
-
   return (
     <Page className="m-me-page">
       <AppBar
@@ -217,7 +238,7 @@ export default function MeScreen() {
             <div><b>{board.counts.all}</b><span>自选</span></div>
             <div><b>{board.counts.holding}</b><span>持仓</span></div>
             <div><b>{observationCount}</b><span>观察</span></div>
-            <div><b>{board.counts.snapshots}</b><span>快照</span></div>
+            <div><b>{board.counts.snapshots}</b><span>净值记录</span></div>
           </div>
 
           {error && <Banner tone="error">{error}</Banner>}
@@ -232,30 +253,72 @@ export default function MeScreen() {
                     <strong>{auth.user.phoneMasked}</strong>
                     <small>{auth.offline ? "当前离线，无法同步" : "手机号账号"}</small>
                   </div>
-                  <span className={`m-sync-state ${auth.sync.dirty || auth.sync.version === 0 ? "dirty" : "clean"}`}>
-                    {auth.sync.dirty || auth.sync.version === 0 ? "未同步" : "已同步"}
+                  <span className={`m-sync-state ${syncStateDirty ? "dirty" : "clean"}`}>
+                    {syncStateLabel}
                   </span>
                 </div>
                 <div className="m-sync-meta">
-                  <span>服务端版本 {auth.sync.version || "—"}</span>
-                  <span>最后同步 {formatSyncTime(auth.sync.syncedAt)}</span>
+                  <span>云端版本 {auth.sync.version || "—"}</span>
+                  <span>最后同步 {formatCloudTime(auth.sync.syncedAt)}</span>
                 </div>
-                <p className="m-sync-note">
-                  只有点「同步到服务端」才写入账号；编辑后的本机草稿会保留在当前浏览器。
-                </p>
+                {draftRecoveryPending && (
+                  <div className="m-sync-reminder" role="status">
+                    <span className="m-sync-reminder-icon"><Icon name="warning" size={18} /></span>
+                    <div className="m-sync-reminder-copy">
+                      <strong>本机有未同步草稿</strong>
+                      <p>上次关闭页面前的修改还没有恢复到工作区。处理后仍需同步到云端。</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="m-sync-ignore"
+                      onClick={openDraftRecovery}
+                    >
+                      处理
+                    </button>
+                  </div>
+                )}
+                {!draftRecoveryPending && showSyncReminder && (
+                  <div className="m-sync-reminder" role="status">
+                    <span className="m-sync-reminder-icon"><Icon name="cloud" size={18} /></span>
+                    <div className="m-sync-reminder-copy">
+                      <strong>{syncReminderTitle}</strong>
+                      <p>{syncReminderBody}</p>
+                    </div>
+                    <button
+                      type="button"
+                      className="m-sync-ignore"
+                      disabled={Boolean(busy) || auth.syncBusy}
+                      onClick={dismissSyncReminder}
+                    >
+                      忽略
+                    </button>
+                  </div>
+                )}
+                {!draftRecoveryPending && needsSync && !showSyncReminder && (
+                  <button type="button" className="m-sync-reopen" onClick={reopenSyncReminder}>
+                    有修改尚未同步 · 查看提醒
+                  </button>
+                )}
+                <p className="m-sync-note">{syncNote}</p>
                 <div className="m-button-row">
                   <Button
                     variant="primary"
-                    disabled={Boolean(busy) || auth.offline}
+                    disabled={Boolean(busy) || auth.syncBusy || auth.offline || draftRecoveryPending}
                     onClick={() => void syncUpload()}
                   >
-                    {busy === "sync" ? "正在同步…" : "同步到服务端"}
+                    {draftRecoveryPending
+                      ? "先处理草稿"
+                      : auth.syncBusy
+                        ? "正在同步…"
+                        : firstBackup
+                          ? "创建云端备份"
+                          : "同步到云端"}
                   </Button>
                   <Button
-                    disabled={Boolean(busy) || auth.offline || auth.sync.version === 0}
+                    disabled={Boolean(busy) || auth.syncBusy || auth.offline || draftRecoveryPending || auth.sync.version === 0}
                     onClick={() => void syncDownload()}
                   >
-                    {busy === "download" ? "正在恢复…" : "从服务端恢复"}
+                    {busy === "download" ? "正在恢复…" : "恢复云端最新版"}
                   </Button>
                 </div>
               </Card>
@@ -276,21 +339,11 @@ export default function MeScreen() {
                   subtitle="本机草稿仍会保留"
                   onClick={() => void logout()}
                 />
-                <ActionRow
-                  icon="trash"
-                  title="注销账号"
-                  subtitle="删除账号、看板、快照与登录会话"
-                  danger
-                  onClick={() => {
-                    setError("");
-                    setDeleteOpen(true);
-                  }}
-                />
               </div>
             </>
           )}
 
-          <SectionTitle title="我的数据" hint={auth ? "与电脑手动互通" : "与电脑手动互通"} action={
+          <SectionTitle title="我的数据" hint={isNative ? "导入导出文件" : "云端备份与导出文件"} action={
             <button type="button" className="m-text-link" onClick={() => push({ kind: "data" })}>管理</button>
           } />
           <div className="m-quick-actions">
@@ -302,18 +355,28 @@ export default function MeScreen() {
           </div>
           <Card className="m-data-card" onClick={() => push({ kind: "data" })}>
             <div className="m-data-card-head">
-              <span><Icon name="cloud" size={18} />{isNative ? "本机数据" : "账号数据"}</span>
+              <span><Icon name={isNative ? "folder" : "cloud"} size={18} />{isNative ? "本机数据" : "账号数据"}</span>
               <Icon name="next" size={16} />
             </div>
-            <strong>{board.dataDir}</strong>
-            <p>完整备份 v4 · 便携备份 v3 · 持仓 TSV。当前看板有数据时，恢复前会自动建立恢复点。</p>
+            <strong>{isNative ? "自动保存在本机，可随时导出" : "浏览器草稿与账号同步分开保存"}</strong>
+            <p>支持完整备份、便携备份和持仓表格；恢复前会自动创建恢复前备份。</p>
           </Card>
 
           <SectionTitle title="设置与帮助" />
           <div className="m-settings-group">
-            <ActionRow icon="theme" title="外观" subtitle={`当前 ${board.settings.theme === "system" ? "跟随系统" : board.settings.theme === "dark" ? "深色" : "浅色"} · 行情 ${MOBILE_REFRESH_SECONDS} 秒刷新`} onClick={() => push({ kind: "appearance" })} />
+            <ActionRow icon="theme" title="外观" subtitle={`当前 ${board.settings.theme === "system" ? "跟随系统" : board.settings.theme === "dark" ? "黑色" : "白色"} · 每 ${MOBILE_REFRESH_SECONDS} 秒自动更新`} onClick={() => push({ kind: "appearance" })} />
             <ActionRow icon="guide" title="使用向导" subtitle="添加基金、导入持仓、了解估算" onClick={() => push({ kind: "guide" })} />
-            <ActionRow icon="info" title="关于与更新" subtitle={`版本 ${isNative ? MOBILE_VERSION : WEB_BUILD} · ${isNative ? "Android 版" : "网页版"}`} onClick={() => push({ kind: "about" })} />
+            <ActionRow
+              icon="info"
+              title="关于与更新"
+              subtitle={nativeUpdate?.hasUpdate
+                ? `发现 ${nativeUpdate.version ?? "新版本"}，点击更新`
+                : `版本 ${isNative ? MOBILE_VERSION : WEB_BUILD} · ${isNative ? "Android 版" : "网页版"}`}
+              badge={nativeUpdate?.hasUpdate
+                ? <span className="m-update-dot" role="status" aria-label="有新版本" />
+                : undefined}
+              onClick={() => push({ kind: "about" })}
+            />
             <ActionRow icon="shield" title="免责声明与数据来源" onClick={() => push({ kind: "disclaimer" })} />
           </div>
 
@@ -356,27 +419,53 @@ export default function MeScreen() {
       </BottomSheet>
 
       <BottomSheet
-        open={deleteOpen}
-        onClose={() => setDeleteOpen(false)}
-        title="注销账号"
-        subtitle="此操作不可恢复，建议先导出完整备份"
-        footer={
-          <Button variant="danger" block disabled={Boolean(busy)} onClick={() => void deleteAccount()}>
-            {busy === "delete" ? "正在注销…" : "确认注销"}
-          </Button>
-        }
+        open={Boolean(conflict)}
+        onClose={() => {
+          if (conflictBusy) return;
+          setConflict(null);
+          setConflictError("");
+        }}
+        title="云端已有更新"
+        subtitle="请选择保留哪一份工作区"
       >
-        <Banner tone="warn">
-          注销会立即删除账号、服务端看板、同步快照、设备记录、登录日志和全部登录会话，并清除本机缓存和草稿。
-        </Banner>
-        <label className="m-field">
-          <span>登录密码</span>
-          <input type="password" autoComplete="current-password" value={deletePassword} onChange={(event) => setDeletePassword(event.target.value)} />
-        </label>
-        <label className="m-field">
-          <span>输入“注销”确认</span>
-          <input type="text" value={deleteConfirm} onChange={(event) => setDeleteConfirm(event.target.value)} placeholder="注销" />
-        </label>
+        {conflict && (
+          <>
+            <Banner tone="warn">
+              {conflict.message}另一台设备已经生成了更新的云端版本。旧版本仍保留在云端备份中。
+            </Banner>
+            <div className="m-sync-meta">
+              <span>本机基于版本 {conflict.localVersion || "—"}</span>
+              <span>{formatCloudTime(conflict.localSyncedAt)}</span>
+            </div>
+            {conflictError && <Banner tone="error">{conflictError}</Banner>}
+            <div className="m-button-row">
+              <Button
+                disabled={Boolean(conflictBusy)}
+                onClick={() => void restoreConflictCloud()}
+              >
+                {conflictBusy === "cloud" ? "正在恢复…" : "改用云端最新版"}
+              </Button>
+              <Button
+                variant="primary"
+                disabled={Boolean(conflictBusy)}
+                onClick={() => void forceSync()}
+              >
+                {conflictBusy === "force" ? "正在覆盖…" : "用本机覆盖云端"}
+              </Button>
+            </div>
+            <button
+              type="button"
+              className="m-text-link m-conflict-cancel"
+              disabled={Boolean(conflictBusy)}
+              onClick={() => {
+                setConflict(null);
+                setConflictError("");
+              }}
+            >
+              先不同步
+            </button>
+          </>
+        )}
       </BottomSheet>
     </Page>
   );

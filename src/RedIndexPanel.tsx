@@ -7,7 +7,17 @@ import {
   RedIndexValuation,
   RedPercentiles
 } from "./api";
-import { redIndexPosterImageData } from "./redIndexPoster";
+import Modal from "./Modal";
+import {
+  RED_POSTER_TEMPLATES,
+  pickRedPosterTemplate,
+  redIndexPosterImageData,
+  redPosterTemplateName,
+  paintRedIndexPoster,
+  type RedPosterTemplateId
+} from "./redIndexPoster";
+import { buildPosterManifest } from "./releaseManifest";
+import { useOwnerTools } from "./ownerTools";
 
 const TONES = ["low", "cool", "neutral", "warm", "high"] as const;
 type Tone = typeof TONES[number];
@@ -80,6 +90,7 @@ export function RedIndexPanel({
   initialCode?: string;
   fundName?: string;
 }) {
+  const ownerTools = useOwnerTools();
   const [board, setBoard] = useState<RedIndexBoard | null>(null);
   const [selected, setSelected] = useState(initialCode ?? "");
   const [loading, setLoading] = useState(true);
@@ -87,6 +98,8 @@ export function RedIndexPanel({
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
   const [exportStatus, setExportStatus] = useState("");
+  const [posterTemplate, setPosterTemplate] = useState<"auto" | RedPosterTemplateId>("auto");
+  const [previewOpen, setPreviewOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -142,14 +155,33 @@ export function RedIndexPanel({
     try {
       const folder = await api.chooseRedIndexPosterFolder();
       if (!folder) return;
-      const assets = board.indices.map((index) => ({
-        name: index.name,
-        code: index.code,
-        day: formatDay(index.asOf),
-        cover: redIndexPosterImageData(index, board)
-      }));
+      const templates: Record<string, RedPosterTemplateId> = {};
+      const assets = board.indices.map((index, position) => {
+        const template = posterTemplate === "auto"
+          ? pickRedPosterTemplate(`${index.code}-${index.asOf}-${position}`)
+          : posterTemplate;
+        templates[index.code] = template;
+        return {
+          name: index.name,
+          code: index.code,
+          day: formatDay(index.asOf),
+          cover: redIndexPosterImageData(index, board, template),
+          template
+        };
+      });
       const output = await api.writeRedIndexPosters(folder, assets);
-      setExportStatus(`已导出 ${output.files.length} 张海报至 ${output.folder}`);
+      const manifest = buildPosterManifest({
+        board,
+        indices: board.indices,
+        files: output.files,
+        templates
+      });
+      try {
+        await api.writePublishManifest(output.folder, JSON.stringify(manifest));
+        setExportStatus(`已导出 ${output.files.length} 张海报和发布包清单至 ${output.folder}，可直接拖入视频工坊`);
+      } catch (reason) {
+        setExportStatus(`已导出 ${output.files.length} 张海报至 ${output.folder}，但发布包清单写入失败：${formatError(reason)}`);
+      }
     } catch (reason) {
       setExportStatus(formatError(reason));
     } finally {
@@ -185,9 +217,28 @@ export function RedIndexPanel({
           </p>
         </div>
         <div className="red-index-actions">
-          <button className="ghost small" onClick={() => void exportPoster()} disabled={exporting || refreshing}>
-            {exporting ? "生成中…" : "导出全部海报"}
-          </button>
+          {ownerTools && (
+            <>
+              <select
+                className="select small"
+                aria-label="海报版式模板"
+                value={posterTemplate}
+                disabled={exporting}
+                onChange={(event) => setPosterTemplate(event.target.value as "auto" | RedPosterTemplateId)}
+              >
+                <option value="auto">模板：自动轮换</option>
+                {RED_POSTER_TEMPLATES.map((template) => (
+                  <option key={template.id} value={template.id}>{template.name}</option>
+                ))}
+              </select>
+              <button className="ghost small" onClick={() => setPreviewOpen(true)} disabled={exporting || refreshing}>
+                预览版式
+              </button>
+              <button className="ghost small" onClick={() => void exportPoster()} disabled={exporting || refreshing}>
+                {exporting ? "生成中…" : "导出全部海报"}
+              </button>
+            </>
+          )}
           <button className="ghost small" onClick={() => void refresh()} disabled={refreshing || exporting}>
             {refreshing ? "刷新中…" : "刷新估值"}
           </button>
@@ -293,8 +344,77 @@ export function RedIndexPanel({
         <p className="red-index-warning">{board.warnings.join(" · ")}</p>
       )}
       {error && <p className="red-index-warning">{error}</p>}
-      {exportStatus && <p className="red-index-export-status" role="status">{exportStatus}</p>}
+      {ownerTools && exportStatus && <p className="red-index-export-status" role="status">{exportStatus}</p>}
+      {previewOpen && (
+        <PosterPreviewDialog
+          index={current}
+          board={board}
+          value={posterTemplate}
+          onChange={setPosterTemplate}
+          onClose={() => setPreviewOpen(false)}
+        />
+      )}
     </section>
+  );
+}
+
+function PosterPreviewDialog({
+  index,
+  board,
+  value,
+  onChange,
+  onClose
+}: {
+  index: RedIndexValuation;
+  board: RedIndexBoard;
+  value: "auto" | RedPosterTemplateId;
+  onChange: (value: "auto" | RedPosterTemplateId) => void;
+  onClose: () => void;
+}) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const resolved = value === "auto" ? pickRedPosterTemplate(`${index.code}-${index.asOf}`) : value;
+  const selected = RED_POSTER_TEMPLATES.find((template) => template.id === resolved);
+
+  useEffect(() => {
+    const element = canvas.current;
+    if (!element) return;
+    element.width = 1080;
+    element.height = 1920;
+    const ctx = element.getContext("2d", { alpha: false });
+    if (!ctx) return;
+    paintRedIndexPoster(ctx, index, board, resolved);
+  }, [board, index, resolved]);
+
+  return (
+    <Modal title="海报版式预览" className="poster-preview-modal" onClose={onClose}>
+      <div className="poster-preview-body">
+        <div className="poster-preview-canvas">
+          <canvas ref={canvas} role="img" aria-label={`${index.name} 海报版式预览`} />
+        </div>
+        <div className="poster-preview-controls">
+          <label className="temperature-field">
+            版式模板
+            <select
+              className="select"
+              value={value}
+              onChange={(event) => onChange(event.target.value as "auto" | RedPosterTemplateId)}
+            >
+              <option value="auto">自动轮换（推荐）</option>
+              {RED_POSTER_TEMPLATES.map((template) => (
+                <option key={template.id} value={template.id}>{template.name}</option>
+              ))}
+            </select>
+          </label>
+          <p className="temperature-meta">
+            当前：{redPosterTemplateName(resolved)}
+            {value === "auto" ? "。批量导出时四只指数会轮换不同版式。" : `。${selected?.hint ?? ""}`}
+          </p>
+          <p className="temperature-meta">
+            1080 × 1920，适合抖音图文或视频首帧；导出后可直接拖入「红利低波视频工坊」。
+          </p>
+        </div>
+      </div>
+    </Modal>
   );
 }
 

@@ -47,6 +47,15 @@ pub struct SnapshotMeta {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HoldingBoardRow {
+    pub user_id: u64,
+    pub phone: String,
+    pub board_key: String,
+    pub board_json: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InviteRow {
     pub id: u64,
     pub code_prefix: String,
@@ -186,6 +195,19 @@ impl Store {
             .exec_first::<String, _, _>(
                 "SELECT board_json FROM web_users WHERE BINARY token_hash = BINARY ? LIMIT 1",
                 (hash,),
+            )
+            .map_err(|error| error.to_string())
+    }
+
+    /// 读取所有已注册账号的已同步看板；匿名会话不纳入管理员统计。
+    pub fn holding_boards(&self) -> Result<Vec<HoldingBoardRow>, String> {
+        let mut connection = self.pool.get_conn().map_err(|error| error.to_string())?;
+        connection
+            .query::<HoldingBoardRow, _>(
+                "SELECT a.id, a.phone, a.board_key, w.board_json \
+                 FROM app_users a \
+                 JOIN web_users w ON BINARY w.token_hash = BINARY a.board_key \
+                 WHERE a.status <> 2 AND w.board_json IS NOT NULL AND w.board_json <> ''",
             )
             .map_err(|error| error.to_string())
     }
@@ -1063,6 +1085,18 @@ impl FromRow for InviteRow {
             code_cipher,
             code: None,
             code_state,
+        })
+    }
+}
+
+impl FromRow for HoldingBoardRow {
+    fn from_row_opt(row: mysql::Row) -> Result<Self, mysql::FromRowError> {
+        let (user_id, phone, board_key, board_json) = mysql::from_row_opt(row)?;
+        Ok(Self {
+            user_id,
+            phone,
+            board_key,
+            board_json,
         })
     }
 }

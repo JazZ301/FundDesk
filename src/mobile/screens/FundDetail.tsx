@@ -15,6 +15,7 @@ import {
 } from "../../api";
 import { EstimateIntradayChart, LineChart, MacdChart } from "../../chart";
 import { useMobile } from "../context";
+import { clearReadCache, readCached } from "../readCache";
 import {
   ActionRow,
   AppBar,
@@ -110,7 +111,12 @@ export default function FundDetailScreen({ code }: { code: string }) {
     if (force) setRefreshing(true);
     else setLoading(true);
     try {
-      const value = await api.fundDetail(code, force);
+      const value = await readCached(
+        `mobile:fund-detail:${code}`,
+        60 * 1000,
+        () => api.fundDetail(code, force),
+        { force }
+      );
       setDetail(value);
       setError("");
     } catch (reason) {
@@ -128,7 +134,11 @@ export default function FundDetailScreen({ code }: { code: string }) {
   useEffect(() => {
     if (tab !== "news" || !detail?.theme || news) return;
     setNewsLoading(true);
-    api.fundThemeNews(code)
+    readCached(
+      `mobile:fund-news:${code}`,
+      10 * 60 * 1000,
+      () => api.fundThemeNews(code)
+    )
       .then(setNews)
       .catch((reason) => toast(formatError(reason)))
       .finally(() => setNewsLoading(false));
@@ -191,6 +201,7 @@ export default function FundDetailScreen({ code }: { code: string }) {
     setBusy(true);
     try {
       updateBoard(await api.setGroups(code, groupDraft));
+      clearReadCache(`mobile:fund-detail:${code}`);
       toast("观察分组已更新");
       setActionsOpen(false);
     } catch (reason) {
@@ -236,7 +247,7 @@ export default function FundDetailScreen({ code }: { code: string }) {
     <Page className="m-detail-page">
       <AppBar
         title={row?.name ?? detail?.name ?? "基金详情"}
-        subtitle={row ? `${row.code} · ${row.kind}` : code}
+        subtitle={row?.code ?? detail?.code ?? code}
         onBack={back}
         actions={<Button icon="refresh" variant="ghost" onClick={() => void load(true)} disabled={refreshing}>刷新</Button>}
         compact
@@ -247,15 +258,11 @@ export default function FundDetailScreen({ code }: { code: string }) {
           {error && <Banner tone="error">{error}</Banner>}
           {detail && (
             <>
-              <header className="m-detail-title">
-                <div className="m-detail-badges">
-                  <span>{detail.kind}</span>
-                  {row?.groups.includes("macd") && <span className="blue">MACD 观察</span>}
-                  {row?.groups.includes("red") && <span className="gold">红利观察</span>}
-                </div>
-                <h2>{detail.name}</h2>
-                <p>{detail.code} · 净值 {latestNav?.day ?? detail.snapshot.history.at(-1)?.day ?? "—"}</p>
-              </header>
+              <div className="m-detail-badges">
+                <span>{detail.kind}</span>
+                {row?.groups.includes("macd") && <span className="blue">MACD 观察</span>}
+                {row?.groups.includes("red") && <span className="gold">红利观察</span>}
+              </div>
 
               <div className="m-quote-grid">
                 <Card className="m-quote-card">
@@ -536,7 +543,7 @@ export default function FundDetailScreen({ code }: { code: string }) {
                               <div key={anchor.key}>
                                 <span><b>{anchor.name}</b><small>{anchor.rule}</small></span>
                                 <strong>{anchor.value}</strong>
-                                <em className={anchor.score < 0 ? "down" : anchor.score > 0 ? "up" : ""}>{formatSigned(anchor.score, 0)}</em>
+                                <em className={anchor.score < 0 ? "up" : anchor.score > 0 ? "down" : ""}>{formatSigned(anchor.score, 0)}</em>
                               </div>
                             ))}
                           </div>
@@ -611,12 +618,6 @@ export default function FundDetailScreen({ code }: { code: string }) {
               setActionsOpen(false);
               push({ kind: "holding", code });
             }} />
-            {row?.groups.includes("red") && (
-              <ActionRow icon="temperature" title="生成温度卡" onClick={() => {
-                setActionsOpen(false);
-                push({ kind: "temperature", code });
-              }} />
-            )}
             <ActionRow icon="table" title="表格视图与排序" onClick={() => {
               setActionsOpen(false);
               push({ kind: "table" });

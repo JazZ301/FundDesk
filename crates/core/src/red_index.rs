@@ -389,6 +389,10 @@ impl MarketClient {
     }
 
     async fn fetch_perf(&self, code: &str, start: &str, end: &str) -> Result<PerfSeries, String> {
+        let _permit = self
+            .upstream_permit()
+            .await
+            .map_err(|error| error.to_string())?;
         let response = self
             .http()
             .get(CSINDEX_PERF)
@@ -446,6 +450,10 @@ impl MarketClient {
     }
 
     async fn fetch_indicator(&self, code: &str) -> Result<IndicatorRow, String> {
+        let _permit = self
+            .upstream_permit()
+            .await
+            .map_err(|error| error.to_string())?;
         let url = format!("{CSINDEX_INDICATOR}/{code}indicator.xls");
         let response = self
             .http()
@@ -466,6 +474,10 @@ impl MarketClient {
         let Some(code) = code else {
             return Ok(DanjuanRow::default());
         };
+        let _permit = self
+            .upstream_permit()
+            .await
+            .map_err(|error| error.to_string())?;
         let response = self
             .http()
             .get(format!("{DANJUAN_DETAIL}/{code}"))
@@ -494,6 +506,7 @@ impl MarketClient {
     }
 
     async fn fetch_bond_history(&self) -> Result<Vec<(String, f64)>, ProviderError> {
+        let _permit = self.upstream_permit().await?;
         let today = Utc::now()
             .with_timezone(&shanghai())
             .format("%Y-%m-%d")

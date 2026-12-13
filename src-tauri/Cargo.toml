@@ -1,6 +1,6 @@
 [package]
 name = "funddesk"
-version = "1.0.37"
+version = "1.0.39"
 description = "FundDesk（基金看板）"
 edition = "2021"
 license = "MIT"
@@ -62,6 +62,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
   "NSGeometry",
   "NSString",
 ] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+tauri-plugin-hotswap = "=0.0.5"
 
 [features]
 # 生产构建必须开启：否则 Tauri 会继续使用 devUrl。

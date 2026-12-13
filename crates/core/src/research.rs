@@ -555,6 +555,7 @@ impl MarketClient {
         url: &str,
         query: &[(&str, &str)],
     ) -> Result<Vec<u8>, ProviderError> {
+        let _permit = self.upstream_permit().await?;
         let response = self
             .http()
             .get(url)

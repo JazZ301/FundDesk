@@ -1,11 +1,15 @@
 #[cfg(desktop)]
 mod red_index_poster;
+mod publish_manifest;
 pub use funddesk_service as service;
 pub use funddesk_service::temperature;
+#[cfg(target_os = "android")]
+mod mobile_update;
 #[cfg(desktop)]
 mod temperature_card;
 #[cfg(target_os = "macos")]
 mod tray_quotes;
+mod update_key;
 
 use funddesk_core::market::{
     index_session, FuturesIntraday, IndexQuote, IndexTradingSession, IndexTrendData, MarketIndex,
@@ -647,11 +651,7 @@ async fn stock_history(
     range: Option<funddesk_core::market::StockHistoryRange>,
 ) -> Result<funddesk_core::market::StockHistory, String> {
     let state = app.state::<AppState>();
-    state
-        .market
-        .stock_history(&symbol, range.unwrap_or_default())
-        .await
-        .map_err(|error| error.to_string())
+    service::stock_history(&state, &symbol, range.unwrap_or_default()).await
 }
 
 #[tauri::command]
@@ -899,6 +899,18 @@ fn tray_rate_text(quote: &IndexQuote) -> String {
 }
 
 #[cfg(desktop)]
+fn tray_change_text(quote: &IndexQuote) -> String {
+    let change = quote
+        .change
+        .round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
+    match change.cmp(&Decimal::ZERO) {
+        std::cmp::Ordering::Greater => format!("+{change}"),
+        std::cmp::Ordering::Less => format!("{change}"),
+        std::cmp::Ordering::Equal => "0.00".to_string(),
+    }
+}
+
+#[cfg(desktop)]
 fn group_thousands(value: &str) -> String {
     let (integer, fraction) = value.split_once('.').unwrap_or((value, ""));
     let mut grouped = String::new();
@@ -951,9 +963,12 @@ fn tray_content(
     items: &[MenuBarItem],
     day_profit: Option<Decimal>,
 ) -> TrayContent {
-    let has_index = items
-        .iter()
-        .any(|item| matches!(item, MenuBarItem::Points | MenuBarItem::Rate));
+    let has_index = items.iter().any(|item| {
+        matches!(
+            item,
+            MenuBarItem::Points | MenuBarItem::Rate | MenuBarItem::Change
+        )
+    });
     let prefix = if has_index {
         TRAY_LABEL
     } else if items.contains(&MenuBarItem::DayProfit) {
@@ -962,10 +977,7 @@ fn tray_content(
         TRAY_LABEL
     };
     let mut segments = Vec::new();
-    for item in MenuBarItem::ALL {
-        if !items.contains(&item) {
-            continue;
-        }
+    for item in items {
         match item {
             MenuBarItem::Points => {
                 if let Some(quote) = quote {
@@ -980,6 +992,14 @@ fn tray_content(
                     segments.push(TraySegment {
                         text: tray_rate_text(quote),
                         tone: tone_of(quote.rate),
+                    });
+                }
+            }
+            MenuBarItem::Change => {
+                if let Some(quote) = quote {
+                    segments.push(TraySegment {
+                        text: tray_change_text(quote),
+                        tone: tone_of(quote.change),
                     });
                 }
             }
@@ -1134,7 +1154,17 @@ fn setup_mobile(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> 
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default()
+    #[cfg(target_os = "android")]
+    let (mobile_update_plugin, context) =
+        mobile_update::install(tauri::generate_context!()).expect("启动移动端热更新失败");
+    #[cfg(not(target_os = "android"))]
+    let context = tauri::generate_context!();
+
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(mobile_update_plugin);
+
+    let builder = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init());
@@ -1189,6 +1219,7 @@ pub fn run() {
         temperature_card::open_temperature_folder,
         red_index_poster::choose_red_index_poster_folder,
         red_index_poster::write_red_index_posters,
+        publish_manifest::write_publish_manifest,
         save_mobile_image,
         stock_history,
         fund_disclosure,
@@ -1288,9 +1319,7 @@ pub fn run() {
     #[cfg(mobile)]
     let builder = builder.setup(|app| setup_mobile(app));
 
-    let app = builder
-        .build(tauri::generate_context!())
-        .expect("启动基金看板失败");
+    let app = builder.build(context).expect("启动基金看板失败");
 
     app.run(|app, event| {
         #[cfg(desktop)]
@@ -1311,7 +1340,8 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        group_thousands, tray_content, tray_points_text, tray_profit_text, tray_rate_text,
+        group_thousands, tray_change_text, tray_content, tray_points_text, tray_profit_text,
+        tray_rate_text,
     };
     use funddesk_core::market::{IndexQuote, MarketIndex};
     use funddesk_core::model::MenuBarItem;
@@ -1341,6 +1371,13 @@ mod tests {
     }
 
     #[test]
+    fn change_is_signed_points() {
+        assert_eq!(tray_change_text(&quote(355527, 5507, 157)), "+55.07");
+        assert_eq!(tray_change_text(&quote(355527, -5507, -157)), "-55.07");
+        assert_eq!(tray_change_text(&quote(355527, 0, 0)), "0.00");
+    }
+
+    #[test]
     fn profit_has_currency_sign_and_separators() {
         assert_eq!(
             tray_profit_text(Some(Decimal::new(123456, 2))),
@@ -1356,12 +1393,13 @@ mod tests {
     }
 
     #[test]
-    fn content_combines_selected_fields_in_fixed_order() {
+    fn content_follows_requested_order() {
         let quote = quote(355527, 5507, 157);
         let content = tray_content(
             Some(&quote),
             &[
                 MenuBarItem::DayProfit,
+                MenuBarItem::Change,
                 MenuBarItem::Rate,
                 MenuBarItem::Points,
             ],
@@ -1374,7 +1412,7 @@ mod tests {
                 .iter()
                 .map(|segment| segment.text.as_str())
                 .collect::<Vec<_>>(),
-            vec!["3555.27", "+1.57%", "¥+1,234.56"]
+            vec!["¥+1,234.56", "+55.07", "+1.57%", "3555.27"]
         );
         assert_eq!(
             content
@@ -1382,7 +1420,7 @@ mod tests {
                 .iter()
                 .map(|segment| segment.tone)
                 .collect::<Vec<_>>(),
-            vec![1, 1, 1]
+            vec![1, 1, 1, 1]
         );
     }
 

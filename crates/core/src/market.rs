@@ -408,7 +408,7 @@ pub struct EtfIntraday {
     pub previous_nav: Option<Decimal>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StockHistory {
     pub adjusted: bool,
@@ -2382,6 +2382,8 @@ impl MarketClient {
         query: &[(&str, &str)],
         referer: Option<&str>,
     ) -> Result<Vec<u8>, ProviderError> {
+        let _permit = self.upstream_permit().await?;
+        self.record_upstream_request();
         let mut request = self
             .http()
             .get(url)
@@ -2392,8 +2394,15 @@ impl MarketClient {
         if let Some(referer) = referer {
             request = request.header(reqwest::header::REFERER, referer);
         }
-        let response = request.send().await?.error_for_status()?;
-        crate::provider::read_response(response).await
+        let result = async {
+            let response = request.send().await?.error_for_status()?;
+            crate::provider::read_response(response).await
+        }
+        .await;
+        if result.is_err() {
+            self.record_upstream_failure();
+        }
+        result
     }
 
     pub async fn catalog(&self) -> Result<Vec<Fund>, ProviderError> {

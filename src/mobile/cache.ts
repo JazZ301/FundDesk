@@ -1,8 +1,11 @@
-import type { AuthUser, BoardView, IndexRefresh } from "../api";
+import type { BoardView, IndexQuote, IndexRefresh } from "../api";
+import { clearReadCache } from "./readCache";
 
 const CACHE_PREFIX = "funddesk.mobile.cache.v2:";
 const DRAFT_PREFIX = "funddesk.mobile.draft.v1:";
-const USER_KEY = "funddesk.mobile.user.v1";
+const LEGACY_USER_KEY = "funddesk.mobile.user.v1";
+
+export const DRAFT_CLEARED_EVENT = "funddesk:draft-cleared";
 
 export type MobileCacheSnapshot = {
   savedAt: number;
@@ -10,7 +13,19 @@ export type MobileCacheSnapshot = {
   version: number;
   board: BoardView;
   indices: IndexRefresh | null;
+  asianIndices: IndexQuote[];
 };
+
+function validAsianIndex(value: unknown): value is IndexQuote {
+  if (!value || typeof value !== "object") return false;
+  const quote = value as Partial<IndexQuote>;
+  return typeof quote.index === "string"
+    && Number.isFinite(quote.value)
+    && Number.isFinite(quote.change)
+    && Number.isFinite(quote.rate)
+    && typeof quote.timestamp === "string"
+    && quote.timestamp.length > 0;
+}
 
 export type MobileDraft = {
   userId: number;
@@ -45,6 +60,17 @@ export function readMobileCache(scope: string): MobileCacheSnapshot | null {
     ) {
       return null;
     }
+    if (snapshot.board.dataDir) {
+      snapshot.board = { ...snapshot.board, dataDir: "" };
+      try {
+        localStorage.setItem(cacheKey(scope), JSON.stringify(snapshot));
+      } catch {
+        // 旧缓存清理失败时仍返回去掉路径的内存副本。
+      }
+    }
+    snapshot.asianIndices = Array.isArray(snapshot.asianIndices)
+      ? snapshot.asianIndices.filter(validAsianIndex)
+      : [];
     return snapshot;
   } catch {
     return null;
@@ -56,19 +82,24 @@ export function writeMobileCache(
   board: BoardView,
   indices: IndexRefresh | null,
   syncedAt?: number,
-  version?: number
+  version?: number,
+  asianIndices?: IndexQuote[]
 ) {
   try {
     const previous = readMobileCache(scope);
     const nextIndices = indices && (indices.quotes.length > 0 || indices.checkedAt)
       ? indices
       : previous?.indices ?? null;
+    const nextAsian = Array.isArray(asianIndices) && asianIndices.length > 0
+      ? asianIndices.filter(validAsianIndex)
+      : previous?.asianIndices ?? [];
     const snapshot: MobileCacheSnapshot = {
       savedAt: Date.now(),
       syncedAt: syncedAt ?? previous?.syncedAt ?? 0,
       version: version ?? previous?.version ?? 0,
-      board,
-      indices: nextIndices
+      board: { ...board, dataDir: "" },
+      indices: nextIndices,
+      asianIndices: nextAsian
     };
     localStorage.setItem(cacheKey(scope), JSON.stringify(snapshot));
   } catch {
@@ -79,6 +110,21 @@ export function writeMobileCache(
 export function clearMobileCache(scope: string) {
   try {
     localStorage.removeItem(cacheKey(scope));
+    clearReadCache();
+  } catch {
+    // ignore
+  }
+}
+
+export function clearAllMobileCaches() {
+  try {
+    clearReadCache();
+    for (let index = localStorage.length - 1; index >= 0; index -= 1) {
+      const key = localStorage.key(index);
+      if (key?.startsWith(CACHE_PREFIX)) {
+        localStorage.removeItem(key);
+      }
+    }
   } catch {
     // ignore
   }
@@ -109,24 +155,9 @@ export function writeDraft(draft: MobileDraft) {
 export function clearDraft(userId: number) {
   try {
     localStorage.removeItem(draftKey(userId));
-  } catch {
-    // ignore
-  }
-}
-
-export function readCachedUser(): AuthUser | null {
-  try {
-    const raw = localStorage.getItem(USER_KEY);
-    return raw ? (JSON.parse(raw) as AuthUser) : null;
-  } catch {
-    return null;
-  }
-}
-
-export function writeCachedUser(user: AuthUser | null) {
-  try {
-    if (user) localStorage.setItem(USER_KEY, JSON.stringify(user));
-    else localStorage.removeItem(USER_KEY);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event(DRAFT_CLEARED_EVENT));
+    }
   } catch {
     // ignore
   }
@@ -134,6 +165,7 @@ export function writeCachedUser(user: AuthUser | null) {
 
 try {
   localStorage.removeItem("funddesk.mobile.cache.v1");
+  localStorage.removeItem(LEGACY_USER_KEY);
 } catch {
   // ignore
 }

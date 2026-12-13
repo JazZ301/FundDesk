@@ -14,4 +14,7 @@ if [ -d "$ICON_SOURCE" ]; then
   cp -R "$ICON_SOURCE"/. "$TARGET/res/"
 fi
 
-echo "FundDesk Android brand assets synced."
+mkdir -p "$TARGET/java/app/funddesk/mobile"
+cp "$ROOT/scripts/android/MainActivity.kt" "$TARGET/java/app/funddesk/mobile/MainActivity.kt"
+
+echo "FundDesk Android shell assets synced."

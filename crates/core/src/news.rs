@@ -582,6 +582,7 @@ impl MarketClient {
         terms: &[&str],
         limit: usize,
     ) -> Result<Vec<ThemeNewsItem>, ProviderError> {
+        let _permit = self.upstream_permit().await?;
         let sources = self.sources();
         let configured = sources.eastmoney.search_news.trim();
         let base = if configured.is_empty() {

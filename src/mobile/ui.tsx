@@ -39,6 +39,7 @@ const ICONS: Record<string, string[]> = {
   warning: ["M12 3 2.8 20h18.4L12 3Z", "M12 9v5M12 17h.01"],
   up: ["m6 15 6-6 6 6"],
   down: ["m6 9 6 6 6-6"],
+  grip: ["M8 6h.01M8 12h.01M8 18h.01M16 6h.01M16 12h.01M16 18h.01"],
   folder: ["M3 6h7l2 2h9v11H3z"],
   cloud: ["M7 18h10a4 4 0 0 0 .7-7.9A6 6 0 0 0 6.3 8 5 5 0 0 0 7 18Z"],
   lock: ["M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4"],
@@ -210,15 +211,22 @@ export function Segmented<T extends string>({
 
 export function Chip({
   active = false,
+  pressed,
   children,
   onClick
 }: {
   active?: boolean;
+  pressed?: boolean;
   children: ReactNode;
   onClick?: () => void;
 }) {
   return (
-    <button type="button" className={`m-chip ${active ? "active" : ""}`} onClick={onClick}>
+    <button
+      type="button"
+      className={`m-chip ${active ? "active" : ""}`}
+      aria-pressed={pressed}
+      onClick={onClick}
+    >
       {children}
     </button>
   );
@@ -349,6 +357,7 @@ export function ActionRow({
   title,
   subtitle,
   value,
+  badge,
   danger = false,
   onClick
 }: {
@@ -356,6 +365,7 @@ export function ActionRow({
   title: ReactNode;
   subtitle?: ReactNode;
   value?: ReactNode;
+  badge?: ReactNode;
   danger?: boolean;
   onClick?: () => void;
 }) {
@@ -366,6 +376,7 @@ export function ActionRow({
         <b>{title}</b>
         {subtitle && <small>{subtitle}</small>}
       </span>
+      {badge && <span className="m-action-badge">{badge}</span>}
       {value && <span className="m-action-value">{value}</span>}
       <Icon name="next" size={16} className="m-action-next" />
     </button>

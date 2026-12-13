@@ -439,7 +439,7 @@ export type Summary = {
   estimateHealth: EstimateHealth;
 };
 
-export type MenuBarItem = "points" | "rate" | "dayProfit";
+export type MenuBarItem = "points" | "rate" | "change" | "dayProfit";
 
 export type BoardView = {
   rows: FundRow[];
@@ -709,6 +709,7 @@ export type RedIndexPosterAssets = {
   code: string;
   day: string;
   cover: string;
+  template?: string;
 };
 
 export type RedIndexPosterBatch = {
@@ -991,11 +992,6 @@ export const authApi = {
       method: "POST",
       body: JSON.stringify({ currentPassword, newPassword })
     }),
-  deleteAccount: (password: string, confirm: string) =>
-    webRequest<void>("/api/account/delete", {
-      method: "POST",
-      body: JSON.stringify({ password, confirm })
-    }),
   syncStatus: () =>
     webRequest<{ sync: SyncStatus }>("/api/sync/status"),
   syncDraft: () => webRequest<SyncDraft>("/api/sync/draft"),
@@ -1116,6 +1112,8 @@ export const api = {
   chooseRedIndexPosterFolder: () => invoke<string | null>("choose_red_index_poster_folder"),
   writeRedIndexPosters: (folder: string, assets: RedIndexPosterAssets[]) =>
     invoke<RedIndexPosterBatch>("write_red_index_posters", { folder, assets }),
+  writePublishManifest: (folder: string, manifest: string) =>
+    invoke<string>("write_publish_manifest", { folder, manifest }),
   fundDetail: (code: string, force = false) => invoke<FundDetail>("fund_detail", { code, force }),
   fundThemeNews: (code: string, force = false) =>
     invoke<ThemeNews>("fund_theme_news", { code, force }),

@@ -1,22 +1,26 @@
 pub mod temperature;
+pub mod quote_hub;
+
+pub use quote_hub::{QuoteHub, QuoteHubConfig, QuoteSnapshot};
 
 use funddesk_core::board_ops::{FundDetailTab, FundTableColumn, HoldingPlacement};
-use funddesk_core::cache::ResearchCache;
+use funddesk_core::cache::{now_seconds, Cached, ResearchCache};
 use funddesk_core::clock::{
     can_poll_estimates, day, estimate_market_closure, is_a_share_after_close, is_a_share_trading,
-    previous_trading_day,
+    previous_trading_day, shanghai,
 };
 use funddesk_core::import::{HoldingsImport, HoldingsImportReport, HoldingsImportRow};
 use funddesk_core::market::{
     etf_quote_symbol, filter_index_history, CustomFuturesQuote, EtfQuote, FuturesCandle,
     FuturesFiveSessions, FuturesInstrument, FuturesIntraday, FuturesQuote, FuturesSessionPrices,
     FuturesSuggestion, IndexHistoryInterval, IndexQuote, IndexTrendData, MarketBreadth,
-    MarketFlowSeries, MarketIndex, SectorCategory, SectorFlow, SectorPeriod, StockQuote,
+    MarketFlowSeries, MarketIndex, SectorCategory, SectorFlow, SectorPeriod, StockHistory,
+    StockHistoryRange, StockQuote,
 };
 use funddesk_core::metrics::{DayProfitExclusion, EstimateHealth, FundMetrics, Portfolio};
 use funddesk_core::model::{
     Board, Estimate, Fund, FundGroup, FundObservation, Holding, MenuBarItem, Nav, ObservationPoint,
-    Snapshot,
+    Snapshot, MAX_HOLDINGS,
 };
 use funddesk_core::news::{self, ThemeNewsItem};
 use funddesk_core::observation::{self, ObservationInput};
@@ -46,13 +50,21 @@ pub struct AppState {
     pub market: MarketClient,
     pub cache: ResearchCache,
     pub board: Mutex<Board>,
-    /// 桌面端每次刷新都落盘；Web 端由服务端合并写入，避免每个用户每 15 秒重写整份看板。
+    /// 桌面端每次刷新都落盘；Web 端由服务端合并写入，避免每个用户按固定间隔重写整份看板。
     pub save_on_refresh: bool,
     pub catalog: Arc<Mutex<Option<Vec<Fund>>>>,
     pub custom_futures: Mutex<Vec<CustomFutures>>,
+    pub futures_hidden: Mutex<Vec<String>>,
     pub futures_order: Mutex<Vec<String>>,
     pub index_quotes: Mutex<IndexRefreshView>,
     pub index_refresh: tokio::sync::Mutex<()>,
+    /// 实时估值快照的共享缓存 TTL。桌面端保持短 TTL，Web 端由服务端放宽，
+    /// 避免每个用户的刷新节奏直接放大上游请求量。
+    pub quote_ttl_seconds: f64,
+    /// Web 端共享的全局报价中心；桌面端为 None，继续使用本地文件缓存。
+    pub quote_hub: Option<Arc<QuoteHub>>,
+    /// Web 账号的持仓上限；桌面端为 None，不限制本地看板。
+    pub max_holdings: Option<usize>,
     futures_cache: Mutex<Option<(Instant, Vec<FuturesQuoteView>)>>,
     futures_fetch: tokio::sync::Mutex<()>,
     refresh: Mutex<BoardRefresh>,
@@ -117,7 +129,9 @@ impl AppState {
 
     #[cfg(mobile)]
     pub fn new_at(directory: PathBuf) -> Self {
-        Self::with_storage(BoardStorage::new(directory))
+        let mut state = Self::with_storage(BoardStorage::new(directory));
+        state.quote_ttl_seconds = 25.0;
+        state
     }
 
     pub fn open_at(directory: std::path::PathBuf) -> Self {
@@ -130,14 +144,18 @@ impl AppState {
         cache: ResearchCache,
         catalog: Arc<Mutex<Option<Vec<Fund>>>>,
     ) -> Self {
-        Self::with_parts(BoardStorage::new(directory), market, cache, catalog)
+        let mut state = Self::with_parts(BoardStorage::new(directory), market, cache, catalog);
+        state.quote_ttl_seconds = 25.0;
+        state.max_holdings = Some(MAX_HOLDINGS);
+        state
     }
 
     fn with_storage(storage: BoardStorage) -> Self {
         let cache = ResearchCache::new(storage.directory());
-        let sources =
-            Sources::from_json(include_str!("../../../src-tauri/resources/data-sources.json"))
-            .expect("内置数据源配置无效");
+        let sources = Sources::from_json(include_str!(
+            "../../../src-tauri/resources/data-sources.json"
+        ))
+        .expect("内置数据源配置无效");
         assert!(sources.is_configured(), "内置数据源配置缺少必要地址");
         let market = MarketClient::with_sources(sources).expect("创建行情客户端");
         Self::with_parts(storage, market, cache, Arc::new(Mutex::new(None)))
@@ -151,6 +169,7 @@ impl AppState {
     ) -> Self {
         let board = storage.open().board;
         let custom_futures = load_custom_futures(&storage);
+        let futures_hidden = load_hidden_futures(&storage);
         let futures_order = load_futures_order(&storage);
         Self {
             storage,
@@ -160,9 +179,13 @@ impl AppState {
             save_on_refresh: true,
             catalog,
             custom_futures: Mutex::new(custom_futures),
+            futures_hidden: Mutex::new(futures_hidden),
             futures_order: Mutex::new(futures_order),
             index_quotes: Mutex::default(),
             index_refresh: tokio::sync::Mutex::default(),
+            quote_ttl_seconds: 5.0,
+            quote_hub: None,
+            max_holdings: None,
             futures_cache: Mutex::default(),
             futures_fetch: tokio::sync::Mutex::default(),
             refresh: Mutex::default(),
@@ -170,14 +193,33 @@ impl AppState {
     }
 }
 
-const RED_INDEX_CACHE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+const RED_INDEX_CACHE_KEY: &str = "red-index";
+/// 缓存缺少可比较日期时的兜底 TTL。正常情况下按交易日判断，不依赖固定 TTL。
+const RED_INDEX_FALLBACK_TTL: Duration = Duration::from_secs(6 * 60 * 60);
+/// 红利估值是日频数据。收盘后上游尚未发布当日数据时，最多每 10 分钟重试一次，
+/// 既能在发布后尽快更新，又不会把 11 个上游请求打成高频轮询。
+const RED_INDEX_RETRY_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// 手动刷新在进程内的最短间隔，合并桌面多窗口、网页多账号同时点击造成的重复请求。
+const RED_INDEX_FORCE_MIN_INTERVAL: Duration = Duration::from_secs(10);
+/// 红利指数上游失败后的冷却。日频数据不值得在故障时高频重试。
+const RED_INDEX_FAILURE_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 
-fn red_index_cache_path(state: &AppState) -> std::path::PathBuf {
-    state.storage.directory().join("research-v1/red-index.json")
-}
+/// 净值一天只更新一次，但晚间发布窗口内仍可能补发当日净值。
+/// 共享缓存 1 小时，既把多用户重复请求降到"每只基金每小时一次"，
+/// 又不会让晚间的新净值整夜不可见。
+const NAV_HISTORY_CACHE_SECONDS: f64 = 60.0 * 60.0;
 
-fn read_red_index_cache(state: &AppState) -> Option<(RedIndexBoard, Duration)> {
-    let path = red_index_cache_path(state);
+/// 上游失败后的短冷却。等待同一只基金的请求直接回退旧值，
+/// 避免每个等待者各付一次超时，形成串行重试队列。
+const UPSTREAM_FAILURE_COOLDOWN_SECONDS: u64 = 30;
+
+fn read_red_index_cache(state: &AppState) -> Option<Cached<RedIndexBoard>> {
+    if let Some(cached) = state.cache.read::<RedIndexBoard>(RED_INDEX_CACHE_KEY) {
+        return Some(cached);
+    }
+    // 兼容旧版裸 board 缓存。旧文件与本缓存共用同一个路径，读取时按文件修改时间还原年龄，
+    // 下一次真实刷新再写成带 saved_at 的 Cached 结构。
+    let path = state.cache.path(RED_INDEX_CACHE_KEY);
     let age = std::fs::metadata(&path)
         .and_then(|metadata| metadata.modified())
         .ok()
@@ -185,24 +227,10 @@ fn read_red_index_cache(state: &AppState) -> Option<(RedIndexBoard, Duration)> {
         .unwrap_or(Duration::MAX);
     let data = std::fs::read(path).ok()?;
     let board = serde_json::from_slice(&data).ok()?;
-    Some((board, age))
-}
-
-fn write_red_index_cache(state: &AppState, board: &RedIndexBoard) {
-    let path = red_index_cache_path(state);
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if std::fs::create_dir_all(parent).is_err() {
-        return;
-    }
-    let Ok(data) = serde_json::to_vec_pretty(board) else {
-        return;
-    };
-    let temp = path.with_extension("json.tmp");
-    if std::fs::write(&temp, data).is_ok() {
-        let _ = std::fs::rename(temp, path);
-    }
+    Some(Cached {
+        saved_at: now_seconds() - age.as_secs_f64(),
+        payload: board,
+    })
 }
 
 fn red_index_cache_has_rsi(board: &RedIndexBoard) -> bool {
@@ -212,21 +240,90 @@ fn red_index_cache_has_rsi(board: &RedIndexBoard) -> bool {
         .any(|index| index.rsi.is_some() && !index.rsi_history.is_empty())
 }
 
+/// 返回当前已经结束、且估值数据应已可用的交易日，格式与 `RedIndexBoard::as_of` 一致。
+///
+/// 盘中仍以昨收为最新完整交易日；收盘后才把当天计入，给上游发布留出重试窗口。
+fn completed_trading_day_key(now: chrono::DateTime<chrono::Utc>) -> String {
+    if is_a_share_after_close(now) {
+        now.with_timezone(&shanghai()).format("%Y%m%d").to_string()
+    } else {
+        previous_trading_day(now).replace('-', "")
+    }
+}
+
+fn red_index_cache_age(cached: &Cached<RedIndexBoard>) -> Duration {
+    let seconds = cached.age_seconds(now_seconds());
+    if seconds.is_finite() && seconds >= 0.0 {
+        Duration::from_secs_f64(seconds)
+    } else {
+        RED_INDEX_FALLBACK_TTL
+    }
+}
+
+fn red_index_cache_is_fresh(
+    board: &RedIndexBoard,
+    age: Duration,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    if !red_index_cache_has_rsi(board) {
+        return false;
+    }
+    if board.as_of.len() != 8 {
+        return age < RED_INDEX_FALLBACK_TTL;
+    }
+    let completed = completed_trading_day_key(now);
+    if board.as_of.as_str() >= completed.as_str() {
+        return true;
+    }
+    // 收盘后数据可能还没发布。刚刷新过就先复用，等下一个重试窗口再访问上游。
+    age < RED_INDEX_RETRY_INTERVAL
+}
+
 pub async fn red_index_valuation(state: &AppState, force: bool) -> Result<RedIndexBoard, String> {
-    let cached = read_red_index_cache(state);
+    let now = chrono::Utc::now();
     if !force {
-        if let Some((board, _age)) = cached
-            .as_ref()
-            .filter(|(_, age)| *age < RED_INDEX_CACHE_TTL)
-            .filter(|(board, _)| red_index_cache_has_rsi(board))
-        {
-            return Ok(board.clone());
+        if let Some(cached) = read_red_index_cache(state) {
+            if red_index_cache_is_fresh(&cached.payload, red_index_cache_age(&cached), now) {
+                return Ok(cached.payload);
+            }
         }
     }
+
+    // 多个页面、多个网页账号可能同时请求；等待锁后重新读取缓存，避免重复打上游。
+    let lock = fetch_lock(RED_INDEX_CACHE_KEY);
+    let _guard = lock.lock().await;
+    let now = chrono::Utc::now();
+    let cached = read_red_index_cache(state);
+    if let Some(cached) = cached.as_ref() {
+        let age = red_index_cache_age(cached);
+        if !force && red_index_cache_is_fresh(&cached.payload, age, now) {
+            return Ok(cached.payload.clone());
+        }
+        if force && age < RED_INDEX_FORCE_MIN_INTERVAL {
+            return Ok(cached.payload.clone());
+        }
+    }
+    if let Some(remaining) = failure_cooldown_remaining(RED_INDEX_CACHE_KEY) {
+        return match cached {
+            Some(cached) => {
+                let mut board = cached.payload;
+                board.warnings.push(format!(
+                    "上游请求失败，{} 秒内不再重试",
+                    remaining.as_secs().max(1)
+                ));
+                Ok(board)
+            }
+            None => Err(format!(
+                "上游请求失败，{} 秒内不再重试",
+                remaining.as_secs().max(1)
+            )),
+        };
+    }
+
     match state.market.red_index_board().await {
         Ok(mut board) => {
-            if let Some((cached_board, _)) = cached.as_ref() {
-                for index in &cached_board.indices {
+            if let Some(cached_board) = cached.as_ref() {
+                for index in &cached_board.payload.indices {
                     if !board.indices.iter().any(|item| item.code == index.code) {
                         board.indices.push(index.clone());
                         board
@@ -235,11 +332,14 @@ pub async fn red_index_valuation(state: &AppState, force: bool) -> Result<RedInd
                     }
                 }
             }
-            write_red_index_cache(state, &board);
+            let _ = state.cache.write(RED_INDEX_CACHE_KEY, &board);
+            clear_failure(RED_INDEX_CACHE_KEY);
             Ok(board)
         }
         Err(error) => {
-            if let Some((mut board, _)) = cached {
+            mark_failure_for(RED_INDEX_CACHE_KEY, RED_INDEX_FAILURE_COOLDOWN);
+            if let Some(cached) = cached {
+                let mut board = cached.payload;
                 board
                     .warnings
                     .push(format!("刷新失败，显示上次数据：{error}"));
@@ -274,6 +374,35 @@ fn save_custom_futures(storage: &BoardStorage, items: &[CustomFutures]) {
 
 fn futures_order_path(storage: &BoardStorage) -> std::path::PathBuf {
     storage.directory().join("futures-order.json")
+}
+
+fn futures_hidden_path(storage: &BoardStorage) -> std::path::PathBuf {
+    storage.directory().join("futures-hidden.json")
+}
+
+fn load_hidden_futures(storage: &BoardStorage) -> Vec<String> {
+    std::fs::read(futures_hidden_path(storage))
+        .ok()
+        .and_then(|data| serde_json::from_slice::<Vec<String>>(&data).ok())
+        .map(normalize_futures_symbols)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|symbol| {
+            FuturesInstrument::ALL
+                .iter()
+                .any(|instrument| instrument.raw() == symbol)
+        })
+        .collect()
+}
+
+fn save_hidden_futures(storage: &BoardStorage, symbols: &[String]) {
+    if let Ok(data) = serde_json::to_vec_pretty(symbols) {
+        let path = futures_hidden_path(storage);
+        let temp = path.with_extension("json.tmp");
+        if std::fs::write(&temp, data).is_ok() {
+            let _ = std::fs::rename(temp, path);
+        }
+    }
 }
 
 fn load_futures_order(storage: &BoardStorage) -> Vec<String> {
@@ -763,6 +892,8 @@ async fn target_etf_series(
 pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
     let board = state.board.lock().unwrap().clone();
     let now = chrono::Utc::now();
+    let quote_ttl_seconds = state.quote_ttl_seconds;
+    let quote_hub = state.quote_hub.clone();
     let mut targets = HashMap::new();
     let mut target_tasks = JoinSet::new();
     for holding in &board.holdings {
@@ -818,31 +949,61 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
             .is_none_or(|checked| now - checked > chrono::Duration::minutes(20));
         let want_estimate = manual || can_poll_estimates(now);
         let semaphore = semaphore.clone();
+        let quote_hub = quote_hub.clone();
         tasks.spawn(async move {
             let _permit = semaphore.acquire_owned().await.ok();
             let navs = if nav_due {
-                market.nav_history(&holding.fund, 20).await.ok()
+                if let Some(hub) = &quote_hub {
+                    hub.nav_history(&holding.fund).await
+                } else {
+                    let lock = fetch_lock(&format!("fund-nav/{}", holding.fund.code));
+                    let _guard = lock.lock().await;
+                    cached_with_status(
+                        &cache,
+                        &format!("fund-nav-history-v1/{}", holding.fund.code),
+                        NAV_HISTORY_CACHE_SECONDS,
+                        false,
+                        async {
+                            market
+                                .nav_history(&holding.fund, 20)
+                                .await
+                                .map_err(|error| error.to_string())
+                        },
+                    )
+                    .await
+                    .ok()
+                    .map(|(navs, _)| navs)
+                }
             } else {
                 None
             };
             let sina = if want_estimate {
-                let lock = fetch_lock(&format!("fund-snapshot/{}", holding.fund.code));
-                let _guard = lock.lock().await;
-                cached_with_status(
-                    &cache,
-                    &format!("fund-snapshot-v1/{}", holding.fund.code),
-                    5.0,
-                    false,
-                    async {
-                        market
-                            .sina_snapshot(&holding.fund)
-                            .await
-                            .map_err(|error| error.to_string())
-                    },
-                )
-                .await
-                .ok()
-                .map(|(snapshot, _)| snapshot)
+                if let Some(hub) = &quote_hub {
+                    hub.snapshot(&holding.fund).await
+                } else {
+                    let lock = fetch_lock(&format!("fund-snapshot/{}", holding.fund.code));
+                    let _guard = lock.lock().await;
+                    cached_with_status(
+                        &cache,
+                        &format!("fund-snapshot-v1/{}", holding.fund.code),
+                        quote_ttl_seconds,
+                        false,
+                        async {
+                            market
+                                .sina_snapshot(&holding.fund)
+                                .await
+                                .map_err(|error| error.to_string())
+                        },
+                    )
+                    .await
+                    .ok()
+                    .map(|(snapshot, _)| {
+                        QuoteSnapshot {
+                            nav: snapshot.nav,
+                            estimate: snapshot.estimate,
+                        }
+                    })
+                }
             } else {
                 None
             };
@@ -861,6 +1022,8 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
         .collect::<HashSet<_>>();
     let etf_quotes = if etf_symbols.is_empty() {
         HashMap::new()
+    } else if let Some(hub) = &quote_hub {
+        hub.etf_quotes(&etf_symbols).await
     } else {
         let mut key_symbols = etf_symbols.iter().cloned().collect::<Vec<_>>();
         key_symbols.sort();
@@ -874,9 +1037,9 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
                 .await
                 .map_err(|error| error.to_string())
         })
-            .await
+        .await
         .map(|(quotes, _)| quotes)
-            .unwrap_or_default()
+        .unwrap_or_default()
     };
     let passthrough = target_etf_passthrough();
     {
@@ -981,6 +1144,14 @@ pub async fn import_holdings(
     let mut board = state.board.lock().unwrap();
     let mut updated = board.clone();
     let report = incoming.merge(&mut updated.holdings, &catalog, overwrite);
+    if let Some(max) = state.max_holdings {
+        if updated.holdings.len() > board.holdings.len() && updated.holdings.len() > max {
+            return Err(format!(
+                "导入后会有 {} 只基金，超过每账号 {max} 只上限",
+                updated.holdings.len()
+            ));
+        }
+    }
     if updated.holdings != board.holdings {
         state
             .storage
@@ -1049,6 +1220,12 @@ pub async fn add_fund(
         });
     let mut current = state.board.lock().unwrap();
     let mut board = current.clone();
+    let exists = board.holdings.iter().any(|holding| holding.id() == code);
+    if let Some(max) = state.max_holdings {
+        if !exists && board.holdings.len() >= max {
+            return Err(format!("每个账号最多 {max} 只基金"));
+        }
+    }
     if board.add_holding(fund, group) {
         persist_board(&state.storage, &mut current, &board)?;
     }
@@ -1138,12 +1315,6 @@ pub fn save_menu_bar(
     if visible && selected.is_empty() {
         return Err("请至少选择一项显示内容，或关闭菜单栏信息".to_string());
     }
-    selected.sort_by_key(|item| {
-        MenuBarItem::ALL
-            .iter()
-            .position(|candidate| candidate == item)
-            .unwrap_or(usize::MAX)
-    });
     let mut current = state.board.lock().unwrap();
     let mut board = current.clone();
     board.menu_bar_visible = Some(visible);
@@ -1809,14 +1980,51 @@ fn cache_key_part(value: &str) -> String {
 
 fn fetch_lock(key: &str) -> Arc<tokio::sync::Mutex<()>> {
     use std::sync::OnceLock;
-    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
-        OnceLock::new();
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
     let locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut locks = locks.lock().unwrap();
     locks
         .entry(key.to_string())
         .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
         .clone()
+}
+
+fn failure_cooldowns() -> &'static Mutex<HashMap<String, Instant>> {
+    use std::sync::OnceLock;
+    static COOLDOWNS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    COOLDOWNS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn failure_cooldown_remaining(key: &str) -> Option<Duration> {
+    let mut cooldowns = failure_cooldowns().lock().unwrap();
+    let now = Instant::now();
+    let until = *cooldowns.get(key)?;
+    if until > now {
+        Some(until - now)
+    } else {
+        cooldowns.remove(key);
+        None
+    }
+}
+
+fn mark_failure(key: &str) {
+    mark_failure_for(
+        key,
+        Duration::from_secs(UPSTREAM_FAILURE_COOLDOWN_SECONDS),
+    );
+}
+
+fn mark_failure_for(key: &str, cooldown: Duration) {
+    let mut cooldowns = failure_cooldowns().lock().unwrap();
+    let now = Instant::now();
+    if cooldowns.len() > 4096 {
+        cooldowns.retain(|_, until| *until > now);
+    }
+    cooldowns.insert(key.to_string(), now + cooldown);
+}
+
+fn clear_failure(key: &str) {
+    failure_cooldowns().lock().unwrap().remove(key);
 }
 
 async fn cached<T, F>(
@@ -1852,12 +2060,25 @@ where
             return Ok((cached.payload.clone(), false));
         }
     }
+    if let Some(remaining) = failure_cooldown_remaining(key) {
+        return match stored {
+            Some(cached) => Ok((cached.payload, true)),
+            None => Err(format!(
+                "上游请求失败，{} 秒内不再重试",
+                remaining.as_secs().max(1)
+            )),
+        };
+    }
     match fetch.await {
         Ok(value) => {
             let _ = cache.write(key, &value);
+            clear_failure(key);
             Ok((value, false))
         }
-        Err(error) => stored.map(|cached| (cached.payload, true)).ok_or(error),
+        Err(error) => {
+            mark_failure(key);
+            stored.map(|cached| (cached.payload, true)).ok_or(error)
+        }
     }
 }
 
@@ -1981,7 +2202,28 @@ pub async fn index_history(
     Ok(filter_index_history(rows, months))
 }
 
-#[derive(Clone, Debug, Serialize)]
+pub async fn stock_history(
+    state: &AppState,
+    symbol: &str,
+    range: StockHistoryRange,
+) -> Result<StockHistory, String> {
+    let (period, max_age_seconds) = match range {
+        StockHistoryRange::Recent => ("recent", 5.0 * 60.0),
+        StockHistoryRange::FiveYears => ("five-years", 6.0 * 60.0 * 60.0),
+        StockHistoryRange::All => ("all", 6.0 * 60.0 * 60.0),
+    };
+    let key = format!("stock-history-v1/{symbol}/{period}");
+    cached(&state.cache, &key, max_age_seconds, async {
+        state
+            .market
+            .stock_history(symbol, range)
+            .await
+            .map_err(|error| error.to_string())
+    })
+    .await
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesQuoteView {
     pub instrument: String,
@@ -2034,7 +2276,61 @@ fn custom_futures_view(quote: CustomFuturesQuote, title: &str) -> FuturesQuoteVi
     }
 }
 
+async fn futures_quotes_via_hub(
+    state: &AppState,
+    hub: &QuoteHub,
+) -> Result<Vec<FuturesQuoteView>, String> {
+    let custom_items = state.custom_futures.lock().unwrap().clone();
+    let hidden = state
+        .futures_hidden
+        .lock()
+        .unwrap()
+        .iter()
+        .cloned()
+        .collect::<HashSet<_>>();
+    let order = state.futures_order.lock().unwrap().clone();
+    if custom_items.is_empty()
+        && FuturesInstrument::ALL
+            .iter()
+            .all(|instrument| hidden.contains(instrument.raw()))
+    {
+        return Ok(Vec::new());
+    }
+    let builtin = hub.futures_quotes().await;
+    let symbols = custom_items
+        .iter()
+        .map(|item| item.symbol.clone())
+        .collect::<Vec<_>>();
+    let custom = if symbols.is_empty() {
+        Vec::new()
+    } else {
+        hub.custom_futures_quotes(&symbols).await
+    };
+    let mut views = builtin
+        .into_iter()
+        .filter(|quote| !hidden.contains(quote.instrument.raw()))
+        .map(builtin_futures_view)
+        .collect::<Vec<_>>();
+    for item in &custom_items {
+        if let Some(quote) = custom
+            .iter()
+            .find(|quote| quote.symbol == item.symbol)
+            .cloned()
+        {
+            views.push(custom_futures_view(quote, &item.title));
+        }
+    }
+    apply_futures_order(&mut views, &order);
+    if views.is_empty() {
+        return Err("暂无期货报价".to_string());
+    }
+    Ok(views)
+}
+
 pub async fn futures_quotes(state: &AppState) -> Result<Vec<FuturesQuoteView>, String> {
+    if let Some(hub) = &state.quote_hub {
+        return futures_quotes_via_hub(state, hub).await;
+    }
     if let Some(views) = cached_futures(state) {
         return Ok(views);
     }
@@ -2043,8 +2339,22 @@ pub async fn futures_quotes(state: &AppState) -> Result<Vec<FuturesQuoteView>, S
         return Ok(views);
     }
     let custom_items = state.custom_futures.lock().unwrap().clone();
+    let hidden = state
+        .futures_hidden
+        .lock()
+        .unwrap()
+        .iter()
+        .cloned()
+        .collect::<HashSet<_>>();
     let order = state.futures_order.lock().unwrap().clone();
-    let builtin = state.market.futures_quotes().await;
+    if custom_items.is_empty()
+        && FuturesInstrument::ALL
+            .iter()
+            .all(|instrument| hidden.contains(instrument.raw()))
+    {
+        return Ok(Vec::new());
+    }
+    let builtin_result = state.market.futures_quotes().await;
     let symbols = custom_items
         .iter()
         .map(|item| item.symbol.clone())
@@ -2058,17 +2368,18 @@ pub async fn futures_quotes(state: &AppState) -> Result<Vec<FuturesQuoteView>, S
             .await
             .unwrap_or_default()
     };
-    let mut views = builtin
+    let mut views = builtin_result
         .as_ref()
         .map(|quotes| {
             quotes
                 .iter()
+                .filter(|quote| !hidden.contains(quote.instrument.raw()))
                 .cloned()
                 .map(builtin_futures_view)
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
-    for item in custom_items {
+    for item in &custom_items {
         if let Some(quote) = custom
             .iter()
             .find(|quote| quote.symbol == item.symbol)
@@ -2078,10 +2389,13 @@ pub async fn futures_quotes(state: &AppState) -> Result<Vec<FuturesQuoteView>, S
         }
     }
     if views.is_empty() {
-        return Err(builtin
-            .err()
-            .map(|error| error.to_string())
-            .unwrap_or_else(|| "暂无期货报价".to_string()));
+        if let Err(error) = builtin_result {
+            return Err(error.to_string());
+        }
+        if !custom_items.is_empty() {
+            return Err("暂无期货报价".to_string());
+        }
+        return Ok(Vec::new());
     }
     apply_futures_order(&mut views, &order);
     if let Ok(mut cached) = state.futures_cache.lock() {
@@ -2167,11 +2481,27 @@ pub async fn add_futures(
     {
         return Err("期货代码只能包含字母和数字".to_string());
     }
-    if FuturesInstrument::ALL
+    if let Some(instrument) = FuturesInstrument::ALL
         .iter()
-        .any(|instrument| instrument.raw() == symbol)
+        .find(|instrument| instrument.raw() == symbol)
     {
-        return Err("该品种已在默认列表中".to_string());
+        {
+            let mut hidden = state.futures_hidden.lock().unwrap();
+            let Some(index) = hidden.iter().position(|item| item == &symbol) else {
+                return Err("该品种已在列表中".to_string());
+            };
+            hidden.remove(index);
+            save_hidden_futures(&state.storage, &hidden);
+        }
+        {
+            let mut order = state.futures_order.lock().unwrap();
+            if !order.is_empty() && !order.iter().any(|item| item == instrument.raw()) {
+                order.push(symbol);
+                save_futures_order(&state.storage, &order);
+            }
+        }
+        clear_futures_cache(state);
+        return futures_quotes(state).await;
     }
     if state
         .custom_futures
@@ -2208,25 +2538,30 @@ pub async fn remove_futures(
     state: &AppState,
     symbol: &str,
 ) -> Result<Vec<FuturesQuoteView>, String> {
-    if FuturesInstrument::ALL
+    let symbol = symbol.trim().to_ascii_uppercase();
+    let builtin = FuturesInstrument::ALL
         .iter()
-        .any(|instrument| instrument.raw() == symbol)
-    {
-        return Err("默认品种不能移除".to_string());
-    }
-    {
+        .any(|instrument| instrument.raw() == symbol);
+    if builtin {
+        let mut hidden = state.futures_hidden.lock().unwrap();
+        if hidden.iter().any(|item| item == &symbol) {
+            return Err("该品种已移除".to_string());
+        }
+        hidden.push(symbol.clone());
+        save_hidden_futures(&state.storage, &hidden);
+    } else {
         let mut items = state.custom_futures.lock().unwrap();
         let before = items.len();
         items.retain(|item| item.symbol != symbol);
         if items.len() == before {
-            return Err("未找到该自选期货".to_string());
+            return Err("未找到该期货品种".to_string());
         }
         save_custom_futures(&state.storage, &items);
     }
     {
         let mut order = state.futures_order.lock().unwrap();
         let before = order.len();
-        order.retain(|item| item != symbol);
+        order.retain(|item| item != &symbol);
         if order.len() != before {
             save_futures_order(&state.storage, &order);
         }
@@ -2235,7 +2570,7 @@ pub async fn remove_futures(
     futures_quotes(state).await
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FuturesDetailView {
     pub instrument: String,
@@ -2250,6 +2585,22 @@ pub struct FuturesDetailView {
 }
 
 pub async fn futures_detail(state: &AppState, raw: &str) -> Result<FuturesDetailView, String> {
+    let custom_title = state
+        .custom_futures
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|item| item.symbol == raw)
+        .map(|item| item.title.clone());
+    let title_key = custom_title
+        .as_deref()
+        .map(cache_key_part)
+        .unwrap_or_else(|| "builtin".to_string());
+    let key = format!("futures-detail-v1/{raw}/{title_key}");
+    cached(&state.cache, &key, 30.0, futures_detail_fetch(state, raw)).await
+}
+
+async fn futures_detail_fetch(state: &AppState, raw: &str) -> Result<FuturesDetailView, String> {
     let instrument = FuturesInstrument::ALL
         .into_iter()
         .find(|instrument| instrument.raw() == raw);
@@ -2399,6 +2750,302 @@ pub fn finish_refresh(state: &AppState, checked_quotes: bool) {
 mod tests {
     use super::*;
 
+    fn red_index_test_board(as_of: &str) -> RedIndexBoard {
+        RedIndexBoard {
+            as_of: as_of.to_string(),
+            updated_at: "2026-12-13 10:30".to_string(),
+            bond_yield: Some(1.8),
+            source: "test".to_string(),
+            indices: vec![funddesk_core::red_index::RedIndexValuation {
+                code: "000922".to_string(),
+                name: "中证红利".to_string(),
+                as_of: as_of.to_string(),
+                rsi: Some(55.0),
+                rsi_history: vec![funddesk_core::red_index::RedIndexRsiPoint {
+                    day: as_of.to_string(),
+                    close: 1.0,
+                    rsi: 55.0,
+                    provisional: false,
+                }],
+                ..Default::default()
+            }],
+            warnings: Vec::new(),
+        }
+    }
+
+    fn shanghai_at(text: &str) -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::parse_from_rfc3339(text)
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    }
+
+    #[test]
+    fn save_menu_bar_preserves_requested_order() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-menu-bar-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let state = AppState {
+            storage: BoardStorage::new(&directory),
+            market: MarketClient::new().unwrap(),
+            cache: ResearchCache::new(&directory),
+            board: Mutex::new(Board::default()),
+            save_on_refresh: true,
+            quote_ttl_seconds: 5.0,
+            quote_hub: None,
+            max_holdings: None,
+            catalog: Arc::default(),
+            custom_futures: Mutex::default(),
+            futures_hidden: Mutex::default(),
+            futures_order: Mutex::default(),
+            index_quotes: Mutex::default(),
+            index_refresh: tokio::sync::Mutex::default(),
+            futures_cache: Mutex::default(),
+            futures_fetch: tokio::sync::Mutex::default(),
+            refresh: Mutex::default(),
+        };
+        let view = save_menu_bar(
+            &state,
+            true,
+            &[
+                "dayProfit".to_string(),
+                "change".to_string(),
+                "points".to_string(),
+                "rate".to_string(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            view.settings.menu_bar_items,
+            vec!["dayProfit", "change", "points", "rate"]
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn completed_trading_day_tracks_close_and_holidays() {
+        assert_eq!(
+            completed_trading_day_key(shanghai_at("2026-12-11T15:30:00+08:00")),
+            "20261211"
+        );
+        assert_eq!(
+            completed_trading_day_key(shanghai_at("2026-12-11T14:30:00+08:00")),
+            "20261210"
+        );
+        assert_eq!(
+            completed_trading_day_key(shanghai_at("2026-12-12T10:00:00+08:00")),
+            "20261211"
+        );
+        assert_eq!(
+            completed_trading_day_key(shanghai_at("2026-12-14T08:00:00+08:00")),
+            "20261211"
+        );
+        assert_eq!(
+            completed_trading_day_key(shanghai_at("2026-10-01T16:00:00+08:00")),
+            "20260930"
+        );
+    }
+
+    #[test]
+    fn red_index_cache_freshness_follows_daily_data() {
+        let now = shanghai_at("2026-12-11T16:00:00+08:00");
+        let current = red_index_test_board("20261211");
+        assert!(red_index_cache_is_fresh(
+            &current,
+            Duration::from_secs(48 * 60 * 60),
+            now
+        ));
+
+        let lagging = red_index_test_board("20261210");
+        assert!(red_index_cache_is_fresh(
+            &lagging,
+            Duration::from_secs(5 * 60),
+            now
+        ));
+        assert!(!red_index_cache_is_fresh(
+            &lagging,
+            Duration::from_secs(11 * 60),
+            now
+        ));
+
+        let mut without_rsi = current.clone();
+        without_rsi.indices[0].rsi = None;
+        assert!(!red_index_cache_is_fresh(
+            &without_rsi,
+            Duration::from_secs(5 * 60),
+            now
+        ));
+    }
+
+    #[test]
+    fn legacy_red_index_cache_is_read_with_file_age() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-red-index-legacy-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let cache = ResearchCache::new(&directory);
+        std::fs::create_dir_all(cache.root()).unwrap();
+        let board = red_index_test_board("20261211");
+        std::fs::write(
+            cache.path(RED_INDEX_CACHE_KEY),
+            serde_json::to_vec(&board).unwrap(),
+        )
+        .unwrap();
+        let state = AppState::open_with(
+            directory.clone(),
+            MarketClient::new().unwrap(),
+            cache,
+            Arc::new(Mutex::new(None)),
+        );
+
+        let cached = read_red_index_cache(&state).unwrap();
+        assert_eq!(cached.payload.as_of, "20261211");
+        assert!(red_index_cache_age(&cached) < Duration::from_secs(5));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn red_index_valuation_returns_fresh_daily_cache_without_upstream() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-red-index-fresh-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let cache = ResearchCache::new(&directory);
+        let board = red_index_test_board(&completed_trading_day_key(chrono::Utc::now()));
+        cache.write(RED_INDEX_CACHE_KEY, &board).unwrap();
+        let state = AppState::open_with(
+            directory.clone(),
+            MarketClient::new().unwrap(),
+            cache,
+            Arc::new(Mutex::new(None)),
+        );
+
+        let result = red_index_valuation(&state, false).await.unwrap();
+        assert_eq!(result.as_of, board.as_of);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn red_index_cache_is_shared_across_web_user_directories() {
+        let root = std::env::temp_dir().join(format!(
+            "funddesk-red-index-shared-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let cache = ResearchCache::new(&root);
+        let board = red_index_test_board(&completed_trading_day_key(chrono::Utc::now()));
+        cache.write(RED_INDEX_CACHE_KEY, &board).unwrap();
+        let state_a = AppState::open_with(
+            root.join("users/a"),
+            MarketClient::new().unwrap(),
+            cache.clone(),
+            Arc::new(Mutex::new(None)),
+        );
+        let state_b = AppState::open_with(
+            root.join("users/b"),
+            MarketClient::new().unwrap(),
+            cache,
+            Arc::new(Mutex::new(None)),
+        );
+
+        assert_eq!(state_a.cache.root(), state_b.cache.root());
+        let first = red_index_valuation(&state_a, false).await.unwrap();
+        let second = red_index_valuation(&state_b, false).await.unwrap();
+        assert_eq!(first.as_of, second.as_of);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn red_index_force_refresh_is_debounced() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-red-index-force-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let cache = ResearchCache::new(&directory);
+        let board = red_index_test_board("20260101");
+        cache.write(RED_INDEX_CACHE_KEY, &board).unwrap();
+        let state = AppState::open_with(
+            directory.clone(),
+            MarketClient::new().unwrap(),
+            cache,
+            Arc::new(Mutex::new(None)),
+        );
+
+        let result =
+            tokio::time::timeout(Duration::from_secs(2), red_index_valuation(&state, true))
+                .await
+                .expect("force refresh should reuse a just-written cache")
+                .unwrap();
+        assert_eq!(result.as_of, board.as_of);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn stock_history_uses_shared_cache_without_upstream() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-stock-history-cache-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let cache = ResearchCache::new(&directory);
+        let history = StockHistory {
+            adjusted: true,
+            prices: Vec::new(),
+        };
+        cache
+            .write("stock-history-v1/sh600150/recent", &history)
+            .unwrap();
+        let state = AppState::open_with(
+            directory.clone(),
+            MarketClient::new().unwrap(),
+            cache,
+            Arc::new(Mutex::new(None)),
+        );
+
+        let result = stock_history(&state, "sh600150", StockHistoryRange::Recent)
+            .await
+            .unwrap();
+        assert!(result.adjusted);
+        assert!(result.prices.is_empty());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn futures_detail_uses_shared_cache_without_upstream() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-futures-detail-cache-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let cache = ResearchCache::new(&directory);
+        let detail = FuturesDetailView {
+            instrument: "VX".to_string(),
+            title: "VIX".to_string(),
+            quote: None,
+            intraday: None,
+            daily: Vec::new(),
+            weekly: Vec::new(),
+            monthly: Vec::new(),
+            five: None,
+            errors: Vec::new(),
+        };
+        cache.write("futures-detail-v1/VX/builtin", &detail).unwrap();
+        let state = AppState::open_with(
+            directory.clone(),
+            MarketClient::new().unwrap(),
+            cache,
+            Arc::new(Mutex::new(None)),
+        );
+
+        let result = futures_detail(&state, "VX").await.unwrap();
+        assert_eq!(result.title, "VIX");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn target_etf_estimate_applies_feeder_passthrough() {
         let now = chrono::DateTime::parse_from_rfc3339("2026-12-08T06:00:00Z")
@@ -2540,6 +3187,171 @@ mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
 
+    #[tokio::test]
+    async fn failure_cooldown_serves_stale_without_retrying_upstream() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-cooldown-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let cache = ResearchCache::new(&directory);
+        let key = format!("cooldown-test/{}", funddesk_core::cache::now_seconds().to_bits());
+        cache.write(&key, &7).unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        let first_calls = calls.clone();
+        let first = cached_with_status::<i32, _>(&cache, &key, 0.0, true, async move {
+            first_calls.fetch_add(1, Ordering::SeqCst);
+            Err("offline".to_string())
+        })
+        .await;
+        assert_eq!(first, Ok((7, true)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(failure_cooldown_remaining(&key).is_some());
+
+        let second_calls = calls.clone();
+        let second = cached_with_status::<i32, _>(&cache, &key, 0.0, true, async move {
+            second_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(9)
+        })
+        .await;
+        assert_eq!(second, Ok((7, true)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        clear_failure(&key);
+        assert!(failure_cooldown_remaining(&key).is_none());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn failure_cooldown_can_be_cleared() {
+        let key = format!(
+            "cooldown-clear/{}",
+            funddesk_core::cache::now_seconds().to_bits()
+        );
+        mark_failure(&key);
+        assert!(failure_cooldown_remaining(&key).is_some());
+        clear_failure(&key);
+        assert!(failure_cooldown_remaining(&key).is_none());
+    }
+
+    #[test]
+    fn failure_cooldown_accepts_red_index_duration() {
+        let key = format!(
+            "red-index-cooldown/{}",
+            funddesk_core::cache::now_seconds().to_bits()
+        );
+        mark_failure_for(&key, RED_INDEX_FAILURE_COOLDOWN);
+        let remaining = failure_cooldown_remaining(&key).expect("cooldown should be active");
+        assert!(remaining > Duration::from_secs(4 * 60));
+        clear_failure(&key);
+    }
+
+    fn test_holding(code: &str) -> Holding {
+        Holding {
+            fund: Fund {
+                code: code.to_string(),
+                name: code.to_string(),
+                kind: "股票型".to_string(),
+                initials: String::new(),
+                pinyin: String::new(),
+            },
+            shares: None,
+            cost_per_share: None,
+            groups: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn web_account_rejects_adding_more_than_twenty_funds() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-holding-limit-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let state = AppState::open_with(
+            directory.clone(),
+            MarketClient::new().unwrap(),
+            ResearchCache::new(&directory),
+            Arc::new(Mutex::new(None)),
+        );
+        let mut board = Board::default();
+        for index in 0..MAX_HOLDINGS {
+            board.holdings.push(test_holding(&format!("990{:03}", index + 1)));
+        }
+        *state.board.lock().unwrap() = board;
+
+        let error = add_fund(&state, "999999", None).await.unwrap_err();
+        assert!(error.contains("最多 20 只"));
+        assert_eq!(state.board.lock().unwrap().holdings.len(), MAX_HOLDINGS);
+
+        add_fund(&state, "990001", Some("macd")).await.unwrap();
+        assert_eq!(state.board.lock().unwrap().holdings.len(), MAX_HOLDINGS);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn web_account_rejects_import_that_exceeds_holding_limit() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-import-limit-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let state = AppState::open_with(
+            directory.clone(),
+            MarketClient::new().unwrap(),
+            ResearchCache::new(&directory),
+            Arc::new(Mutex::new(None)),
+        );
+        let mut board = Board::default();
+        for index in 0..MAX_HOLDINGS - 1 {
+            board.holdings.push(test_holding(&format!("991{:03}", index + 1)));
+        }
+        *state.board.lock().unwrap() = board;
+        *state.catalog.lock().unwrap() = Some(vec![
+            Fund {
+                code: "992001".to_string(),
+                name: "导入基金一".to_string(),
+                kind: "股票型".to_string(),
+                initials: String::new(),
+                pinyin: String::new(),
+            },
+            Fund {
+                code: "992002".to_string(),
+                name: "导入基金二".to_string(),
+                kind: "股票型".to_string(),
+                initials: String::new(),
+                pinyin: String::new(),
+            },
+        ]);
+        let rows = vec![
+            serde_json::from_value(serde_json::json!({
+                "code": "992001",
+                "shares": "100",
+                "cost": "1.0"
+            }))
+            .unwrap(),
+            serde_json::from_value(serde_json::json!({
+                "code": "992002",
+                "shares": "100",
+                "cost": "1.0"
+            }))
+            .unwrap(),
+        ];
+        let error = import_holdings(&state, rows, false)
+            .await
+            .err()
+            .unwrap();
+        assert!(error.contains("最多 20 只") || error.contains("超过每账号 20 只"));
+        assert_eq!(
+            state.board.lock().unwrap().holdings.len(),
+            MAX_HOLDINGS - 1
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
     #[test]
     fn observation_write_rejects_removed_fund_and_changed_groups() {
         let directory = std::env::temp_dir().join(format!(
@@ -2568,8 +3380,12 @@ mod tests {
                 ..Board::default()
             }),
             save_on_refresh: true,
+            quote_ttl_seconds: 5.0,
+            quote_hub: None,
+            max_holdings: None,
             catalog: Arc::default(),
             custom_futures: Mutex::default(),
+            futures_hidden: Mutex::default(),
             futures_order: Mutex::default(),
             index_quotes: Mutex::default(),
             index_refresh: tokio::sync::Mutex::default(),
@@ -2640,5 +3456,22 @@ mod tests {
             "NID".to_string(),
         ]);
         assert_eq!(order, ["CL", "NID"]);
+    }
+
+    #[test]
+    fn loads_hidden_futures_only_for_builtin_symbols() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-hidden-futures-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let storage = BoardStorage::new(&directory);
+        save_hidden_futures(
+            &storage,
+            &[" cl ".to_string(), "NID".to_string(), "CL".to_string()],
+        );
+        assert_eq!(load_hidden_futures(&storage), ["CL"]);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

@@ -19,9 +19,7 @@ type Palette = {
 function readPalette(): Palette {
   const styles = getComputedStyle(document.documentElement);
   const value = (name: string, fallback: string) => styles.getPropertyValue(name).trim() || fallback;
-  const dark = document.documentElement.dataset.theme === "dark"
-    || (!document.documentElement.dataset.theme
-      && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const dark = document.documentElement.dataset.theme === "dark";
   return {
     ink: value("--ink", dark ? "#e8eefb" : "#16233b"),
     muted: value("--muted", dark ? "#93a3bd" : "#7c8aa0"),
@@ -40,11 +38,8 @@ function usePalette(): Palette {
     const update = () => setPalette(readPalette());
     const observer = new MutationObserver(update);
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    media.addEventListener("change", update);
     return () => {
       observer.disconnect();
-      media.removeEventListener("change", update);
     };
   }, []);
   return palette;

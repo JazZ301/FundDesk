@@ -78,9 +78,12 @@ impl RedisClient {
             }
         }
         if self.inner.db != 0 {
-            write_command(&mut write, &[b"SELECT", self.inner.db.to_string().as_bytes()])
-                .await
-                .ok()?;
+            write_command(
+                &mut write,
+                &[b"SELECT", self.inner.db.to_string().as_bytes()],
+            )
+            .await
+            .ok()?;
             match read_reply(&mut reader).await? {
                 Reply::Value(_) => {}
                 _ => return None,
@@ -148,10 +151,7 @@ impl RedisClient {
     }
 }
 
-async fn write_command(
-    write: &mut OwnedWriteHalf,
-    parts: &[&[u8]],
-) -> std::io::Result<()> {
+async fn write_command(write: &mut OwnedWriteHalf, parts: &[&[u8]]) -> std::io::Result<()> {
     let mut buffer = format!("*{}\r\n", parts.len()).into_bytes();
     for part in parts {
         buffer.extend_from_slice(format!("${}\r\n", part.len()).as_bytes());

@@ -8,13 +8,14 @@ import {
   formatPercent,
   formatSigned,
   indexTitle,
-  type IndexQuote,
   type IndexTrend,
   type MarketCenter,
   type Nav
 } from "../../api";
 import { IndexSessionChart, LineChart } from "../../chart";
+import { useOptionalAuth } from "../auth";
 import { useMobile } from "../context";
+import { readCached } from "../readCache";
 import {
   AppBar,
   Banner,
@@ -70,18 +71,22 @@ function sectorAmount(value?: number) {
 }
 
 export default function MarketScreen() {
-  const { indices, board, push, refresh, refreshing } = useMobile();
+  const { indices, asianIndices, push, refresh, refreshing } = useMobile();
+  const auth = useOptionalAuth();
   const [category, setCategory] = useState<Category>("overview");
   const [period, setPeriod] = useState<Period>("today");
   const [center, setCenter] = useState<MarketCenter | null>(null);
-  const [asian, setAsian] = useState<IndexQuote[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
     let active = true;
     setLoading(true);
-    api.marketCenter(category, category === "overview" ? "today" : period)
+    readCached(
+      `mobile:market-center:${category}:${category === "overview" ? "today" : period}`,
+      30 * 1000,
+      () => api.marketCenter(category, category === "overview" ? "today" : period)
+    )
       .then((value) => {
         if (!active) return;
         setCenter(value);
@@ -96,20 +101,12 @@ export default function MarketScreen() {
     return () => { active = false; };
   }, [category, period]);
 
-  useEffect(() => {
-    let active = true;
-    api.asianIndices()
-      .then((value) => { if (active) setAsian(value); })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [indices.checkedAt]);
-
   const latestFlow = center?.flows?.points.at(-1);
   const maxSector = Math.max(...(center?.sectors ?? []).map((sector) => sector.amount), 1);
   const errorText = [...(center?.errors ?? []), error].filter(Boolean).join("；");
   const allIndices = [
     ...indices.quotes,
-    ...asian.filter((quote) => !indices.quotes.some((item) => item.index === quote.index))
+    ...asianIndices.filter((quote) => !indices.quotes.some((item) => item.index === quote.index))
   ];
 
   return (
@@ -167,7 +164,7 @@ export default function MarketScreen() {
               <div><span>中单</span><b className={tone(latestFlow?.medium)}>{flowValue(latestFlow?.medium)}</b></div>
               <div><span>小单</span><b className={tone(latestFlow?.small)}>{flowValue(latestFlow?.small)}</b></div>
             </div>
-            {center?.flows?.source && <p className="m-chart-note">{center.flows.source} · 非交易时段显示最近快照</p>}
+            {center?.flows?.source && <p className="m-chart-note">{center.flows.source} · 非交易时段显示最近数据</p>}
           </Card>
 
           <div className="m-category-scroll">
@@ -212,8 +209,12 @@ export default function MarketScreen() {
             <Icon name="info" size={18} />
             <div>
               <b>行情延迟与来源</b>
-              <p>指数、板块和资金流来自公开接口，可能延时、缺失或临时不可用。持仓数据始终保存在本机。</p>
-              <span>数据目录：{board.dataDir.replace(/^.*\//, "…/")}</span>
+              <p>
+                指数、板块和资金流来自公开接口，可能延时、缺失或临时不可用。
+                {auth
+                  ? "编辑会进入手机号账号的云端工作区，点击「同步到云端」后生成可恢复的云端备份。"
+                  : "持仓数据始终保存在本机。"}
+              </p>
             </div>
           </Card>
         </div>
@@ -236,7 +237,11 @@ export function IndexDetailScreen({ code }: { code: string }) {
   useEffect(() => {
     let active = true;
     setLoading(true);
-    api.indexTrend(code)
+    readCached(
+      `mobile:index-trend:${code}`,
+      60 * 1000,
+      () => api.indexTrend(code)
+    )
       .then((value) => { if (active) setTrend(value); })
       .catch((reason) => { if (active) setError(formatError(reason)); })
       .finally(() => { if (active) setLoading(false); });
@@ -247,7 +252,11 @@ export function IndexDetailScreen({ code }: { code: string }) {
     if (mode !== "history") return;
     let active = true;
     setLoading(true);
-    api.indexHistory(code, months, false)
+    readCached(
+      `mobile:index-history:${code}:${months}`,
+      5 * 60 * 1000,
+      () => api.indexHistory(code, months, false)
+    )
       .then((value) => {
         if (!active) return;
         setHistory(value);

@@ -22,15 +22,15 @@ pub enum FundTableColumn {
 
 impl FundTableColumn {
     pub const ALL: [Self; 12] = [
-        Self::Code,
         Self::Name,
+        Self::EstimateRate,
         Self::Value,
+        Self::DayProfit,
         Self::Profit,
         Self::ProfitRate,
-        Self::EstimateRate,
-        Self::DayProfit,
         Self::NavRate,
         Self::EstimateTime,
+        Self::Code,
         Self::Nav,
         Self::NavDate,
         Self::Estimate,
@@ -357,7 +357,20 @@ mod tests {
     fn defaults_to_compact_columns_and_hides_by_id() {
         let mut board = Board::default();
         assert_eq!(board.fund_columns(), FundTableColumn::ALL);
-        assert_eq!(board.visible_fund_columns(), FundTableColumn::ALL[..9]);
+        assert_eq!(
+            board.visible_fund_columns(),
+            vec![
+                FundTableColumn::Name,
+                FundTableColumn::EstimateRate,
+                FundTableColumn::Value,
+                FundTableColumn::DayProfit,
+                FundTableColumn::Profit,
+                FundTableColumn::ProfitRate,
+                FundTableColumn::NavRate,
+                FundTableColumn::EstimateTime,
+                FundTableColumn::Code,
+            ]
+        );
         let mut reordered = board.visible_fund_columns();
         reordered.swap(0, 1);
         assert!(board.reorder_visible_fund_columns(&reordered));
@@ -372,7 +385,7 @@ mod tests {
         );
         assert_eq!(
             board.visible_fund_columns(),
-            vec![FundTableColumn::Code, FundTableColumn::Name]
+            vec![FundTableColumn::Name, FundTableColumn::Code]
         );
         assert!(board
             .hidden_fund_column_ids
@@ -389,16 +402,77 @@ mod tests {
                 .into_iter()
                 .collect(),
         );
-        assert!(board.reorder_visible_fund_columns(&[FundTableColumn::Name, FundTableColumn::Code]));
+        assert!(board.reorder_visible_fund_columns(&[FundTableColumn::Code, FundTableColumn::Name]));
         assert_eq!(
             board.visible_fund_columns(),
-            vec![FundTableColumn::Name, FundTableColumn::Code]
+            vec![FundTableColumn::Code, FundTableColumn::Name]
         );
         let full = board.fund_columns();
-        assert_eq!(full[0], FundTableColumn::Name);
-        assert_eq!(full[1], FundTableColumn::Code);
+        assert_eq!(full[0], FundTableColumn::Code);
+        assert_eq!(full[1], FundTableColumn::EstimateRate);
         assert_eq!(full[2], FundTableColumn::Value);
-        assert!(!board.reorder_visible_fund_columns(&[FundTableColumn::Name]));
+        assert_eq!(full[8], FundTableColumn::Name);
+        assert!(!board.reorder_visible_fund_columns(&[FundTableColumn::Code]));
+    }
+
+    #[test]
+    fn reorders_mobile_plan_after_visibility_is_saved() {
+        let mut board = Board::default();
+        let visible = [
+            FundTableColumn::Name,
+            FundTableColumn::EstimateRate,
+            FundTableColumn::Value,
+            FundTableColumn::DayProfit,
+            FundTableColumn::Profit,
+            FundTableColumn::ProfitRate,
+            FundTableColumn::NavRate,
+            FundTableColumn::EstimateTime,
+        ];
+        board.set_visible_fund_columns(&visible.into_iter().collect());
+        assert!(board.reorder_visible_fund_columns(&[
+            FundTableColumn::Name,
+            FundTableColumn::Value,
+            FundTableColumn::EstimateRate,
+            FundTableColumn::DayProfit,
+            FundTableColumn::Profit,
+            FundTableColumn::ProfitRate,
+            FundTableColumn::NavRate,
+            FundTableColumn::EstimateTime,
+        ]));
+        assert_eq!(
+            board.visible_fund_columns(),
+            vec![
+                FundTableColumn::Name,
+                FundTableColumn::Value,
+                FundTableColumn::EstimateRate,
+                FundTableColumn::DayProfit,
+                FundTableColumn::Profit,
+                FundTableColumn::ProfitRate,
+                FundTableColumn::NavRate,
+                FundTableColumn::EstimateTime,
+            ]
+        );
+    }
+
+    #[test]
+    fn recommended_default_puts_change_and_value_before_secondary_metrics() {
+        assert_eq!(
+            FundTableColumn::ALL,
+            [
+                FundTableColumn::Name,
+                FundTableColumn::EstimateRate,
+                FundTableColumn::Value,
+                FundTableColumn::DayProfit,
+                FundTableColumn::Profit,
+                FundTableColumn::ProfitRate,
+                FundTableColumn::NavRate,
+                FundTableColumn::EstimateTime,
+                FundTableColumn::Code,
+                FundTableColumn::Nav,
+                FundTableColumn::NavDate,
+                FundTableColumn::Estimate,
+            ]
+        );
     }
 
     #[test]

@@ -21,6 +21,13 @@ The web account service additionally uses `argon2` (MIT OR Apache-2.0), `hmac` (
 
 No GPL-only dependency was identified in the locked dependency graph on 2026-11-27. `r-efi` is offered under MIT OR Apache-2.0 OR LGPL-2.1-or-later; this project relies on the permissive options.
 
+The Android frontend hot-update channel uses:
+
+| Component | License | Project |
+| --- | --- | --- |
+| tauri-plugin-hotswap | MIT OR Apache-2.0 | https://github.com/denniskribl/tauri-plugin-hotswap |
+| minisign-verify | MIT | https://github.com/jedisct1/rust-minisign-verify |
+
 The temperature-card video export adds the following multimedia dependencies:
 
 | Component | License | Project |

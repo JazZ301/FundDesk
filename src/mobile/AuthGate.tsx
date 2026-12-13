@@ -1,33 +1,28 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, authApi, type AuthPayload, type SyncStatus } from "../api";
 import { AuthContext } from "./auth";
-import { readCachedUser, writeCachedUser } from "./cache";
+import { clearAllMobileCaches } from "./cache";
 import MobileApp from "./MobileApp";
 import AuthScreen from "./screens/AuthScreen";
 import ChangePasswordScreen from "./screens/ChangePasswordScreen";
 import { Icon, Page, Spinner } from "./ui";
 
-const EMPTY_SYNC: SyncStatus = {
-  version: 0,
-  syncedAt: null,
-  syncedAtUnix: null,
-  dirty: false,
-  funds: 0,
-  bytes: 0,
-  snapshotCount: 0
-};
-
 export default function AuthGate() {
   const [payload, setPayload] = useState<AuthPayload | null>(null);
   const [loading, setLoading] = useState(true);
-  const [offline, setOffline] = useState(false);
   const [error, setError] = useState("");
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [offline, setOffline] = useState(() =>
+    typeof navigator !== "undefined" ? !navigator.onLine : false
+  );
 
   const accept = useCallback((next: AuthPayload) => {
     setPayload(next);
-    setOffline(false);
     setError("");
-    writeCachedUser(next.user);
+  }, []);
+
+  const clearLocalAccountData = useCallback(() => {
+    clearAllMobileCaches();
   }, []);
 
   const load = useCallback(async () => {
@@ -38,30 +33,16 @@ export default function AuthGate() {
       const status = reason instanceof ApiError ? reason.status : 0;
       const message = reason instanceof Error ? reason.message : "账号状态读取失败。";
       if (status === 401 || status === 403) {
+        clearLocalAccountData();
         setPayload(null);
-        setOffline(false);
-        writeCachedUser(null);
         setError(status === 403 ? message : "");
-      } else if (status === 0 || status >= 500) {
-        const cached = readCachedUser();
-        if (cached) {
-          setPayload({
-            user: cached,
-            sync: EMPTY_SYNC,
-            mustChangePassword: false
-          });
-          setOffline(true);
-          setError("");
-        } else {
-          setError(message);
-        }
       } else {
         setError(message);
       }
     } finally {
       setLoading(false);
     }
-  }, [accept]);
+  }, [accept, clearLocalAccountData]);
 
   useEffect(() => {
     void load();
@@ -70,9 +51,8 @@ export default function AuthGate() {
   useEffect(() => {
     const unauthorized = (event: Event) => {
       const message = (event as CustomEvent<{ message?: string }>).detail?.message;
+      clearLocalAccountData();
       setPayload(null);
-      setOffline(false);
-      writeCachedUser(null);
       setError(message ?? "");
     };
     const passwordChange = () => {
@@ -84,7 +64,21 @@ export default function AuthGate() {
       window.removeEventListener("funddesk:unauthorized", unauthorized);
       window.removeEventListener("funddesk:password-change", passwordChange);
     };
-  }, [load]);
+  }, [clearLocalAccountData, load]);
+
+  useEffect(() => {
+    const online = () => {
+      setOffline(false);
+      if (!payload) void load();
+    };
+    const handleOffline = () => setOffline(true);
+    window.addEventListener("online", online);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", online);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, [load, payload]);
 
   const refresh = useCallback(async () => {
     if (!payload) return;
@@ -103,15 +97,14 @@ export default function AuthGate() {
   }, []);
 
   const signOut = useCallback(async () => {
+    clearLocalAccountData();
     try {
       await authApi.logout();
     } catch {
       // 会话可能已过期，仍然回到登录页。
     }
     setPayload(null);
-    setOffline(false);
-    writeCachedUser(null);
-  }, []);
+  }, [clearLocalAccountData]);
 
   if (loading) {
     return (
@@ -149,7 +142,9 @@ export default function AuthGate() {
         user: payload.user,
         sync: payload.sync,
         offline,
+        syncBusy,
         payload,
+        setSyncBusy,
         refresh,
         setSync,
         markDirty,

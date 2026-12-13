@@ -177,7 +177,26 @@ pub fn save_restore_point(storage: &BoardStorage, current: &Board) -> std::io::R
     let temp = point.with_extension("json.tmp");
     fs::write(&temp, data)?;
     fs::rename(&temp, &point)?;
+    prune_restore_points(storage, 20);
     Ok(point)
+}
+
+fn prune_restore_points(storage: &BoardStorage, keep: usize) {
+    let Ok(entries) = fs::read_dir(storage.restore_directory()) else {
+        return;
+    };
+    let mut points = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .collect::<Vec<_>>();
+    points.sort_by(|left, right| right.file_name().cmp(&left.file_name()));
+    for path in points.into_iter().skip(keep) {
+        let _ = fs::remove_file(path);
+    }
 }
 
 /// True when the board has data the user would miss after a restore:
@@ -332,6 +351,30 @@ mod tests {
             .expect("populated board should keep a restore point");
         assert!(point.exists());
         assert!(board_has_data(&restore_point_for(&point).unwrap()));
+        std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn keeps_only_recent_restore_points() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-restore-retention-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let storage = BoardStorage::new(&directory);
+        for _ in 0..25 {
+            save_restore_point(&storage, &board()).unwrap();
+        }
+        let count = std::fs::read_dir(storage.restore_directory())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .is_some_and(|extension| extension == "json")
+            })
+            .count();
+        assert_eq!(count, 20);
         std::fs::remove_dir_all(&directory).ok();
     }
 }

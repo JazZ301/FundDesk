@@ -1,11 +1,22 @@
 import { listen } from "@tauri-apps/api/event";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState
+} from "react";
+import {
+  ApiError,
   api,
   authApi,
   formatError,
   isNative,
   type BoardView,
+  type IndexQuote,
   type IndexRefresh,
   type SyncStatus
 } from "../api";
@@ -16,7 +27,7 @@ import {
   type TabId
 } from "./context";
 import { useOptionalAuth } from "./auth";
-import { Icon, Page, Spinner } from "./ui";
+import { Banner, BottomSheet, Button, Icon, Page, Spinner } from "./ui";
 import DashboardScreen from "./screens/Dashboard";
 import MeScreen from "./screens/Me";
 import {
@@ -27,15 +38,27 @@ import {
   DisclaimerScreen,
   GuideScreen,
   ImportScreen,
-  SupportScreen
+  SupportScreen,
+  VersionNotesScreen
 } from "./screens/DataPages";
 import {
+  DRAFT_CLEARED_EVENT,
   cacheScope,
+  clearDraft,
+  readDraft,
   readMobileCache,
   writeDraft,
   writeMobileCache
 } from "./cache";
 import { MOBILE_MIN_REFRESH_GAP_MS, MOBILE_REFRESH_SECONDS } from "./config";
+import {
+  applyMobileTheme,
+  normalizeMobileTheme,
+  readStoredMobileTheme,
+  resolveMobileTheme,
+  storeMobileTheme
+} from "./theme";
+import { useNativeUpdate } from "./nativeUpdate";
 import "./mobile.css";
 
 const FundDetailScreen = lazy(() => import("./screens/FundDetail"));
@@ -46,9 +69,6 @@ const IndexDetailScreen = lazy(() =>
 const FuturesScreen = lazy(() => import("./screens/Futures"));
 const RedIndexScreen = lazy(() =>
   import("./screens/RedTemperature").then((module) => ({ default: module.RedIndexScreen }))
-);
-const TemperatureScreen = lazy(() =>
-  import("./screens/RedTemperature").then((module) => ({ default: module.TemperatureScreen }))
 );
 const StockScreen = lazy(() =>
   import("./screens/Tools").then((module) => ({ default: module.StockScreen }))
@@ -70,11 +90,36 @@ const EMPTY_INDICES: IndexRefresh = {
   incomplete: false
 };
 
+const ASIAN_INDEX_CODES = ["jpN225", "krKS11"] as const;
+
+function mergeAsianIndices(previous: IndexQuote[], incoming: IndexQuote[]): IndexQuote[] {
+  const merged: IndexQuote[] = [];
+  for (const code of ASIAN_INDEX_CODES) {
+    const quote = incoming.find((item) => item.index === code)
+      ?? previous.find((item) => item.index === code);
+    if (quote) merged.push(quote);
+  }
+  return merged;
+}
+
 function syncEpoch(sync: SyncStatus | null | undefined): number {
   if (sync?.syncedAtUnix) return sync.syncedAtUnix * 1000;
   if (!sync?.syncedAt) return 0;
   const parsed = Date.parse(sync.syncedAt.replace(" ", "T"));
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+type DraftRecovery = {
+  text: string;
+  version: number;
+  savedAt: number;
+  currentVersion: number;
+};
+
+function formatDraftTime(value: number): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "时间未知";
+  return date.toLocaleString("zh-CN", { hour12: false });
 }
 
 const TABS: { id: TabId; label: string; icon: string }[] = [
@@ -84,6 +129,27 @@ const TABS: { id: TabId; label: string; icon: string }[] = [
   { id: "me", label: "我的", icon: "me" }
 ];
 
+function routeKey(route: Route): string {
+  switch (route.kind) {
+    case "tab":
+      return `tab:${route.tab}`;
+    case "fund":
+      return `fund:${route.code}`;
+    case "stock":
+      return `stock:${route.symbol}`;
+    case "index":
+      return `index:${route.code}`;
+    case "red-index":
+      return `red-index:${route.selected ?? ""}`;
+    case "add-fund":
+      return `add-fund:${route.group ?? ""}`;
+    case "holding":
+      return `holding:${route.code}`;
+    default:
+      return route.kind;
+  }
+}
+
 function storedTab(): TabId {
   const value = localStorage.getItem("funddesk.mobile.tab");
   return value === "market" || value === "futures" || value === "me" ? value : "dashboard";
@@ -92,11 +158,13 @@ function storedTab(): TabId {
 function TabBar({
   active,
   onChange,
-  refreshing
+  refreshing,
+  syncAttention
 }: {
   active: TabId;
   onChange: (tab: TabId) => void;
   refreshing: boolean;
+  syncAttention: boolean;
 }) {
   return (
     <nav className="m-tabbar" aria-label="主要导航">
@@ -106,11 +174,13 @@ function TabBar({
           key={tab.id}
           className={`m-tab ${active === tab.id ? "active" : ""}`}
           aria-current={active === tab.id ? "page" : undefined}
+          aria-label={tab.id === "me" && syncAttention ? `${tab.label}，有未同步修改` : undefined}
           onClick={() => onChange(tab.id)}
         >
           <span className="m-tab-icon">
             <Icon name={tab.icon} size={22} />
             {tab.id === "dashboard" && refreshing && <i className="m-tab-pulse" />}
+            {tab.id === "me" && syncAttention && <i className="m-tab-dot" />}
           </span>
           <span>{tab.label}</span>
         </button>
@@ -136,7 +206,10 @@ export default function MobileApp() {
   const [cachedSnapshot] = useState(() => readMobileCache(scope));
   const [board, setBoard] = useState<BoardView | null>(cachedSnapshot?.board ?? null);
   const [indices, setIndices] = useState<IndexRefresh>(cachedSnapshot?.indices ?? EMPTY_INDICES);
+  const [asianIndices, setAsianIndices] = useState<IndexQuote[]>(cachedSnapshot?.asianIndices ?? []);
+  const asianIndicesRef = useRef<IndexQuote[]>(asianIndices);
   const [loading, setLoading] = useState(!cachedSnapshot?.board);
+  const [bootstrapped, setBootstrapped] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [toastText, setToastText] = useState("");
@@ -146,15 +219,28 @@ export default function MobileApp() {
   const [routes, setRoutes] = useState<Route[]>([
     { kind: "tab", tab: storedTab() }
   ]);
+  const [draftRecovery, setDraftRecovery] = useState<DraftRecovery | null>(null);
+  const [draftSheetOpen, setDraftSheetOpen] = useState(false);
+  const [recoveringDraft, setRecoveringDraft] = useState(false);
+  const [syncNoticeVersion, setSyncNoticeVersion] = useState(0);
+  const [syncReminderDismissed, setSyncReminderDismissed] = useState(false);
+  const nativeUpdate = useNativeUpdate(Boolean(board) && !loading);
   const routesRef = useRef(routes);
   const refreshBusy = useRef(false);
   const lastAttemptAt = useRef(cachedSnapshot?.syncedAt ?? 0);
   const toastTimer = useRef<number | undefined>(undefined);
   const draftTimer = useRef<number | undefined>(undefined);
+  const draftChecked = useRef(false);
+  const scrollPositions = useRef<Map<string, number>>(new Map());
+  const activeRouteKey = useRef(routeKey(routes[0]));
 
   useEffect(() => {
     routesRef.current = routes;
   }, [routes]);
+
+  useEffect(() => {
+    asianIndicesRef.current = asianIndices;
+  }, [asianIndices]);
 
   const updateBoard = useCallback((next: BoardView) => {
     setBoard(next);
@@ -166,11 +252,26 @@ export default function MobileApp() {
     toastTimer.current = window.setTimeout(() => setToastText(""), 2600);
   }, []);
 
+  useEffect(() => {
+    const onSynced = (event: Event) => {
+      const version = (event as CustomEvent<{ version?: number }>).detail?.version;
+      if (Number.isFinite(version)) setSyncNoticeVersion(Number(version));
+    };
+    window.addEventListener("funddesk:synced", onSynced);
+    return () => window.removeEventListener("funddesk:synced", onSynced);
+  }, []);
+
+  const rememberScroll = useCallback(() => {
+    const scroller = document.querySelector<HTMLElement>(".m-route .m-scroll");
+    if (scroller) scrollPositions.current.set(activeRouteKey.current, scroller.scrollTop);
+  }, []);
+
   const push = useCallback((route: Route) => {
+    rememberScroll();
     const next = [...routesRef.current, route];
     setRoutes(next);
     window.history.pushState({ funddeskDepth: next.length }, "");
-  }, []);
+  }, [rememberScroll]);
 
   const back = useCallback(() => {
     if (routesRef.current.length > 1) window.history.back();
@@ -197,15 +298,26 @@ export default function MobileApp() {
       const latest = await api.bootstrap();
       setBoard(latest.board);
       setError("");
-      const latestIndices = await api.indices(false);
+      const [latestIndices, asianQuotes] = await Promise.all([
+        api.indices(false),
+        api.asianIndices().catch(() => null)
+      ]);
       if (latestIndices) setIndices(latestIndices);
+      const latestAsian = asianQuotes && asianQuotes.length > 0
+        ? mergeAsianIndices(asianIndicesRef.current, asianQuotes)
+        : null;
+      if (latestAsian) {
+        asianIndicesRef.current = latestAsian;
+        setAsianIndices(latestAsian);
+      }
       const syncedAt = syncEpoch(auth?.sync);
       writeMobileCache(
         scope,
         latest.board,
         latestIndices ?? null,
         Number.isFinite(syncedAt) ? syncedAt : 0,
-        auth?.sync.version ?? 0
+        auth?.sync.version ?? 0,
+        latestAsian ?? undefined
       );
     } catch (reason) {
       setError(formatError(reason));
@@ -218,12 +330,13 @@ export default function MobileApp() {
   useEffect(() => {
     window.history.replaceState({ funddeskDepth: routesRef.current.length }, "");
     const onPopState = (event: PopStateEvent) => {
+      rememberScroll();
       const depth = Number(event.state?.funddeskDepth ?? 1);
       setRoutes((current) => current.slice(0, Math.max(1, Math.min(current.length, depth))));
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+  }, [rememberScroll]);
 
   useEffect(() => {
     let active = true;
@@ -237,7 +350,10 @@ export default function MobileApp() {
       } catch (reason) {
         if (active) setError(formatError(reason));
       } finally {
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+          setBootstrapped(true);
+        }
       }
       if (!active) return;
       if (isNative) {
@@ -270,16 +386,16 @@ export default function MobileApp() {
     return () => media.removeEventListener("change", update);
   }, []);
 
-  const effectiveTheme = board?.settings.theme === "dark"
-    || (board?.settings.theme !== "light" && systemDark)
-    ? "dark"
-    : "light";
+  const themeSetting = board?.settings.theme ?? readStoredMobileTheme();
+  const effectiveTheme = resolveMobileTheme(themeSetting, systemDark);
 
   useEffect(() => {
-    document.documentElement.dataset.theme = effectiveTheme;
-    document.documentElement.style.colorScheme = effectiveTheme;
-    document.body.classList.add("funddesk-mobile");
+    applyMobileTheme(effectiveTheme);
   }, [effectiveTheme]);
+
+  useEffect(() => {
+    if (board?.settings.theme) storeMobileTheme(normalizeMobileTheme(board.settings.theme));
+  }, [board?.settings.theme]);
 
   useEffect(() => {
     const interval = MOBILE_REFRESH_SECONDS * 1000;
@@ -304,14 +420,16 @@ export default function MobileApp() {
       board,
       indices,
       Number.isFinite(syncedAt) ? syncedAt : 0,
-      auth?.sync.version ?? 0
+      auth?.sync.version ?? 0,
+      asianIndices
     );
-  }, [auth?.sync.syncedAt, auth?.sync.syncedAtUnix, auth?.sync.version, board, indices, scope]);
+  }, [auth?.sync.syncedAt, auth?.sync.syncedAtUnix, auth?.sync.version, board, indices, asianIndices, scope]);
 
   useEffect(() => {
     if (isNative || !auth?.user.id) return;
     const schedule = () => {
       auth.markDirty();
+      setSyncReminderDismissed(false);
       window.clearTimeout(draftTimer.current);
       draftTimer.current = window.setTimeout(() => {
         void authApi.syncDraft()
@@ -334,6 +452,109 @@ export default function MobileApp() {
     };
   }, [auth?.user.id]);
 
+  useEffect(() => {
+    const onDraftCleared = () => {
+      setDraftRecovery(null);
+      setDraftSheetOpen(false);
+    };
+    window.addEventListener(DRAFT_CLEARED_EVENT, onDraftCleared);
+    return () => window.removeEventListener(DRAFT_CLEARED_EVENT, onDraftCleared);
+  }, []);
+
+  useEffect(() => {
+    if (isNative || draftChecked.current || !bootstrapped || !auth?.user.id || !board) return;
+    const draft = readDraft(auth.user.id);
+    if (!draft) {
+      draftChecked.current = true;
+      return;
+    }
+    draftChecked.current = true;
+    let cancelled = false;
+    void authApi.syncDraft()
+      .then((current) => {
+        if (cancelled) return;
+        if (current.text === draft.text) {
+          clearDraft(auth.user.id);
+          return;
+        }
+        if (current.dirty) {
+          // 服务端工作区本身还有未同步修改，说明它比草稿新；草稿只是旧快照，直接丢弃。
+          clearDraft(auth.user.id);
+          return;
+        }
+        setDraftRecovery({
+          text: draft.text,
+          version: draft.version,
+          savedAt: draft.savedAt,
+          currentVersion: current.version
+        });
+        setDraftSheetOpen(true);
+      })
+      .catch(() => {
+        if (!cancelled) draftChecked.current = false;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [auth?.user.id, board, bootstrapped]);
+
+  const restoreDraft = useCallback(async () => {
+    if (!auth || !draftRecovery || recoveringDraft) return;
+    setRecoveringDraft(true);
+    try {
+      const restore = (force: boolean) => authApi.syncRestore(
+        draftRecovery.text,
+        draftRecovery.currentVersion,
+        force
+      );
+      let result;
+      try {
+        result = await restore(false);
+      } catch (reason) {
+        if (!(reason instanceof ApiError) || reason.status !== 409) throw reason;
+        if (!window.confirm("云端已有更新。恢复草稿会覆盖当前工作区，云端备份仍保留。确定继续吗？")) {
+          return;
+        }
+        result = await restore(true);
+      }
+      updateBoard(result.board);
+      auth.setSync(result.sync);
+      clearDraft(auth.user.id);
+      setDraftRecovery(null);
+      setDraftSheetOpen(false);
+      setSyncReminderDismissed(false);
+      toast("已恢复本机草稿，请同步到云端");
+    } catch (reason) {
+      toast(formatError(reason));
+    } finally {
+      setRecoveringDraft(false);
+    }
+  }, [auth, draftRecovery, recoveringDraft, toast, updateBoard]);
+
+  const discardDraft = useCallback(() => {
+    if (!auth) return;
+    clearDraft(auth.user.id);
+    setDraftRecovery(null);
+    setDraftSheetOpen(false);
+    toast("已放弃本机草稿");
+  }, [auth, toast]);
+
+  const dismissSyncReminder = useCallback(() => {
+    setSyncReminderDismissed(true);
+  }, []);
+
+  const showSyncReminder = useCallback(() => {
+    setSyncReminderDismissed(false);
+  }, []);
+
+  const openDraftRecovery = useCallback(() => {
+    setDraftSheetOpen(true);
+  }, []);
+
+  useEffect(() => {
+    setSyncReminderDismissed(false);
+  }, [auth?.user.id]);
+
   useEffect(() => () => {
     window.clearTimeout(toastTimer.current);
     window.clearTimeout(draftTimer.current);
@@ -341,12 +562,42 @@ export default function MobileApp() {
 
   const current = routes[routes.length - 1] ?? { kind: "tab", tab: "dashboard" } as Route;
   const tab = current.kind === "tab" ? current.tab : null;
+  const currentRouteKey = routeKey(current);
+
+  useLayoutEffect(() => {
+    activeRouteKey.current = currentRouteKey;
+    const target = scrollPositions.current.get(currentRouteKey) ?? 0;
+    if (target <= 0) return;
+    let cancelled = false;
+    let frames = 0;
+    const apply = () => {
+      if (cancelled) return;
+      const scroller = document.querySelector<HTMLElement>(".m-route .m-scroll");
+      if (scroller) {
+        scroller.scrollTop = target;
+        if (Math.abs(scroller.scrollTop - target) <= 1) return;
+      }
+      frames += 1;
+      if (frames < 40) window.requestAnimationFrame(apply);
+    };
+    window.requestAnimationFrame(apply);
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      const scroller = document.querySelector<HTMLElement>(".m-route .m-scroll");
+      if (scroller) scroller.scrollTop = target;
+    }, 360);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [currentRouteKey]);
 
   const context = useMemo<MobileContextValue | null>(() => {
     if (!board) return null;
     return {
       board,
       indices,
+      asianIndices,
       loading,
       refreshing,
       error,
@@ -355,11 +606,19 @@ export default function MobileApp() {
       push,
       back,
       selectTab,
-      toast
+      toast,
+      syncNoticeVersion,
+      syncReminderDismissed,
+      dismissSyncReminder,
+      showSyncReminder,
+      draftRecoveryPending: Boolean(draftRecovery),
+      openDraftRecovery,
+      nativeUpdate
     };
   }, [
     board,
     indices,
+    asianIndices,
     loading,
     refreshing,
     error,
@@ -368,7 +627,14 @@ export default function MobileApp() {
     push,
     back,
     selectTab,
-    toast
+    toast,
+    syncNoticeVersion,
+    syncReminderDismissed,
+    dismissSyncReminder,
+    showSyncReminder,
+    draftRecovery,
+    openDraftRecovery,
+    nativeUpdate
   ]);
 
   if (loading && !board) {
@@ -381,7 +647,7 @@ export default function MobileApp() {
         <div className="m-fatal-card">
           <Icon name="warning" size={30} />
           <h1>看板暂时无法打开</h1>
-          <p>{error || "没有取得本地数据，请稍后重试。"}</p>
+          <p>{error || (isNative ? "没有取得本机数据，请稍后重试。" : "没有取得账号数据，请稍后重试。")}</p>
           <button
             type="button"
             className="m-button primary"
@@ -404,8 +670,6 @@ export default function MobileApp() {
         return <IndexDetailScreen code={current.code} />;
       case "red-index":
         return <RedIndexScreen selected={current.selected} />;
-      case "temperature":
-        return <TemperatureScreen code={current.code} />;
       case "table":
         return <TableScreen />;
       case "add-fund":
@@ -420,6 +684,8 @@ export default function MobileApp() {
         return <AppearanceScreen />;
       case "about":
         return <AboutScreen />;
+      case "version-notes":
+        return <VersionNotesScreen />;
       case "disclaimer":
         return <DisclaimerScreen />;
       case "community":
@@ -442,17 +708,36 @@ export default function MobileApp() {
     }
   })();
 
+  const showSyncBanner = Boolean(auth && !isNative && draftRecovery);
+  const syncAttention = Boolean(auth && !isNative && (draftRecovery || auth.sync.dirty || auth.sync.version === 0));
+
   return (
     <MobileContext.Provider value={context}>
       <div className={`m-app ${tab ? "with-tabbar" : ""}`}>
-        {error && (
-          <div className="m-global-error">
-            <Icon name="warning" size={16} />
-            <span>{error}</span>
-            <button type="button" onClick={() => void refresh()}>重试</button>
-            <button type="button" aria-label="关闭提示" onClick={() => setError("")}>
-              <Icon name="close" size={15} />
-            </button>
+        {(error || showSyncBanner) && (
+          <div className="m-global-stack">
+            {error && (
+              <div className="m-global-error">
+                <Icon name="warning" size={16} />
+                <span>{error}</span>
+                <button type="button" onClick={() => void refresh()}>重试</button>
+                <button type="button" aria-label="关闭提示" onClick={() => setError("")}>
+                  <Icon name="close" size={15} />
+                </button>
+              </div>
+            )}
+            {showSyncBanner && (
+              <div className="m-global-sync" role="status">
+                <Icon name="warning" size={16} />
+                <span>本机有未同步草稿待处理</span>
+                <button
+                  type="button"
+                  onClick={openDraftRecovery}
+                >
+                  处理
+                </button>
+              </div>
+            )}
           </div>
         )}
         <main className="m-route" key={`${current.kind}-${routes.length}`}>
@@ -460,8 +745,37 @@ export default function MobileApp() {
             {routeContent}
           </Suspense>
         </main>
-        {tab && <TabBar active={tab} onChange={selectTab} refreshing={refreshing} />}
+        {tab && (
+          <TabBar
+            active={tab}
+            onChange={selectTab}
+            refreshing={refreshing}
+            syncAttention={syncAttention}
+          />
+        )}
         {toastText && <div className="m-toast" role="status">{toastText}</div>}
+        <BottomSheet
+          open={draftSheetOpen && Boolean(draftRecovery)}
+          onClose={() => setDraftSheetOpen(false)}
+          title="发现本机未同步草稿"
+          subtitle={draftRecovery ? `保存于 ${formatDraftTime(draftRecovery.savedAt)}` : undefined}
+        >
+          {draftRecovery && (
+            <>
+              <Banner tone="warn">
+                {draftRecovery.version < draftRecovery.currentVersion
+                  ? `本机草稿基于云端版本 ${draftRecovery.version}，当前云端已到版本 ${draftRecovery.currentVersion}。恢复会用草稿覆盖当前工作区，云端备份仍保留。`
+                  : "本机草稿尚未写入云端。恢复后会回到当前工作区，仍需点击「同步到云端」才会生成云端版本。"}
+              </Banner>
+              <div className="m-button-row">
+                <Button onClick={discardDraft}>放弃草稿</Button>
+                <Button variant="primary" disabled={recoveringDraft} onClick={() => void restoreDraft()}>
+                  {recoveringDraft ? "正在恢复…" : "恢复草稿"}
+                </Button>
+              </div>
+            </>
+          )}
+        </BottomSheet>
       </div>
     </MobileContext.Provider>
   );

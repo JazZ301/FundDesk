@@ -5,6 +5,7 @@
   "platforms": ["android", "iOS"],
   "windows": ["main"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "hotswap:default"
   ]
 }

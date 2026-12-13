@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
-import type { BoardView, IndexRefresh } from "../api";
+import type { BoardView, IndexQuote, IndexRefresh } from "../api";
+import type { NativeUpdateController } from "./nativeUpdate";
 
 export type TabId = "dashboard" | "market" | "futures" | "me";
 
@@ -9,7 +10,6 @@ export type Route =
   | { kind: "stock"; symbol: string; title: string }
   | { kind: "index"; code: string }
   | { kind: "red-index"; selected?: string }
-  | { kind: "temperature"; code: string }
   | { kind: "table" }
   | { kind: "add-fund"; group?: "macd" | "red" }
   | { kind: "holding"; code: string }
@@ -17,6 +17,7 @@ export type Route =
   | { kind: "import" }
   | { kind: "appearance" }
   | { kind: "about" }
+  | { kind: "version-notes" }
   | { kind: "disclaimer" }
   | { kind: "community" }
   | { kind: "support" }
@@ -25,6 +26,7 @@ export type Route =
 export type MobileContextValue = {
   board: BoardView;
   indices: IndexRefresh;
+  asianIndices: IndexQuote[];
   loading: boolean;
   refreshing: boolean;
   error: string;
@@ -34,6 +36,13 @@ export type MobileContextValue = {
   back: () => void;
   selectTab: (tab: TabId) => void;
   toast: (message: string) => void;
+  syncNoticeVersion: number;
+  syncReminderDismissed: boolean;
+  dismissSyncReminder: () => void;
+  showSyncReminder: () => void;
+  draftRecoveryPending: boolean;
+  openDraftRecovery: () => void;
+  nativeUpdate?: NativeUpdateController;
 };
 
 export const MobileContext = createContext<MobileContextValue | null>(null);

@@ -8,35 +8,28 @@ import {
   type TemperatureReading,
   type TemperatureVideoCard
 } from "./api";
+import {
+  TEMPERATURE_TEMPLATES,
+  pickTemperatureTemplate,
+  temperatureBand,
+  temperatureCardImageData,
+  temperatureTemplateName,
+  paintTemperatureCard,
+  type TemperatureTemplateId
+} from "./temperatureCardPoster";
+import { buildTemperatureBatchManifest, temperatureCaption } from "./releaseManifest";
 
 type FundIdentity = Pick<FundRow, "code" | "name">;
 type CardEntry = TemperatureCard | { error: string };
 type ExportMode = "cover" | "video";
 
-const WIDTH = 1080;
-const HEIGHT = 1920;
 const DEFAULT_PAGE_SECONDS = 5;
 const MIN_PAGE_SECONDS = 1;
 const MAX_PAGE_SECONDS = 60;
-const bands = [
-  { start: 0, color: "#60e89a", label: "按计划定投" },
-  { start: 30, color: "#ffd16d", label: "常规观察" },
-  { start: 70, color: "#ff8178", label: "减少定投" },
-  { start: 90, color: "#ff4c55", label: "暂停定投" }
-];
-
-function bandFor(value: number) {
-  return bands.reduce((current, band) => band.start <= value ? band : current);
-}
-
-function percent(value: number) {
-  const rounded = Math.round(value * 100) / 100;
-  return `${rounded > 0 ? "+" : rounded < 0 ? "−" : ""}${Math.abs(rounded).toFixed(2)}%`;
-}
 
 function script(fund: FundIdentity, reading: TemperatureReading) {
   const { temperature, navDay, rate, fromHigh } = reading;
-  const action = bandFor(temperature).label;
+  const action = temperatureBand(temperature).label;
   const movement = rate === 0 ? "持平" : `${rate > 0 ? "上涨" : "下跌"} ${Math.abs(rate).toFixed(2)}%`;
   const high = fromHigh === 0 ? "位于近一年区间高点" : `距区间高点还有 ${Math.abs(fromHigh).toFixed(2)}%`;
   return [
@@ -45,78 +38,6 @@ function script(fund: FundIdentity, reading: TemperatureReading) {
     `当日净值${movement}，${high}。`,
     `温度取近 250 个交易日复权净值区间的位置。数据来源：${reading.source}。仅作个人定投观察记录。`
   ].join("\n");
-}
-
-function paint(canvas: HTMLCanvasElement, fund: FundIdentity, reading: TemperatureReading) {
-  canvas.width = WIDTH;
-  canvas.height = HEIGHT;
-  const ctx = canvas.getContext("2d", { alpha: false });
-  if (!ctx) throw new Error("无法绘制温度卡");
-  const { temperature, navDay, rate, fromHigh, source } = reading;
-  const band = bandFor(temperature);
-  const x = 96;
-  const right = 930;
-  const chartWidth = right - x;
-  const white = "#fff5df";
-  const secondary = "#b7c5dc";
-  const bg = ctx.createRadialGradient(500, 624, 0, 500, 624, 1300);
-  bg.addColorStop(0, "#142747");
-  bg.addColorStop(1, "#050c1d");
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, WIDTH, HEIGHT);
-
-  const text = (value: string, left: number, baseline: number, size: number, weight = 500, color = white, maxWidth = chartWidth) => {
-    ctx.font = `${weight} ${size}px "PingFang SC", "Microsoft YaHei", sans-serif`;
-    ctx.textBaseline = "alphabetic";
-    ctx.fillStyle = color;
-    ctx.fillText(value, left, baseline, maxWidth);
-  };
-
-  text(`净值日  ${navDay}`, x, 214, 40, 600, secondary);
-  text("红利低波", x, 375, 122, 800);
-  text("定投温度", x, 512, 122, 800);
-  const characters = Array.from(fund.name);
-  const split = characters.length > 22 ? Math.ceil(characters.length / 2) : characters.length;
-  text(characters.slice(0, split).join(""), x, 609, 52, 700);
-  const wrapped = split < characters.length;
-  if (wrapped) text(characters.slice(split).join(""), x, 666, 52, 700);
-  text(`${temperature}°`, x, 947, 206, 800, band.color, 485);
-  text(band.label, 580, 919, 68, 750, band.color, 350);
-
-  const marker = x + chartWidth * temperature / 100;
-  ctx.beginPath();
-  ctx.moveTo(marker - 17, 978);
-  ctx.lineTo(marker + 17, 978);
-  ctx.lineTo(marker, 1006);
-  ctx.closePath();
-  ctx.fillStyle = white;
-  ctx.fill();
-
-  bands.forEach(({ start, color }, index) => {
-    const end = bands[index + 1]?.start ?? 100;
-    ctx.fillStyle = color;
-    ctx.fillRect(x + chartWidth * start / 100, 1015, chartWidth * (end - start) / 100, 32);
-  });
-  text("0°", x, 1095, 31, 600, secondary);
-  text("100°", right - 68, 1095, 31, 600, secondary, 68);
-  text("按计划投", x, 1150, 38, 700, bands[0].color, 200);
-  text("观察", 470, 1150, 38, 700, bands[1].color, 160);
-  text("减投或暂停", 719, 1150, 38, 700, bands[2].color, 211);
-
-  text("净值涨跌", x, 1256, 41, 600, secondary, 360);
-  text("距近一年区间高点", 501, 1256, 41, 600, secondary, 429);
-  text(percent(rate), x, 1353, 83, 750, white, 388);
-  text(percent(fromHigh), 501, 1353, 83, 750, white, 429);
-
-  text("近 250 个交易日复权净值区间 · 个人策略记录", x, 1455, 33, 500, secondary);
-  text(`数据来源  ${source}`, x, 1503, 33, 500, secondary);
-
-}
-
-function imageData(fund: FundIdentity, reading: TemperatureReading) {
-  const canvas = document.createElement("canvas");
-  paint(canvas, fund, reading);
-  return canvas.toDataURL("image/png").split(",", 2)[1];
 }
 
 function entryStatus(entry?: CardEntry) {
@@ -156,6 +77,7 @@ export default function TemperatureCardDialog({
 }) {
   const batch = !initialCode;
   const [selected, setSelected] = useState(initialCode || funds[0]?.code || "");
+  const [template, setTemplate] = useState<"auto" | TemperatureTemplateId>("auto");
   const [pageSecondsInput, setPageSecondsInput] = useState(String(DEFAULT_PAGE_SECONDS));
   const [checkedCodes, setCheckedCodes] = useState<Set<string>>(
     () => new Set(batch ? funds.map(({ code }) => code) : initialCode ? [initialCode] : [])
@@ -200,10 +122,23 @@ export default function TemperatureCardDialog({
   const exportTargets = exportable.filter(({ fund }) => checkedCodes.has(fund.code));
   const daySummary = dayRange(exportTargets.map(({ reading }) => reading.navDay));
   const pageSeconds = normalizePageSeconds(pageSecondsInput);
+  const activeTemplate = template === "auto"
+    ? pickTemperatureTemplate(`${selected}-${reading?.navDay ?? ""}`)
+    : template;
+  const templateFor = (item: FundIdentity, value: TemperatureReading) =>
+    template === "auto"
+      ? pickTemperatureTemplate(`${item.code}-${value.navDay}`)
+      : template;
 
   useEffect(() => {
-    if (canvas.current && fund && reading) paint(canvas.current, fund, reading);
-  }, [fund, reading]);
+    const element = canvas.current;
+    if (!element || !fund || !reading) return;
+    element.width = 1080;
+    element.height = 1920;
+    const ctx = element.getContext("2d", { alpha: false });
+    if (!ctx) return;
+    paintTemperatureCard(ctx, fund, reading, activeTemplate);
+  }, [fund, reading, activeTemplate]);
 
   const exportAssets = async (mode: ExportMode) => {
     if (exporting.current) return;
@@ -226,7 +161,7 @@ export default function TemperatureCardDialog({
         const cards: TemperatureVideoCard[] = [];
         for (const [index, target] of targets.entries()) {
           const { fund, reading } = target;
-          const cover = imageData(fund, reading);
+          const cover = temperatureCardImageData(fund, reading, templateFor(fund, reading));
           setStatus(`正在保存封面 ${index + 1}/${targets.length}：${fund.name}…`);
           try {
             await api.writeTemperatureAssets(folder, {
@@ -265,24 +200,51 @@ export default function TemperatureCardDialog({
 
       let succeeded = 0;
       const succeededDays: string[] = [];
+      const manifestItems: {
+        fund: FundIdentity;
+        reading: TemperatureReading;
+        files: string[];
+        template: TemperatureTemplateId;
+        caption: string;
+      }[] = [];
       for (const [index, target] of targets.entries()) {
         const { fund, reading } = target;
+        const targetTemplate = templateFor(fund, reading);
         setStatus(mode === "cover"
           ? `正在保存封面 ${index + 1}/${targets.length}：${fund.name}…`
           : `正在生成视频 ${index + 1}/${targets.length}：${fund.name}…`);
         try {
-          await api.writeTemperatureAssets(folder, {
+          const files = await api.writeTemperatureAssets(folder, {
             code: fund.code,
             name: fund.name,
             day: reading.navDay,
-            cover: imageData(fund, reading),
+            cover: temperatureCardImageData(fund, reading, targetTemplate),
             video: mode === "video",
             secondsPerScene: pageSeconds
           });
           succeeded += 1;
           succeededDays.push(reading.navDay);
+          if (mode === "cover") {
+            manifestItems.push({
+              fund,
+              reading,
+              files,
+              template: targetTemplate,
+              caption: temperatureCaption(fund, reading)
+            });
+          }
         } catch (error) {
           failures.push(`${fund.name}：${formatError(error)}`);
+        }
+      }
+      if (manifestItems.length > 0) {
+        try {
+          await api.writePublishManifest(
+            folder,
+            JSON.stringify(buildTemperatureBatchManifest({ items: manifestItems }))
+          );
+        } catch (error) {
+          failures.push(`发布包清单：${formatError(error)}`);
         }
       }
       if (succeeded) setExportedFolder(folder);
@@ -319,7 +281,7 @@ export default function TemperatureCardDialog({
       <div className="temperature-body">
         <div className="temperature-preview">
           {reading ? (
-            <canvas ref={canvas} role="img" aria-label={`${fund?.name} ${reading.navDay}，${reading.temperature} 度，${bandFor(reading.temperature).label}`} />
+            <canvas ref={canvas} role="img" aria-label={`${fund?.name} ${reading.navDay}，${reading.temperature} 度，${temperatureBand(reading.temperature).label}`} />
           ) : (
             <div className="temperature-placeholder">
               {entry && "error" in entry ? entry.error
@@ -381,6 +343,24 @@ export default function TemperatureCardDialog({
               </div>
             </>
           )}
+          <label className="temperature-field">
+            版式模板
+            <select
+              className="select"
+              value={template}
+              disabled={busy}
+              onChange={(event) => setTemplate(event.target.value as "auto" | TemperatureTemplateId)}
+            >
+              <option value="auto">自动轮换（推荐）</option>
+              {TEMPERATURE_TEMPLATES.map((item) => (
+                <option key={item.id} value={item.id}>{item.name}</option>
+              ))}
+            </select>
+          </label>
+          <p className="temperature-meta">
+            当前预览：{temperatureTemplateName(activeTemplate)}
+            {template === "auto" ? "。批量导出时按基金和净值日自动换版式。" : "。"}
+          </p>
           <div className="temperature-actions">
             <button className="ghost" disabled={loading || busy} onClick={() => {
               setStatus("");

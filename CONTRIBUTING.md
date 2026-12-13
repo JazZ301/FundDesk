@@ -12,8 +12,14 @@ pnpm tauri dev
 核心测试：
 
 ```sh
+pnpm test
+pnpm test:table
 cargo test -p funddesk-core
 ```
+
+移动端完整表格的排序、列宽、列顺序持久化和拖动交互由
+`src/mobile/tableModel.test.ts` 与 `src/mobile/screens/Tools.test.tsx` 覆盖；
+修改表格排序或列设置时必须同时运行 `pnpm test:table`。
 
 ## 不要提交真实数据
 

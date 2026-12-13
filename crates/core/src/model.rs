@@ -3,6 +3,9 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// 单账号最多持有 20 只基金，防止异常导入把行情扇出放大。
+pub const MAX_HOLDINGS: usize = 20;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Fund {
@@ -332,10 +335,17 @@ impl Board {
     pub fn menu_bar_items_value(&self) -> Vec<MenuBarItem> {
         match self.menu_bar_items.as_deref() {
             None => vec![MenuBarItem::Points, MenuBarItem::Rate],
-            Some(values) => MenuBarItem::ALL
-                .into_iter()
-                .filter(|item| values.iter().any(|value| value == item.raw()))
-                .collect(),
+            Some(values) => {
+                let mut items = Vec::new();
+                for value in values {
+                    if let Some(item) = MenuBarItem::parse(value) {
+                        if !items.contains(&item) {
+                            items.push(item);
+                        }
+                    }
+                }
+                items
+            }
         }
     }
 }
@@ -345,16 +355,18 @@ impl Board {
 pub enum MenuBarItem {
     Points,
     Rate,
+    Change,
     DayProfit,
 }
 
 impl MenuBarItem {
-    pub const ALL: [Self; 3] = [Self::Points, Self::Rate, Self::DayProfit];
+    pub const ALL: [Self; 4] = [Self::Points, Self::Rate, Self::Change, Self::DayProfit];
 
     pub fn raw(self) -> &'static str {
         match self {
             Self::Points => "points",
             Self::Rate => "rate",
+            Self::Change => "change",
             Self::DayProfit => "dayProfit",
         }
     }
@@ -369,4 +381,32 @@ impl MenuBarItem {
 pub struct BoardBackup {
     pub version: i32,
     pub board: Board,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Board, MenuBarItem};
+
+    #[test]
+    fn menu_bar_items_keep_saved_order() {
+        let board = Board {
+            menu_bar_items: Some(vec![
+                "dayProfit".to_string(),
+                "change".to_string(),
+                "points".to_string(),
+                "rate".to_string(),
+                "change".to_string(),
+            ]),
+            ..Board::default()
+        };
+        assert_eq!(
+            board.menu_bar_items_value(),
+            vec![
+                MenuBarItem::DayProfit,
+                MenuBarItem::Change,
+                MenuBarItem::Points,
+                MenuBarItem::Rate,
+            ]
+        );
+    }
 }
