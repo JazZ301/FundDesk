@@ -102,7 +102,7 @@ pnpm install
 pnpm tauri dev
 ```
 
-Android 工具链：Android Studio 2026.2.3、SDK 37.0、NDK 29、Temurin 17、API 35 arm64 模拟器。SDK、AVD 与 Gradle 缓存位于外接 SSD `$ANDROID_HOME/`，构建前需确保该盘已挂载。
+Android 工具链：Android Studio 2026.2.3、SDK 37.0、NDK 29、Temurin 17、API 35 arm64 模拟器。可通过 `ANDROID_HOME`、`ANDROID_AVD_HOME` 和 `GRADLE_USER_HOME` 将 SDK、AVD 与 Gradle 缓存放到合适磁盘，构建前确保对应磁盘已挂载。
 
 构建 Android debug APK：
 
@@ -111,7 +111,7 @@ pnpm tauri android build --debug --apk --target aarch64
 adb install -r src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
 ```
 
-构建前会自动执行 `scripts/sync-android-assets.sh`，同步品牌图标。Android 数据位于 App 沙箱 `FundDeskMobile/`，通过完整备份 v4、便携备份 v3、持仓 TSV 与桌面手动互通。当前未创建发行 keystore，APK 仅供内测；完整验收与已知限制见 [Android 1.1.0 验收](qa/2026-12-09-android-mobile/verification.md)。桌面小组件已按产品决定移除，Android 不再提供小组件入口。
+构建前会自动执行 `scripts/sync-android-assets.sh`，同步品牌图标。Android 数据位于 App 沙箱 `FundDeskMobile/`，通过完整备份 v4、便携备份 v3、持仓 TSV 与桌面手动互通。当前未创建发行 keystore，APK 仅供内测；完整验收与已知限制见[移动端开发计划](docs/移动端开发计划.md)。桌面小组件已按产品决定移除，Android 不再提供小组件入口。
 
 Android 前端热更新包使用 `scripts/prepare-mobile-update.sh` 生成并签名，发布步骤、
 服务端目录和验证清单见 [Android 界面热更新](docs/移动端热更新.md)。热更新不改变

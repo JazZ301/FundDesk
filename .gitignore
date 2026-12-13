@@ -33,6 +33,16 @@ scripts/__pycache__/
 
 # 私有交接文档，不进入公开仓库
 AI_HANDOFF.md
+docs/体验检查报告-*.md
+
+# 服务器运维脚本与部署产物，只在运行环境保留
+scripts/funddesk-alert.py
+scripts/funddesk-backup.sh
+scripts/funddesk-backup-*
+scripts/funddesk-env-*
+scripts/funddesk-daily-check.*
+scripts/funddesk_daily_check.sh
+output/
 
 # 加密备份私钥，禁止入库
 *.pem

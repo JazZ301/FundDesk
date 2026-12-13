@@ -16,7 +16,7 @@
 
 1. 基本保留 PC 的全部功能和使用习惯，不能等价实现的桌面能力明确迁就并标注。
 2. 以 Android 手机竖屏为主，界面使用 FundDesk 品牌色和 Android 的返回、底部弹层、触控尺寸。
-3. 页面已确认并落地到 `src/mobile` 与 Android Tauri 壳；实机验收见 `qa/2026-12-09-android-mobile/verification.md`。
+3. 页面已确认并落地到 `src/mobile` 与 Android Tauri 壳；实机验收结果已记录在[移动端开发计划](../../移动端开发计划.md)。
 
 ## 2. 查看方式
 
