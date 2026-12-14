@@ -1,6 +1,8 @@
 #[cfg(desktop)]
-mod red_index_poster;
+mod cloud;
 mod publish_manifest;
+#[cfg(desktop)]
+mod red_index_poster;
 pub use funddesk_service as service;
 pub use funddesk_service::temperature;
 #[cfg(target_os = "android")]
@@ -1050,7 +1052,7 @@ fn tray_rows(
 }
 
 #[cfg(desktop)]
-fn update_tray(app: &AppHandle) {
+pub(crate) fn update_tray(app: &AppHandle) {
     let Some(tray) = app.tray_by_id("main") else {
         return;
     };
@@ -1230,7 +1232,13 @@ pub fn run() {
         remove_futures,
         reorder_futures,
         futures_intraday,
-        futures_detail
+        futures_detail,
+        cloud::cloud_captcha,
+        cloud::cloud_login,
+        cloud::cloud_session,
+        cloud::cloud_logout,
+        cloud::cloud_sync_upload,
+        cloud::cloud_sync_restore
     ]);
 
     #[cfg(mobile)]

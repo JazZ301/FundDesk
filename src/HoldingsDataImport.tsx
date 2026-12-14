@@ -1,16 +1,21 @@
 import { useRef, useState, type ReactNode, type Ref } from "react";
 import { api, formatError, type BoardBackupPreview, type BoardView } from "./api";
 import { holdingsHeader, parseHoldingsImport } from "./holdingsImport";
+import { CloudSyncCard } from "./mobileWeb";
 
 export default function HoldingsDataImport({
   board,
   onChange,
   importHeadingRef,
-  icon
+  icon,
+  syncIcon = icon,
+  onOpenCommunity
 }: {
   board: BoardView;
   importHeadingRef: Ref<HTMLHeadingElement>;
   icon: ReactNode;
+  syncIcon?: ReactNode;
+  onOpenCommunity: () => void;
   onChange: (board: BoardView) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -158,6 +163,12 @@ export default function HoldingsDataImport({
         </div>
         {actionArea === "export" && feedback("正在处理持仓备份…")}
       </section>
+      <CloudSyncCard
+        icon={syncIcon}
+        disabled={busy}
+        onBoardChange={onChange}
+        onOpenCommunity={onOpenCommunity}
+      />
       <section className="settings-card holdings-transfer" aria-labelledby="board-backup-title">
         <h3 id="board-backup-title"><span className="settings-icon">{icon}</span>看板完整备份</h3>
         <p className="hint">保存自选、持仓、分组、看板设置和基金快照。当前看板有数据时，恢复前会保存恢复点。</p>

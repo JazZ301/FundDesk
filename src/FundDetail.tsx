@@ -21,10 +21,12 @@ import {
 } from "./api";
 import { MacdObservation } from "./MacdObservation";
 import { RedObservation } from "./RedObservation";
-import { RedIndexPanel, indexForFund } from "./RedIndexPanel";
+import { RedIndexPanel } from "./RedIndexPanel";
+import { indexForFund } from "./redIndexMatch";
 import StockDetail from "./StockDetail";
 import { ThemeNewsPanel } from "./ThemeNews";
 import { EstimateIntradayChart, LineChart } from "./chart";
+import { defaultDetailTab } from "./detailTab";
 
 const PERIODS = ["近1月", "近3月", "近6月", "近1年", "近3年", "近5年", "成立以来"];
 const BASE_TABS = ["estimate", "history", "returns", "holdings", "profile", "observation", "news"];
@@ -169,7 +171,7 @@ export default function FundDetail({
 }) {
   const [detail, setDetail] = useState<FundDetailData | null>(null);
   const [detailLoading, setDetailLoading] = useState(true);
-  const [tab, setTab] = useState("holdings");
+  const [tab, setTab] = useState(() => defaultDetailTab(row?.groups, tabs));
   const [historyPeriod, setHistoryPeriod] = useState("近1年");
   const [returnsPeriod, setReturnsPeriod] = useState("近1年");
   const [historyStyle, setHistoryStyle] = useState<"unit" | "accumulated">("unit");
@@ -208,6 +210,7 @@ export default function FundDetail({
   const [targetLoading, setTargetLoading] = useState(false);
   const [refreshingDisclosure, setRefreshingDisclosure] = useState(false);
   const refreshRequest = useRef<AbortController | null>(null);
+  const defaultTabCode = useRef<string | null>(null);
   const [selectedStock, setSelectedStock] = useState<DisclosureHolding | null>(null);
   const dragState = useRef<{
     item: string;
@@ -271,10 +274,14 @@ export default function FundDetail({
   );
 
   useEffect(() => {
-    if (availableTabs.length && !availableTabs.includes(tab)) {
-      setTab(availableTabs[0]);
+    if (!availableTabs.length) return;
+    if (row && defaultTabCode.current !== code) {
+      setTab(defaultDetailTab(row.groups, availableTabs));
+      defaultTabCode.current = code;
+      return;
     }
-  }, [availableTabs, tab]);
+    if (!availableTabs.includes(tab)) setTab(availableTabs[0]);
+  }, [availableTabs, code, row, tab]);
 
   const navs = detail?.history?.navs ?? [];
   const platformName = navigator.userAgent.includes("Mac") ? "Mac" : "Windows 电脑";

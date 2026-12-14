@@ -70,24 +70,39 @@ describe("mobile theme", () => {
     firstColor.content = "#12161c";
     firstColor.setAttribute("media", "(prefers-color-scheme: dark)");
     document.head.appendChild(firstColor);
+    const appleStatusBar = document.createElement("meta");
+    appleStatusBar.name = "apple-mobile-web-app-status-bar-style";
+    appleStatusBar.content = "black-translucent";
+    document.head.appendChild(appleStatusBar);
+    const manifest = document.createElement("link");
+    manifest.id = "app-manifest";
+    manifest.rel = "manifest";
+    manifest.href = "/manifest-light.webmanifest";
+    document.head.appendChild(manifest);
 
     applyMobileTheme("light");
 
     expect(document.documentElement.dataset.theme).toBe("light");
     expect(document.documentElement.style.colorScheme).toBe("only light");
+    expect(document.documentElement.style.backgroundColor).toBe("rgb(243, 245, 251)");
     expect(document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')?.content)
       .toBe("only light");
     expect(firstColor.getAttribute("media")).toBeNull();
     expect(firstColor.content).toBe("#f3f5fb");
+    expect(appleStatusBar.content).toBe("default");
+    expect(manifest.getAttribute("href")).toBe("/manifest-light.webmanifest");
     expect(document.body).toHaveClass("funddesk-mobile");
 
     applyMobileTheme("dark");
 
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(document.documentElement.style.colorScheme).toBe("only dark");
+    expect(document.documentElement.style.backgroundColor).toBe("rgb(7, 23, 37)");
     expect(document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')?.content)
       .toBe("only dark");
     expect(firstColor.content).toBe("#071725");
+    expect(appleStatusBar.content).toBe("black-translucent");
+    expect(manifest.getAttribute("href")).toBe("/manifest.webmanifest");
   });
 
   it("removes duplicate color-scheme tags and keeps a single current value", () => {

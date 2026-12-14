@@ -30,6 +30,15 @@ function setSystemDark(dark: boolean) {
 }
 
 function addThemeColorMetas() {
+  const manifest = document.createElement("link");
+  manifest.id = "app-manifest";
+  manifest.rel = "manifest";
+  manifest.href = "/manifest.webmanifest";
+  document.head.appendChild(manifest);
+  const appleStatusBar = document.createElement("meta");
+  appleStatusBar.name = "apple-mobile-web-app-status-bar-style";
+  appleStatusBar.content = "default";
+  document.head.appendChild(appleStatusBar);
   for (const media of ["(prefers-color-scheme: light)", "(prefers-color-scheme: dark)"]) {
     const meta = document.createElement("meta");
     meta.name = "theme-color";
@@ -77,6 +86,12 @@ describe("index.html mobile theme boot", () => {
       .toBe("only light");
     expect([...document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')]
       .map((meta) => meta.content)).toEqual(["#f3f5fb", "#f3f5fb"]);
+    expect(document.documentElement.style.backgroundColor).toBe("rgb(243, 245, 251)");
+    expect(document.getElementById("app-manifest")?.getAttribute("href"))
+      .toBe("/manifest-light.webmanifest");
+    expect(document.querySelector<HTMLMetaElement>(
+      'meta[name="apple-mobile-web-app-status-bar-style"]'
+    )?.content).toBe("default");
   });
 
   it("applies a stored black theme before React even when the phone is light", () => {
@@ -90,6 +105,12 @@ describe("index.html mobile theme boot", () => {
     expect(document.documentElement.style.colorScheme).toBe("only dark");
     expect([...document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')]
       .map((meta) => meta.content)).toEqual(["#071725", "#071725"]);
+    expect(document.documentElement.style.backgroundColor).toBe("rgb(7, 23, 37)");
+    expect(document.getElementById("app-manifest")?.getAttribute("href"))
+      .toBe("/manifest.webmanifest");
+    expect(document.querySelector<HTMLMetaElement>(
+      'meta[name="apple-mobile-web-app-status-bar-style"]'
+    )?.content).toBe("black-translucent");
   });
 
   it("follows the system only when the stored setting is system or missing on mobile", () => {

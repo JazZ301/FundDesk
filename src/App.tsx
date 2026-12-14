@@ -28,6 +28,7 @@ import FuturesView from "./Futures";
 import HoldingsDataImport from "./HoldingsDataImport";
 import UsageGuide from "./UsageGuide";
 import UpdatePanel, { ProjectLinks, useAppUpdater } from "./UpdatePanel";
+import { MobileWebCard } from "./mobileWeb";
 import { tapOwnerToolsTrigger, useOwnerTools } from "./ownerTools";
 import alipayQr from "./assets/support-alipay.jpg";
 import wechatQr from "./assets/support-wechat.jpg";
@@ -69,7 +70,9 @@ const ICONS = {
   menuBar: "M3 4h18v16H3zM7 8h4v8H7zM14 8h3M14 12h3M14 16h3",
   shield: "M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6l-8-3zM12 8v5M12 16h.01",
   chat: "M21 11a8 8 0 0 1-8 8H7l-4 2v-6a8 8 0 0 1 8-12h2a8 8 0 0 1 8 8zM8 11h.01M12 11h.01M16 11h.01",
-  heart: "M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z"
+  heart: "M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z",
+  phone: "M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2",
+  cloud: "M7 18a4 4 0 0 1-.6-7.95A6 6 0 0 1 18 10.5 3.75 3.75 0 0 1 17 18z"
 };
 
 function Icon({ name }: { name: keyof typeof ICONS }) {
@@ -950,7 +953,7 @@ function FundTable({
 }
 
 const SETTINGS_TABS: {
-  id: "appearance" | "refresh" | "menuBar" | "transfer" | "community" | "support" | "about" | "disclaimer";
+  id: "appearance" | "refresh" | "menuBar" | "transfer" | "community" | "support" | "update" | "about" | "disclaimer";
   label: string;
   hint: string;
   icon: keyof typeof ICONS;
@@ -958,10 +961,11 @@ const SETTINGS_TABS: {
   { id: "appearance", label: "外观主题", hint: "界面配色", icon: "theme" },
   { id: "refresh", label: "刷新间隔", hint: "自动检查", icon: "timer" },
   { id: "menuBar", label: "菜单栏", hint: "上证与收益", icon: "menuBar" },
-  { id: "transfer", label: "导入导出持仓", hint: "批量导入与备份", icon: "transfer" },
+  { id: "transfer", label: "导入导出持仓", hint: "导入、备份与云同步", icon: "transfer" },
   { id: "community", label: "加入社群", hint: "微信群与 QQ 群", icon: "chat" },
   { id: "support", label: "支持开发", hint: "赞赏与鼓励", icon: "heart" },
-  { id: "about", label: "关于", hint: "版本与更新", icon: "info" },
+  { id: "about", label: "关于", hint: "移动端与项目链接", icon: "info" },
+  { id: "update", label: "版本与更新", hint: "检查与安装", icon: "refresh" },
   { id: "disclaimer", label: "免责声明", hint: "使用风险", icon: "shield" }
 ];
 
@@ -1056,9 +1060,11 @@ function SettingsDialog({
   const [draggingMenuItem, setDraggingMenuItem] = useState<MenuBarItem | null>(null);
   const importHeadingRef = useRef<HTMLHeadingElement>(null);
   const aboutTabRef = useRef<HTMLButtonElement>(null);
+  const updateTabRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (initialTab === "transfer") importHeadingRef.current?.focus();
     if (initialTab === "about") aboutTabRef.current?.focus();
+    if (initialTab === "update") updateTabRef.current?.focus();
   }, [initialTab]);
   const save = async (theme: string, interval: number) => {
     setSaving(true);
@@ -1116,7 +1122,7 @@ function SettingsDialog({
             <button
               key={item.id}
               type="button"
-              ref={item.id === "about" ? aboutTabRef : undefined}
+              ref={item.id === "about" ? aboutTabRef : item.id === "update" ? updateTabRef : undefined}
               className={tab === item.id ? "active" : ""}
               aria-current={tab === item.id ? "page" : undefined}
               onClick={() => {
@@ -1302,7 +1308,8 @@ function SettingsDialog({
             {tab === "community" && <CommunitySettings />}
             {tab === "transfer" && (
               <HoldingsDataImport board={board} onChange={onChange} importHeadingRef={importHeadingRef}
-                icon={<Icon name="transfer" />} />
+                icon={<Icon name="transfer" />} syncIcon={<Icon name="cloud" />}
+                onOpenCommunity={() => setTab("community")} />
             )}
             {tab === "support" && (
               <section className="settings-card settings-support">
@@ -1334,10 +1341,11 @@ function SettingsDialog({
             )}
             {tab === "about" && (
               <>
+                <MobileWebCard icon={<Icon name="phone" />} />
                 <ProjectLinks />
-                <UpdatePanel updater={updater} />
               </>
             )}
+            {tab === "update" && <UpdatePanel updater={updater} />}
             {tab === "disclaimer" && (
               <section className="settings-card settings-disclaimer">
                 <h3><span className="settings-icon"><Icon name="shield" /></span>免责声明</h3>
@@ -1761,7 +1769,7 @@ export default function App() {
 
   const openUpdateSettings = (target: HTMLButtonElement) => {
     target.focus();
-    setSettingsTab("about");
+    setSettingsTab("update");
     if (updater.phase === "idle" && !updater.update) void updater.checkNow();
   };
   if (!board) {

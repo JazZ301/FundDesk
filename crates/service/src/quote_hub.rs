@@ -222,8 +222,7 @@ impl QuoteHub {
             Err(_) => {
                 let mut entries = self.entries.write().unwrap();
                 let entry = entries.entry(fund.code.clone()).or_default();
-                entry.snapshot_failed_until =
-                    Some(Instant::now() + self.config.failure_cooldown);
+                entry.snapshot_failed_until = Some(Instant::now() + self.config.failure_cooldown);
                 entry.snapshot.clone()
             }
         }
@@ -275,9 +274,7 @@ impl QuoteHub {
             if !seen.insert(fund.code.clone()) {
                 continue;
             }
-            if self.fresh_snapshot(&fund.code).is_some()
-                && self.fresh_nav(&fund.code).is_some()
-            {
+            if self.fresh_snapshot(&fund.code).is_some() && self.fresh_nav(&fund.code).is_some() {
                 continue;
             }
             let hub = self.clone();

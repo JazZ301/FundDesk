@@ -1,17 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  api,
   formatError,
   formatPercent,
   type RedIndexBoard
 } from "../../api";
-import {
-  RED_POSTER_TEMPLATES,
-  pickRedPosterTemplate,
-  redIndexPosterImageData,
-  redPosterTemplateName,
-  type RedPosterTemplateId
-} from "../../redIndexPoster";
 import { LineChart } from "../../chart";
 import { useMobile } from "../context";
 import { loadRedIndex } from "../redIndexCache";
@@ -46,13 +38,11 @@ function temperatureTone(value?: number | null): string {
 }
 
 export function RedIndexScreen({ selected }: { selected?: string }) {
-  const { back, toast } = useMobile();
+  const { back } = useMobile();
   const [board, setBoard] = useState<RedIndexBoard | null>(null);
   const [active, setActive] = useState(selected ?? "");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [exporting, setExporting] = useState(false);
-  const [template, setTemplate] = useState<"auto" | RedPosterTemplateId>("auto");
   const [error, setError] = useState("");
 
   const load = async (force = false) => {
@@ -81,25 +71,6 @@ export function RedIndexScreen({ selected }: { selected?: string }) {
     .filter((point) => point.spread != null)
     .map((point) => ({ label: formatDay(point.day).slice(5), value: point.spread as number })) ?? [],
   [current]);
-  const resolvedTemplate = template === "auto" && current
-    ? pickRedPosterTemplate(`${current.code}-${current.asOf}`)
-    : template === "auto"
-      ? "magazine"
-      : template;
-
-  const exportPoster = async () => {
-    if (!board || !current || exporting) return;
-    setExporting(true);
-    try {
-      const data = redIndexPosterImageData(current, board, resolvedTemplate);
-      const saved = await api.saveMobileImage(`红利指数-${current.name}-${current.asOf}.png`, data);
-      if (saved) toast("红利指数海报已保存到系统选择的位置");
-    } catch (reason) {
-      toast(formatError(reason));
-    } finally {
-      setExporting(false);
-    }
-  };
 
   return (
     <Page>
@@ -178,22 +149,6 @@ export function RedIndexScreen({ selected }: { selected?: string }) {
                     </div>
                   </Card>
 
-                  <Card>
-                    <SectionTitle title="海报版式" hint={redPosterTemplateName(resolvedTemplate)} />
-                    <select
-                      className="select"
-                      aria-label="红利指数海报版式"
-                      value={template}
-                      onChange={(event) => setTemplate(event.target.value as "auto" | RedPosterTemplateId)}
-                    >
-                      <option value="auto">自动轮换（推荐）</option>
-                      {RED_POSTER_TEMPLATES.map((item) => (
-                        <option key={item.id} value={item.id}>{item.name}</option>
-                      ))}
-                    </select>
-                    <p className="m-chart-note">六套版式可轮换使用，降低连续发布时的画面相似度。</p>
-                  </Card>
-
                   {current.rsiBacktest && (
                     <Card>
                       <SectionTitle title="RSI 40 / 70 回测" hint={`${current.rsiBacktest.start} 至 ${current.rsiBacktest.end}`} />
@@ -241,9 +196,6 @@ export function RedIndexScreen({ selected }: { selected?: string }) {
       </div>
       <div className="m-detail-cta">
         <Button onClick={back}>返回基金</Button>
-        <Button variant="primary" icon="share" disabled={!current || exporting} onClick={() => void exportPoster()}>
-          {exporting ? "正在生成…" : "保存指数海报"}
-        </Button>
       </div>
     </Page>
   );

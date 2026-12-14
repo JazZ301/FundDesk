@@ -2,18 +2,13 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#12161c" media="(prefers-color-scheme: dark)" />
-    <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="apple-touch-icon" href="/icons/icon-180.png" />
-    <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-title" content="基金看板" />
-    <title>FundDesk · 基金看板</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <script>
       (() => {
         try {
+          if (new URLSearchParams(location.search).get("desktop") === "1") {
+            document.documentElement.dataset.desktopPortrait = "1";
+          }
           const mobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
             || new URLSearchParams(location.search).get("mobile") === "1";
           const stored = localStorage.getItem("funddesk.mobile.theme.v1");
@@ -22,21 +17,68 @@
             || (stored !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
           const theme = dark ? "dark" : "light";
           const scheme = `only ${theme}`;
+          const chromeColor = dark ? "#071725" : "#f3f5fb";
+          const statusBarStyle = dark ? "black-translucent" : "default";
+          const manifestHref = dark ? "/manifest.webmanifest" : "/manifest-light.webmanifest";
+          if (document.readyState === "loading") {
+            document.write(
+              `<meta name="theme-color" content="${chromeColor}">`
+              + `<meta name="color-scheme" content="${scheme}">`
+              + `<meta name="apple-mobile-web-app-status-bar-style" content="${statusBarStyle}">`
+              + `<link id="app-manifest" rel="manifest" href="${manifestHref}">`
+            );
+          } else {
+            const themeColor = document.querySelector('meta[name="theme-color"]')
+              ?? document.createElement("meta");
+            if (!themeColor.isConnected) {
+              themeColor.name = "theme-color";
+              document.head.appendChild(themeColor);
+            }
+            themeColor.content = chromeColor;
+            const statusBar = document.querySelector(
+              'meta[name="apple-mobile-web-app-status-bar-style"]'
+            ) ?? document.createElement("meta");
+            if (!statusBar.isConnected) {
+              statusBar.name = "apple-mobile-web-app-status-bar-style";
+              document.head.appendChild(statusBar);
+            }
+            statusBar.content = statusBarStyle;
+            const manifest = document.getElementById("app-manifest")
+              ?? document.createElement("link");
+            if (!manifest.isConnected) {
+              manifest.id = "app-manifest";
+              manifest.rel = "manifest";
+              document.head.appendChild(manifest);
+            }
+            manifest.href = manifestHref;
+          }
           document.documentElement.dataset.theme = theme;
           document.documentElement.style.colorScheme = scheme;
-          const colorScheme = document.createElement("meta");
-          colorScheme.name = "color-scheme";
+          document.documentElement.style.backgroundColor = chromeColor;
+          const colorScheme = document.querySelector('meta[name="color-scheme"]')
+            ?? document.createElement("meta");
+          if (!colorScheme.isConnected) {
+            colorScheme.name = "color-scheme";
+            document.head.appendChild(colorScheme);
+          }
           colorScheme.content = scheme;
-          document.head.appendChild(colorScheme);
           document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
             meta.removeAttribute("media");
-            meta.setAttribute("content", dark ? "#071725" : "#f3f5fb");
+            meta.setAttribute("content", chromeColor);
           });
+          document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')
+            ?.setAttribute("content", statusBarStyle);
+          document.getElementById("app-manifest")?.setAttribute("href", manifestHref);
         } catch {
           // 首次启动或禁用存储时交给 React 初始化主题。
         }
       })();
     </script>
+    <link rel="apple-touch-icon" href="/icons/icon-180.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="基金看板" />
+    <title>FundDesk · 基金看板</title>
   </head>
   <body>
     <div id="root"></div>

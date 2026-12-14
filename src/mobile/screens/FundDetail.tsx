@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   api,
   chinaTodayText,
@@ -14,8 +14,10 @@ import {
   type ThemeNews
 } from "../../api";
 import { EstimateIntradayChart, LineChart, MacdChart } from "../../chart";
+import { defaultDetailTab } from "../../detailTab";
 import { useMobile } from "../context";
 import { clearReadCache, readCached } from "../readCache";
+import { MobileRedDetail } from "../redDetail";
 import {
   ActionRow,
   AppBar,
@@ -40,6 +42,16 @@ const MONTHS: Record<string, number | null> = {
   近5年: 60,
   成立以来: null
 };
+
+const RED_METRIC_KEYS = new Set([
+  "level",
+  "advice",
+  "stats_1y",
+  "from_high",
+  "long_pct",
+  "relative",
+  "relative_diff"
+]);
 
 function tone(value?: number) {
   return value == null || value === 0 ? "flat" : value > 0 ? "up" : "down";
@@ -98,7 +110,7 @@ export default function FundDetailScreen({ code }: { code: string }) {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
-  const [tab, setTab] = useState("holdings");
+  const [tab, setTab] = useState(() => defaultDetailTab(row?.groups, board.detailTabs));
   const [period, setPeriod] = useState("近1年");
   const [historyMode, setHistoryMode] = useState<"unit" | "accumulated">("unit");
   const [news, setNews] = useState<ThemeNews | null>(null);
@@ -106,6 +118,7 @@ export default function FundDetailScreen({ code }: { code: string }) {
   const [actionsOpen, setActionsOpen] = useState(false);
   const [groupDraft, setGroupDraft] = useState<string[]>(row?.groups ?? []);
   const [busy, setBusy] = useState(false);
+  const defaultTabCode = useRef<string | null>(null);
 
   const load = useCallback(async (force = false) => {
     if (force) setRefreshing(true);
@@ -158,8 +171,14 @@ export default function FundDetailScreen({ code }: { code: string }) {
   }, [board.detailTabs, detail?.theme, row?.groups.length]);
 
   useEffect(() => {
-    if (tabs.length && !tabs.includes(tab)) setTab(tabs.includes("holdings") ? "holdings" : tabs[0]);
-  }, [tabs, tab]);
+    if (!tabs.length) return;
+    if (row && defaultTabCode.current !== code) {
+      setTab(defaultDetailTab(row.groups, tabs));
+      defaultTabCode.current = code;
+      return;
+    }
+    if (!tabs.includes(tab)) setTab(tabs.includes("holdings") ? "holdings" : tabs[0]);
+  }, [code, row, tab, tabs]);
 
   const navs = detail?.history?.navs ?? [];
   const filteredNavs = useMemo(() => {
@@ -467,7 +486,15 @@ export default function FundDetailScreen({ code }: { code: string }) {
 
               {tab === "observation" && (
                 <div className="m-stack">
-                  {!observation && <div className="m-inline-loading">观察数据暂不可用。</div>}
+                  {!observation && !row?.groups.includes("red") && <div className="m-inline-loading">观察数据暂不可用。</div>}
+                  {row?.groups.includes("red") && (
+                    <MobileRedDetail
+                      valuation={observation?.valuation}
+                      source={observation?.source ?? "历史净值"}
+                      updatedDay={observation?.updatedDay ?? ""}
+                      fundName={row.name}
+                    />
+                  )}
                   {observation && (
                     <>
                       {row?.groups.includes("macd") && (
@@ -526,34 +553,15 @@ export default function FundDetailScreen({ code }: { code: string }) {
                           ) : null}
                         </Card>
                       )}
-                      {row?.groups.includes("red") && observation.valuation && (
-                        <Card className="m-red-score-card">
-                          <SectionTitle title="红利估值锚" hint={`${observation.source} · ${observation.updatedDay}`} />
-                          <div className="m-red-score-head">
-                            <div><span>综合得分</span><b>{formatSigned(observation.valuation.total, 0)}</b><em>分</em></div>
-                            <strong>{observation.valuation.level}</strong>
-                          </div>
-                          <div className="m-score-band">
-                            <i style={{ left: `${Math.min(100, Math.max(0, (observation.valuation.total + observation.valuation.maximum) / (observation.valuation.maximum * 2) * 100))}%` }} />
-                          </div>
-                          <div className="m-score-label-row"><span>减仓</span><span>观察</span><span>持有</span><span>定投</span><span>加仓</span></div>
-                          <p className="m-score-advice">{observation.valuation.advice}</p>
-                          <div className="m-anchor-list">
-                            {observation.valuation.anchors.map((anchor) => (
-                              <div key={anchor.key}>
-                                <span><b>{anchor.name}</b><small>{anchor.rule}</small></span>
-                                <strong>{anchor.value}</strong>
-                                <em className={anchor.score < 0 ? "up" : anchor.score > 0 ? "down" : ""}>{formatSigned(anchor.score, 0)}</em>
-                              </div>
-                            ))}
-                          </div>
-                        </Card>
-                      )}
-                      {Boolean(observation.metrics.length) && (
+                      {Boolean(observation.metrics.filter((metric) =>
+                        !row?.groups.includes("red") || !RED_METRIC_KEYS.has(metric.key)
+                      ).length) && (
                         <Card>
-                          <SectionTitle title="观察指标" hint={observation.updatedDay} />
+                          <SectionTitle title="其它观察指标" hint={observation.updatedDay} />
                           <div className="m-metric-list">
-                            {observation.metrics.map((metric) => (
+                            {observation.metrics.filter((metric) =>
+                              !row?.groups.includes("red") || !RED_METRIC_KEYS.has(metric.key)
+                            ).map((metric) => (
                               <div key={metric.key}>
                                 <span>{metric.label}</span>
                                 <b>{metric.value}</b>

@@ -149,6 +149,14 @@ describe("TableScreen", () => {
     expect(screen.getByRole("button", { name: "拖动基金甲调整顺序" })).toBeInTheDocument();
   });
 
+  it("refreshes from the header and shows the update time", () => {
+    const { context } = renderTable();
+    expect(screen.getByText("3 只 · 11:00 更新")).toBeInTheDocument();
+    expect(screen.getByText(/前台每 30 秒自动刷新/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "刷新行情" }));
+    expect(context.refresh).toHaveBeenCalledTimes(1);
+  });
+
   it("sorts from a header and toggles direction on the second tap", () => {
     renderTable();
     const header = screen.getByRole("button", { name: /持有金额/ });

@@ -16,6 +16,9 @@
       "identifier": "opener:allow-open-url",
       "allow": [
         { "url": "https://funddesk-app.pages.dev" },
+        { "url": "https://fund.52310.cn" },
+        { "url": "https://fund.52310.cn/*" },
+        { "url": "https://fund.52310.cn*" },
         { "url": "https://github.com/JazZ301/FundDesk" },
         { "url": "https://github.com/JazZ301/FundDesk/issues/new" }
       ]

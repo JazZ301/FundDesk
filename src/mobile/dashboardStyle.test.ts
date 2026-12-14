@@ -1,0 +1,42 @@
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+
+const css = readFileSync("src/mobile/mobile.css", "utf8");
+
+function rule(selector: string): string {
+  const start = css.indexOf(`${selector} {`);
+  expect(start, `missing ${selector}`).toBeGreaterThanOrEqual(0);
+  return css.slice(start, css.indexOf("}", start));
+}
+
+describe("mobile dashboard hero tones", () => {
+  it("draws gain and loss values on tinted plates", () => {
+    expect(rule(".m-hero-meta .up")).toContain("background: var(--on-brand-up-bg)");
+    expect(rule(".m-hero-meta .down")).toContain("background: var(--on-brand-down-bg)");
+  });
+
+  it("keeps the plates on one line under the label", () => {
+    const value = rule(".m-hero-meta b");
+    expect(value).toContain("display: flex");
+    expect(value).toContain("width: fit-content");
+    expect(value).toContain("border-radius: 8px");
+  });
+});
+
+describe("mobile filter chips", () => {
+  it("renders counts as compact pills instead of square blocks", () => {
+    const badge = rule(".m-chip b");
+    expect(badge).toContain("display: inline-flex");
+    expect(badge).toContain("height: 17px");
+    expect(badge).toContain("min-width: 19px");
+    expect(badge).toContain("border-radius: 999px");
+  });
+
+  it("lets chips size to their content and wraps to two columns on narrow screens", () => {
+    expect(rule(".m-filter-row")).toContain("display: flex");
+    expect(rule(".m-filter-row .m-chip")).toContain("flex: 1 0 auto");
+    expect(css).toMatch(
+      /@media \(max-width: 389px\) \{\s*\.m-filter-row \{\s*display: grid;\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\);/
+    );
+  });
+});

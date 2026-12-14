@@ -1023,6 +1023,70 @@ export const authApi = {
     })
 };
 
+export type CloudSyncView = {
+  version: number;
+  syncedAt: string | null;
+  dirty: boolean;
+  funds: number;
+  bytes: number;
+  snapshotCount: number;
+};
+
+export type CloudAccountView = {
+  phoneMasked: string;
+  sync: CloudSyncView;
+  mustChangePassword: boolean;
+};
+
+export type CloudCaptchaView = {
+  ticket: string;
+  image: string;
+};
+
+export type CloudRestoreView = {
+  board: BoardView;
+  sync: CloudSyncView;
+};
+
+export type CloudCommandError = {
+  message?: string;
+  status?: number;
+  code?: string;
+  captchaRequired?: boolean;
+};
+
+export const cloudApi = {
+  captcha: () =>
+    isNative
+      ? tauriInvoke<CloudCaptchaView>("cloud_captcha")
+      : Promise.reject(new Error("仅桌面版支持云端账号")),
+  login: (phone: string, password: string, captchaTicket: string, captcha: string) =>
+    isNative
+      ? tauriInvoke<CloudAccountView>("cloud_login", {
+          phone,
+          password,
+          captchaTicket,
+          captcha
+        })
+      : Promise.reject(new Error("仅桌面版支持云端账号")),
+  session: () =>
+    isNative
+      ? tauriInvoke<CloudAccountView | null>("cloud_session")
+      : Promise.resolve(null),
+  logout: () =>
+    isNative
+      ? tauriInvoke<void>("cloud_logout")
+      : Promise.resolve(),
+  upload: (baseVersion: number, force = false) =>
+    isNative
+      ? tauriInvoke<CloudSyncView>("cloud_sync_upload", { baseVersion, force })
+      : Promise.reject(new Error("仅桌面版支持云端同步")),
+  restore: () =>
+    isNative
+      ? tauriInvoke<CloudRestoreView>("cloud_sync_restore")
+      : Promise.reject(new Error("仅桌面版支持云端同步"))
+};
+
 
 export const api = {
   readHoldingsImportFile: async () => {

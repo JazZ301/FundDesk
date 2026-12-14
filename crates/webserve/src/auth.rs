@@ -101,14 +101,18 @@ pub fn new_ticket() -> String {
 }
 
 pub fn cookie_token(headers: &HeaderMap) -> Option<String> {
-    let cookie = headers.get(header::COOKIE)?.to_str().ok()?;
-    for part in cookie.split(';') {
-        let part = part.trim();
-        let Some(value) = part.strip_prefix(&format!("{SESSION_COOKIE}=")) else {
-            continue;
-        };
-        if !value.is_empty() {
-            return Some(value.to_string());
+    if let Some(cookie) = headers
+        .get(header::COOKIE)
+        .and_then(|value| value.to_str().ok())
+    {
+        for part in cookie.split(';') {
+            let part = part.trim();
+            let Some(value) = part.strip_prefix(&format!("{SESSION_COOKIE}=")) else {
+                continue;
+            };
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
         }
     }
     bearer_token(headers)
@@ -629,6 +633,32 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(token_hash(&first).len(), 64);
         assert_ne!(token_hash(&first), token_hash(&second));
+    }
+
+    #[test]
+    fn reads_bearer_token_without_cookie_header() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            "Bearer bearer-token".parse().unwrap(),
+        );
+        assert_eq!(cookie_token(&headers).as_deref(), Some("bearer-token"));
+    }
+
+    #[test]
+    fn prefers_session_cookie_over_bearer_token() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            format!("{SESSION_COOKIE}=cookie-token; theme=light")
+                .parse()
+                .unwrap(),
+        );
+        headers.insert(
+            header::AUTHORIZATION,
+            "Bearer bearer-token".parse().unwrap(),
+        );
+        assert_eq!(cookie_token(&headers).as_deref(), Some("cookie-token"));
     }
 
     #[test]

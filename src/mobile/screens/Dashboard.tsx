@@ -136,7 +136,6 @@ function FundCard({
       <div className="m-fund-main">
         <div className="m-fund-name">
           <strong>{row.name}</strong>
-          {row.groups.length > 0 && <span className="m-group-dot" title="观察组" />}
         </div>
         <span>{row.code} · {row.kind}</span>
         <div className="m-fund-tags">
@@ -439,7 +438,7 @@ export default function DashboardScreen() {
                 <Icon name="red" size={22} />
                 <div>
                   <b>红利指数是独立观察面板</b>
-                  <p>四只指数的温度、PE/PB、股息率、股债利差和 RSI 回测可在完整页面查看，并可导出海报。</p>
+                  <p>四只指数的温度、PE/PB、股息率、股债利差和 RSI 回测可在完整页面查看。</p>
                 </div>
               </Card>
             </div>

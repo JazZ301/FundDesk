@@ -1,5 +1,5 @@
-pub mod temperature;
 pub mod quote_hub;
+pub mod temperature;
 
 pub use quote_hub::{QuoteHub, QuoteHubConfig, QuoteSnapshot};
 
@@ -997,11 +997,9 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
                     )
                     .await
                     .ok()
-                    .map(|(snapshot, _)| {
-                        QuoteSnapshot {
-                            nav: snapshot.nav,
-                            estimate: snapshot.estimate,
-                        }
+                    .map(|(snapshot, _)| QuoteSnapshot {
+                        nav: snapshot.nav,
+                        estimate: snapshot.estimate,
                     })
                 }
             } else {
@@ -2008,10 +2006,7 @@ fn failure_cooldown_remaining(key: &str) -> Option<Duration> {
 }
 
 fn mark_failure(key: &str) {
-    mark_failure_for(
-        key,
-        Duration::from_secs(UPSTREAM_FAILURE_COOLDOWN_SECONDS),
-    );
+    mark_failure_for(key, Duration::from_secs(UPSTREAM_FAILURE_COOLDOWN_SECONDS));
 }
 
 fn mark_failure_for(key: &str, cooldown: Duration) {
@@ -3033,7 +3028,9 @@ mod tests {
             five: None,
             errors: Vec::new(),
         };
-        cache.write("futures-detail-v1/VX/builtin", &detail).unwrap();
+        cache
+            .write("futures-detail-v1/VX/builtin", &detail)
+            .unwrap();
         let state = AppState::open_with(
             directory.clone(),
             MarketClient::new().unwrap(),
@@ -3197,7 +3194,10 @@ mod tests {
             funddesk_core::cache::now_seconds().to_bits()
         ));
         let cache = ResearchCache::new(&directory);
-        let key = format!("cooldown-test/{}", funddesk_core::cache::now_seconds().to_bits());
+        let key = format!(
+            "cooldown-test/{}",
+            funddesk_core::cache::now_seconds().to_bits()
+        );
         cache.write(&key, &7).unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
 
@@ -3279,7 +3279,9 @@ mod tests {
         );
         let mut board = Board::default();
         for index in 0..MAX_HOLDINGS {
-            board.holdings.push(test_holding(&format!("990{:03}", index + 1)));
+            board
+                .holdings
+                .push(test_holding(&format!("990{:03}", index + 1)));
         }
         *state.board.lock().unwrap() = board;
 
@@ -3307,7 +3309,9 @@ mod tests {
         );
         let mut board = Board::default();
         for index in 0..MAX_HOLDINGS - 1 {
-            board.holdings.push(test_holding(&format!("991{:03}", index + 1)));
+            board
+                .holdings
+                .push(test_holding(&format!("991{:03}", index + 1)));
         }
         *state.board.lock().unwrap() = board;
         *state.catalog.lock().unwrap() = Some(vec![
@@ -3340,15 +3344,9 @@ mod tests {
             }))
             .unwrap(),
         ];
-        let error = import_holdings(&state, rows, false)
-            .await
-            .err()
-            .unwrap();
+        let error = import_holdings(&state, rows, false).await.err().unwrap();
         assert!(error.contains("最多 20 只") || error.contains("超过每账号 20 只"));
-        assert_eq!(
-            state.board.lock().unwrap().holdings.len(),
-            MAX_HOLDINGS - 1
-        );
+        assert_eq!(state.board.lock().unwrap().holdings.len(), MAX_HOLDINGS - 1);
         let _ = std::fs::remove_dir_all(directory);
     }
 

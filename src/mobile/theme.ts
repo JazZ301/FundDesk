@@ -61,10 +61,18 @@ export function applyMobileTheme(theme: MobileTheme) {
   });
 
   const themeColor = theme === "dark" ? "#071725" : "#f3f5fb";
+  root.style.backgroundColor = themeColor;
   document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((meta) => {
     meta.removeAttribute("media");
     meta.setAttribute("content", themeColor);
   });
+  document.querySelector<HTMLMetaElement>(
+    'meta[name="apple-mobile-web-app-status-bar-style"]'
+  )?.setAttribute("content", theme === "dark" ? "black-translucent" : "default");
+  document.getElementById("app-manifest")?.setAttribute(
+    "href",
+    theme === "dark" ? "/manifest.webmanifest" : "/manifest-light.webmanifest"
+  );
   document.body?.classList.add("funddesk-mobile");
 
   const nativeBridge = (window as Window & {

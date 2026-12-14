@@ -18,6 +18,7 @@ import {
   type StockHistoryRange
 } from "../../api";
 import { LineChart } from "../../chart";
+import { MOBILE_REFRESH_SECONDS } from "../config";
 import { useMobile } from "../context";
 import { readCached } from "../readCache";
 import {
@@ -29,6 +30,7 @@ import {
   Chip,
   EmptyState,
   Icon,
+  IconButton,
   Page,
   SectionTitle,
   Segmented,
@@ -84,7 +86,7 @@ type FundDrag = {
 };
 
 export function TableScreen() {
-  const { board, back, push, updateBoard, toast } = useMobile();
+  const { board, back, push, updateBoard, refresh, refreshing, toast } = useMobile();
   const [sort, setSort] = useState<TableSort>(null);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [optionsMode, setOptionsMode] = useState<"columns" | "sort">("columns");
@@ -339,10 +341,19 @@ export function TableScreen() {
     <Page className="m-table-page">
       <AppBar
         title="完整表格"
-        subtitle={sort
-          ? `${rows.length} 只 · ${sortLabel}`
-          : `${rows.length} 只 · 拖动基金行左侧手柄调整顺序`}
+        subtitle={refreshing
+          ? "正在刷新行情…"
+          : `${rows.length} 只 · ${board.updatedAt.slice(11, 16)} 更新${sort ? ` · ${sortLabel}` : ""}`}
         onBack={back}
+        actions={
+          <IconButton
+            icon="refresh"
+            label="刷新行情"
+            onClick={() => void refresh()}
+            disabled={refreshing}
+            primary
+          />
+        }
         compact
       />
       <div className="m-scroll">
@@ -443,8 +454,8 @@ export function TableScreen() {
           </div>
           <p className="m-chart-note">
             {sort
-              ? "点表头或排序按钮可切换字段和方向；切换为添加顺序后可拖动基金行。"
-              : "拖动基金行左侧手柄调整顺序；横向滑动查看其余字段。"}
+              ? `前台每 ${MOBILE_REFRESH_SECONDS} 秒自动刷新；点表头或排序按钮可切换字段和方向，切换为添加顺序后可拖动基金行。`
+              : `前台每 ${MOBILE_REFRESH_SECONDS} 秒自动刷新；拖动基金行左侧手柄调整顺序，横向滑动查看其余字段。`}
           </p>
         </div>
       </div>

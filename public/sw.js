@@ -1,4 +1,4 @@
-const SHELL_CACHE = "funddesk-shell-v7";
+const SHELL_CACHE = "funddesk-shell-v9";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
