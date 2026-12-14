@@ -98,6 +98,29 @@ describe("AuthScreen registration mode", () => {
     })));
   });
 
+  it("shows the per-IP registration limit and refreshes the captcha", async () => {
+    await renderRegisterMode("open");
+    await waitFor(() => expect(authApi.captcha).toHaveBeenCalledWith("register"));
+    vi.mocked(authApi.register).mockRejectedValueOnce(
+      new ApiError(
+        "当前网络最多注册 3 个账号，请使用已有账号登录或联系管理员。",
+        429,
+        "registration_ip_limit"
+      )
+    );
+
+    fillCommonFields();
+    fireEvent.change(screen.getByPlaceholderText("5 位数字"), { target: { value: "12345" } });
+    fireEvent.click(screen.getByRole("button", { name: "注册并登录" }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByText("当前网络最多注册 3 个账号，请使用已有账号登录或联系管理员。")
+      ).toBeInTheDocument()
+    );
+    await waitFor(() => expect(authApi.captcha).toHaveBeenCalledTimes(2));
+  });
+
   it("disables registration and refreshes config when registration is closed", async () => {
     await renderRegisterMode("closed");
 

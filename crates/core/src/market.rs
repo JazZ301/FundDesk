@@ -163,12 +163,48 @@ pub fn filter_index_history(mut rows: Vec<Nav>, months: u32) -> Vec<Nav> {
     rows
 }
 
+pub fn filter_index_bars(mut bars: Vec<IndexBar>, months: u32) -> Vec<IndexBar> {
+    if let Some(cutoff) = bars
+        .last()
+        .and_then(|bar| NaiveDate::parse_from_str(&bar.day, "%Y-%m-%d").ok())
+        .and_then(|day| day.checked_sub_months(Months::new(months)))
+    {
+        let cutoff = cutoff.to_string();
+        bars.retain(|bar| bar.day >= cutoff);
+    }
+    bars
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexQuote {
     pub index: MarketIndex,
     #[serde(with = "crate::swift::decimal")]
     pub value: Decimal,
+    #[serde(
+        default,
+        with = "crate::swift::decimal::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub previous_close: Option<Decimal>,
+    #[serde(
+        default,
+        with = "crate::swift::decimal::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub open: Option<Decimal>,
+    #[serde(
+        default,
+        with = "crate::swift::decimal::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub high: Option<Decimal>,
+    #[serde(
+        default,
+        with = "crate::swift::decimal::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub low: Option<Decimal>,
     #[serde(with = "crate::swift::decimal")]
     pub change: Decimal,
     #[serde(with = "crate::swift::decimal")]
@@ -180,6 +216,18 @@ pub struct IndexQuote {
         skip_serializing_if = "Option::is_none"
     )]
     pub turnover: Option<Decimal>,
+    #[serde(
+        default,
+        with = "crate::swift::decimal::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub volume: Option<Decimal>,
+    #[serde(
+        default,
+        with = "crate::swift::decimal::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub amount: Option<Decimal>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -203,6 +251,40 @@ pub struct IndexTrendData {
     pub previous_close: Option<Decimal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volumes: Option<Vec<PlotPoint>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexBar {
+    pub day: String,
+    #[serde(with = "crate::swift::decimal")]
+    pub open: Decimal,
+    #[serde(with = "crate::swift::decimal")]
+    pub high: Decimal,
+    #[serde(with = "crate::swift::decimal")]
+    pub low: Decimal,
+    #[serde(with = "crate::swift::decimal")]
+    pub close: Decimal,
+    #[serde(
+        default,
+        with = "crate::swift::decimal::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub volume: Option<Decimal>,
+    #[serde(
+        default,
+        with = "crate::swift::decimal::option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub amount: Option<Decimal>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexHistorySeries {
+    pub bars: Vec<IndexBar>,
+    pub source: String,
+    pub interval: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1073,6 +1155,99 @@ fn decode_tencent_index_history(
     Ok(result)
 }
 
+fn decode_tencent_index_bars(
+    value: &Value,
+    symbol: &str,
+    interval: IndexHistoryInterval,
+) -> Result<IndexHistorySeries, ProviderError> {
+    let period = interval.key();
+    let node = value
+        .get("data")
+        .and_then(|data| data.get(symbol))
+        .ok_or(ProviderError::Missing("腾讯指数 K 线"))?;
+    let rows = node
+        .get(period)
+        .or_else(|| node.get(format!("qfq{period}")))
+        .or_else(|| node.get(format!("hfq{period}")))
+        .and_then(Value::as_array)
+        .ok_or(ProviderError::Missing("腾讯指数 K 线"))?;
+    let mut bars = BTreeMap::new();
+    for row in rows {
+        let Some(cells) = row.as_array() else {
+            continue;
+        };
+        let Some(day) = cells.first().and_then(Value::as_str) else {
+            continue;
+        };
+        if NaiveDate::parse_from_str(day, "%Y-%m-%d").is_err() {
+            continue;
+        }
+        let Some(open) = cells
+            .get(1)
+            .and_then(number)
+            .filter(|price| *price > Decimal::ZERO)
+        else {
+            continue;
+        };
+        let Some(close) = cells
+            .get(2)
+            .and_then(number)
+            .filter(|price| *price > Decimal::ZERO)
+        else {
+            continue;
+        };
+        let Some(high) = cells
+            .get(3)
+            .and_then(number)
+            .filter(|price| *price > Decimal::ZERO)
+        else {
+            continue;
+        };
+        let Some(low) = cells
+            .get(4)
+            .and_then(number)
+            .filter(|price| *price > Decimal::ZERO)
+        else {
+            continue;
+        };
+        if high < low {
+            continue;
+        }
+        let sixth = cells
+            .get(5)
+            .and_then(number)
+            .filter(|value| *value >= Decimal::ZERO);
+        let hong_kong_amount = symbol.starts_with("hk");
+        bars.insert(
+            day.to_string(),
+            IndexBar {
+                day: day.to_string(),
+                open,
+                high,
+                low,
+                close,
+                volume: (!hong_kong_amount).then_some(sixth).flatten(),
+                amount: if hong_kong_amount {
+                    sixth
+                } else {
+                    cells
+                        .get(6)
+                        .and_then(number)
+                        .filter(|value| *value > Decimal::ZERO)
+                },
+            },
+        );
+    }
+    if bars.is_empty() {
+        return Err(ProviderError::Missing("腾讯指数 K 线"));
+    }
+    Ok(IndexHistorySeries {
+        bars: bars.into_values().collect(),
+        source: "腾讯指数".to_string(),
+        interval: period.to_string(),
+    })
+}
+
 fn decode_tencent_stock_history(
     value: &Value,
     symbol: &str,
@@ -1549,15 +1724,26 @@ pub fn decode_indices(text: &str) -> Result<Vec<IndexQuote>, ProviderError> {
         } else {
             None
         };
+        let amount = fields
+            .get(35)
+            .and_then(|field| field.split('/').nth(2))
+            .and_then(decimal)
+            .filter(|value| *value > Decimal::ZERO);
         by_index.insert(
             index,
             IndexQuote {
                 index,
                 value,
+                previous_close: decimal(fields[4]).filter(|value| *value > Decimal::ZERO),
+                open: decimal(fields[5]).filter(|value| *value > Decimal::ZERO),
+                high: decimal(fields[33]).filter(|value| *value > Decimal::ZERO),
+                low: decimal(fields[34]).filter(|value| *value > Decimal::ZERO),
                 change,
                 rate,
                 timestamp,
                 turnover,
+                volume: decimal(fields[6]).filter(|value| *value > Decimal::ZERO),
+                amount,
             },
         );
     }
@@ -2536,6 +2722,44 @@ impl MarketClient {
         let value: Value = serde_json::from_slice(&data)
             .map_err(|error| ProviderError::Parse(error.to_string()))?;
         decode_tencent_index_history(&value, code, interval)
+    }
+
+    pub async fn index_bars(
+        &self,
+        index: MarketIndex,
+        interval: IndexHistoryInterval,
+    ) -> Result<IndexHistorySeries, ProviderError> {
+        let sources = self.sources();
+        let naver = match index {
+            MarketIndex::Sp500 => Some(("foreign", ".INX")),
+            MarketIndex::Nasdaq => Some(("foreign", ".IXIC")),
+            _ => index.naver_code(),
+        };
+        if let Some((market, code)) = naver {
+            let url = self.endpoint(
+                &sources.naver.stock,
+                "naver.stock",
+                &format!("/chart/{market}/index/{code}"),
+            )?;
+            let period = interval.naver_key();
+            let data = self.fetch(&url, &[("periodType", period)], None).await?;
+            let value: Value = serde_json::from_slice(&data)
+                .map_err(|error| ProviderError::Parse(error.to_string()))?;
+            return decode_naver_index_bars(&value, code, interval);
+        }
+        let url = self.endpoint(
+            &sources.tencent.ifzq,
+            "tencent.ifzq",
+            "/appstock/app/fqkline/get",
+        )?;
+        let code = index.raw();
+        let param = format!("{code},{},,,110,qfq", interval.key());
+        let referer =
+            (!sources.tencent.portal.trim().is_empty()).then_some(sources.tencent.portal.as_str());
+        let data = self.fetch(&url, &[("param", &param)], referer).await?;
+        let value: Value = serde_json::from_slice(&data)
+            .map_err(|error| ProviderError::Parse(error.to_string()))?;
+        decode_tencent_index_bars(&value, code, interval)
     }
 
     pub async fn index_daily_history(
@@ -3763,6 +3987,66 @@ fn decode_naver_index_history(
         .collect())
 }
 
+fn decode_naver_index_bars(
+    value: &Value,
+    code: &str,
+    interval: IndexHistoryInterval,
+) -> Result<IndexHistorySeries, ProviderError> {
+    if value["code"].as_str() != Some(code)
+        || value["periodType"].as_str() != Some(interval.naver_key())
+    {
+        return Err(ProviderError::Missing("Naver 指数 K 线"));
+    }
+    let rows = value["priceInfos"]
+        .as_array()
+        .ok_or(ProviderError::Missing("Naver 指数 K 线"))?;
+    let mut bars = BTreeMap::new();
+    for row in rows {
+        let Some(day) = row["localDate"]
+            .as_str()
+            .and_then(|day| NaiveDate::parse_from_str(day, "%Y%m%d").ok())
+        else {
+            continue;
+        };
+        let Some(close) = number(&row["closePrice"]).filter(|price| *price > Decimal::ZERO) else {
+            continue;
+        };
+        let open = number(&row["openPrice"])
+            .filter(|price| *price > Decimal::ZERO)
+            .unwrap_or(close);
+        let high = number(&row["highPrice"])
+            .filter(|price| *price > Decimal::ZERO)
+            .unwrap_or_else(|| open.max(close));
+        let low = number(&row["lowPrice"])
+            .filter(|price| *price > Decimal::ZERO)
+            .unwrap_or_else(|| open.min(close));
+        if high < low {
+            continue;
+        }
+        bars.insert(
+            day,
+            IndexBar {
+                day: day.to_string(),
+                open,
+                high,
+                low,
+                close,
+                volume: number(&row["accumulatedTradingVolume"])
+                    .filter(|value| *value >= Decimal::ZERO),
+                amount: None,
+            },
+        );
+    }
+    if bars.is_empty() {
+        return Err(ProviderError::Missing("Naver 指数 K 线"));
+    }
+    Ok(IndexHistorySeries {
+        bars: bars.into_values().collect(),
+        source: "Naver Finance".to_string(),
+        interval: interval.key().to_string(),
+    })
+}
+
 #[cfg(test)]
 #[test]
 fn index_history_uses_requested_frequency_and_calendar_cutoff() {
@@ -3789,6 +4073,50 @@ fn index_history_uses_requested_frequency_and_calendar_cutoff() {
     }}});
     let rows = decode_tencent_index_history(&payload, "sh000001", interval).unwrap();
     assert_eq!(filter_index_history(rows, 60).len(), 2);
+}
+
+#[cfg(test)]
+#[test]
+fn index_bars_decode_open_high_low_close_and_volume() {
+    let dec = |value: &str| Decimal::from_str(value).unwrap();
+    let interval = IndexHistoryInterval::for_months(1).unwrap();
+    let naver = serde_json::json!({
+        "code": ".INX",
+        "periodType": "dayCandle",
+        "priceInfos": [
+            {
+                "localDate": "20261211",
+                "openPrice": 7035.73,
+                "highPrice": 7124.74,
+                "lowPrice": 7029.13,
+                "closePrice": 7066.17,
+                "accumulatedTradingVolume": 3638493087u64
+            }
+        ]
+    });
+    let series = decode_naver_index_bars(&naver, ".INX", interval).unwrap();
+    assert_eq!(series.interval, "day");
+    assert_eq!(series.bars.len(), 1);
+    assert_eq!(series.bars[0].open, dec("7035.73"));
+    assert_eq!(series.bars[0].high, dec("7124.74"));
+    assert_eq!(series.bars[0].low, dec("7029.13"));
+    assert_eq!(series.bars[0].close, dec("7066.17"));
+    assert_eq!(series.bars[0].volume, Some(dec("3638493087")));
+
+    let tencent = serde_json::json!({"data":{"sh000001":{
+        "day": [
+            ["2026-12-11", "3616.700", "3629.100", "3634.020", "3604.430", "558403534.000"],
+            ["2026-12-14", "3630.060", "3632.590", "3648.410", "3622.700", "517912118"]
+        ]
+    }}});
+    let series = decode_tencent_index_bars(&tencent, "sh000001", interval).unwrap();
+    assert_eq!(series.bars.len(), 2);
+    assert_eq!(series.bars[1].day, "2026-12-14");
+    assert_eq!(series.bars[1].open, dec("3630.06"));
+    assert_eq!(series.bars[1].close, dec("3632.59"));
+    assert_eq!(series.bars[1].high, dec("3648.41"));
+    assert_eq!(series.bars[1].low, dec("3622.70"));
+    assert_eq!(series.bars[1].volume, Some(dec("517912118")));
 }
 
 fn decode_naver_index_trend(
@@ -3854,12 +4182,21 @@ fn decode_naver_index_trend(
 
 fn index_quote_from_trend(index: MarketIndex, trend: &IndexTrendData) -> Option<IndexQuote> {
     let latest = trend.points.last()?;
-    Some(index_quote(
+    let mut quote = index_quote(
         index,
         latest.value,
         trend.previous_close?,
         latest.time.to_utc()?,
-    ))
+    );
+    quote.open = trend.points.first().map(|point| point.value);
+    quote.high = trend.points.iter().map(|point| point.value).max();
+    quote.low = trend.points.iter().map(|point| point.value).min();
+    quote.volume = trend
+        .volumes
+        .as_ref()
+        .filter(|points| !points.is_empty())
+        .map(|points| points.iter().map(|point| point.value).sum());
+    Some(quote)
 }
 
 fn index_quote(
@@ -3872,10 +4209,16 @@ fn index_quote(
     IndexQuote {
         index,
         value,
+        previous_close: Some(previous_close),
+        open: None,
+        high: None,
+        low: None,
         change,
         rate: change / previous_close * Decimal::from(100),
         timestamp: index_session(index).formatted(instant, "%Y-%m-%d %H:%M:%S"),
         turnover: None,
+        volume: None,
+        amount: None,
     }
 }
 

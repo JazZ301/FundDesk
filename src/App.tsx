@@ -30,13 +30,14 @@ import UsageGuide from "./UsageGuide";
 import UpdatePanel, { ProjectLinks, useAppUpdater } from "./UpdatePanel";
 import { MobileWebCard } from "./mobileWeb";
 import { tapOwnerToolsTrigger, useOwnerTools } from "./ownerTools";
+import { indexForFund } from "./redIndexMatch";
 import alipayQr from "./assets/support-alipay.jpg";
 import wechatQr from "./assets/support-wechat.jpg";
 import communityQqQr from "./assets/community-qq.webp";
 import communityWechatQr from "./assets/community-wechat.webp";
 
-type Section = "all" | "holding" | "macd" | "red" | "market" | "futures" | "settings";
-type MarketReturnSection = Exclude<Section, "market" | "settings">;
+type Section = "all" | "holding" | "macd" | "red" | "market" | "futures";
+type MarketReturnSection = Exclude<Section, "market">;
 type FundGroup = "macd" | "red";
 type SortKey =
   | "estimateRate"
@@ -86,8 +87,7 @@ const SECTIONS: { id: Section; label: string }[] = [
   { id: "macd", label: "MACD 观察" },
   { id: "red", label: "红利观察" },
   { id: "market", label: "行情中心" },
-  { id: "futures", label: "期货" },
-  { id: "settings", label: "设置" }
+  { id: "futures", label: "期货" }
 ];
 
 const FUND_GROUPS: { id: FundGroup; label: string }[] = [
@@ -103,6 +103,13 @@ const SORTABLE: { key: SortKey; label: string }[] = [
   { key: "profitRate", label: "持有收益率" },
   { key: "navRate", label: "净值涨跌" }
 ];
+
+const RED_INDEX_NAMES: Record<string, string> = {
+  "000922": "中证红利",
+  H30269: "红利低波",
+  "930955": "红利低波100",
+  "931446": "东证红利低波"
+};
 
 function applyTheme(theme: string) {
   const root = document.documentElement;
@@ -635,7 +642,7 @@ function Cell({ row, column }: { row: FundRow; column: string }) {
         <span
           className="muted num"
           title={row.estimateMarketDay && row.estimateTime
-            ? `${row.estimateMarketDay} ${row.estimateTime}`
+            ? `${row.estimateMarketDay} ${row.estimateTime}${row.estimateBaseDay ? ` · 基准净值 ${row.estimateBaseDay}` : ""}`
             : undefined}
         >
           {estimateClock(row)}
@@ -952,6 +959,439 @@ function FundTable({
   );
 }
 
+type RedZoneFilter = "all" | "missing" | (typeof RED_BUCKETS)[number];
+
+function redZoneTone(level?: string) {
+  if (level === "加仓区") return "low";
+  if (level === "定投区") return "cool";
+  if (level === "持有区") return "neutral";
+  if (level === "观察区") return "warm";
+  if (level === "减仓区") return "high";
+  return "neutral";
+}
+
+function redFundFact(row: FundRow, column: string) {
+  switch (column) {
+    case "value":
+      return { label: COLUMN_TITLES[column], value: formatYuan(row.value), trend: "" };
+    case "profit":
+      return { label: COLUMN_TITLES[column], value: formatYuan(row.profit, true), trend: tone(row.profit) };
+    case "estimateRate": {
+      const superseded = row.estimateRate != null
+        && row.navDay === chinaTodayText()
+        && !row.estimateFresh;
+      return {
+        label: COLUMN_TITLES[column],
+        value: `${formatPercent(row.estimateRate)}${superseded ? " !" : ""}`,
+        trend: tone(row.estimateRate),
+        title: superseded ? "今日官方净值已公布，估算已失效，仅作历史参考" : undefined
+      };
+    }
+    case "dayProfit":
+      return {
+        label: COLUMN_TITLES[column],
+        value: formatYuan(row.dayProfit, true),
+        trend: tone(row.dayProfit),
+        title: row.dayProfit == null && row.exclusion
+          ? `未计入当日收益：${row.exclusion}`
+          : row.dayProfitDay ? `${row.dayProfitDay} 收益` : undefined
+      };
+    case "profitRate":
+      return { label: COLUMN_TITLES[column], value: formatPercent(row.profitRate), trend: tone(row.profitRate) };
+    case "nav":
+      return { label: COLUMN_TITLES[column], value: row.nav == null ? "—" : row.nav.toFixed(4), trend: "" };
+    case "navRate":
+      return { label: COLUMN_TITLES[column], value: formatPercent(row.navRate), trend: tone(row.navRate) };
+    default:
+      return null;
+  }
+}
+
+export function RedFundsPanel({
+  board,
+  rows,
+  query,
+  onQuery,
+  sort,
+  onChooseSort,
+  onSelect,
+  onChanged,
+  onError,
+  emptyState,
+  onTemperature,
+  onRemoveFund,
+  onSetGroups,
+  onChooseIndex
+}: {
+  board: BoardView;
+  rows: FundRow[];
+  query: string;
+  onQuery: (query: string) => void;
+  sort: FundSort | null;
+  onChooseSort: (key: SortKey | null) => void;
+  onSelect: (code: string) => void;
+  onChanged: (view: BoardView) => void;
+  onError: (message: string) => void;
+  emptyState?: ReactNode;
+  onTemperature?: (code: string) => void;
+  onRemoveFund: (row: FundRow) => void;
+  onSetGroups: (row: FundRow, groups: FundGroup[]) => void;
+  onChooseIndex: (code: string) => void;
+}) {
+  const [zoneFilter, setZoneFilter] = useState<RedZoneFilter>("all");
+  const [dragCode, setDragCode] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ code: string; after: boolean } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    row: FundRow;
+    trigger: string;
+  } | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement>(null);
+
+  const groupRows = useMemo(
+    () => board.rows.filter((row) => row.groups.includes("red")),
+    [board.rows]
+  );
+  const holdingRows = groupRows.filter((row) => (row.shares ?? 0) > 0);
+  const sum = (key: "value" | "profit") => {
+    const values = holdingRows
+      .map((row) => row[key])
+      .filter((value): value is number => value != null && Number.isFinite(value));
+    return values.length ? values.reduce((total, value) => total + value, 0) : undefined;
+  };
+  const counts = useMemo(() => {
+    const result: Record<RedZoneFilter, number> = {
+      all: groupRows.length,
+      "加仓区": 0,
+      "定投区": 0,
+      "持有区": 0,
+      "观察区": 0,
+      "减仓区": 0,
+      missing: 0
+    };
+    groupRows.forEach((row) => {
+      if (row.redTotal == null || !row.redLevel) result.missing += 1;
+      else if (RED_BUCKETS.includes(row.redLevel as (typeof RED_BUCKETS)[number])) {
+        result[row.redLevel as (typeof RED_BUCKETS)[number]] += 1;
+      } else result.missing += 1;
+    });
+    return result;
+  }, [groupRows]);
+  const filters: { id: RedZoneFilter; label: string }[] = [
+    { id: "all", label: "全部" },
+    ...RED_BUCKETS.map((label) => ({ id: label as RedZoneFilter, label: label.replace(/区$/, "") })),
+    ...(counts.missing > 0 ? [{ id: "missing" as RedZoneFilter, label: "未计算" }] : [])
+  ];
+  const visibleRows = zoneFilter === "all"
+    ? rows
+    : rows.filter((row) => zoneFilter === "missing"
+      ? row.redTotal == null || !row.redLevel
+      : row.redLevel === zoneFilter);
+
+  const preferredColumns = ["value", "profit", "estimateRate", "dayProfit", "profitRate", "navRate", "nav"]
+    .filter((column, position, all) => all.indexOf(column) === position)
+    .filter((column) => board.visibleColumns.includes(column))
+    .slice(0, 4);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("blur", close);
+    };
+  }, [contextMenu]);
+
+  useLayoutEffect(() => {
+    if (!contextMenu || !contextMenuRef.current) return;
+    const rect = contextMenuRef.current.getBoundingClientRect();
+    const x = Math.max(8, Math.min(contextMenu.x, window.innerWidth - rect.width - 8));
+    const y = Math.max(8, Math.min(contextMenu.y, window.innerHeight - rect.height - 8));
+    if (x !== contextMenu.x || y !== contextMenu.y) {
+      setContextMenu({ ...contextMenu, x, y });
+    } else {
+      contextMenuRef.current.querySelector("button")?.focus();
+    }
+  }, [contextMenu]);
+
+  const move = async (target: string) => {
+    if (!dragCode || !dropTarget || dragCode === target) return;
+    const code = dragCode;
+    const after = dropTarget.after;
+    setDragCode(null);
+    setDropTarget(null);
+    try {
+      onChanged(await api.moveFund(code, target, after, rows.map((row) => row.code)));
+    } catch (reason) {
+      onError(formatError(reason));
+    }
+  };
+
+  const toggleGroup = (row: FundRow, group: FundGroup) => {
+    const groups = row.groups.filter((item): item is FundGroup => item === "macd" || item === "red");
+    onSetGroups(
+      row,
+      groups.includes(group) ? groups.filter((item) => item !== group) : [...groups, group]
+    );
+  };
+
+  const closeMenu = (row: FundRow) => {
+    setContextMenu(null);
+    document.getElementById(`red-row-actions-${row.code}`)?.focus();
+  };
+
+  return (
+    <section className="panel red-funds-panel" aria-label="我的红利基金">
+      <header className="red-panel-head">
+        <div>
+          <h2 className="red-panel-title">
+            我的红利基金
+            <span className="red-panel-count">{groupRows.length}</span>
+          </h2>
+          <p>持仓、估值分区与对应指数放在同一张卡里</p>
+        </div>
+        <div className="red-portfolio-totals" aria-label="组内持有汇总">
+          <div><span>持有金额</span><strong>{formatYuan(sum("value"))}</strong></div>
+          <div>
+            <span>持有收益</span>
+            <strong className={tone(sum("profit"))}>{formatYuan(sum("profit"), true)}</strong>
+          </div>
+        </div>
+      </header>
+
+      <div className="red-funds-toolbar">
+        <div className="red-zone-filters" aria-label="按红利估值分区筛选">
+          {filters.map((filter) => (
+            <button
+              type="button"
+              key={filter.id}
+              className={`red-zone-filter${zoneFilter === filter.id ? " active" : ""}`}
+              aria-pressed={zoneFilter === filter.id}
+              onClick={() => setZoneFilter(filter.id)}
+            >
+              {filter.label} <b>{counts[filter.id]}</b>
+            </button>
+          ))}
+        </div>
+        <div className="red-funds-tools">
+          <label className="red-fund-search">
+            <Icon name="search" />
+            <input
+              id="fund-search"
+              type="search"
+              aria-label="查找红利基金名称或代码"
+              placeholder="查找"
+              value={query}
+              onChange={(event) => onQuery(event.target.value)}
+            />
+          </label>
+          <ColumnPicker board={board} onChange={onChanged} onError={onError} />
+          <select
+            aria-label="红利基金排序"
+            className="select small"
+            value={sort?.key ?? ""}
+            onChange={(event) => onChooseSort((event.target.value || null) as SortKey | null)}
+          >
+            <option value="">添加顺序</option>
+            {SORTABLE.map((item) => (
+              <option key={item.key} value={item.key}>{item.label}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <div className="red-fund-list">
+        {visibleRows.map((row) => {
+          const indexCode = indexForFund(row.name);
+          const indexName = indexCode ? RED_INDEX_NAMES[indexCode] ?? indexCode : "";
+          const facts = preferredColumns
+            .map((column) => redFundFact(row, column))
+            .filter((fact): fact is NonNullable<ReturnType<typeof redFundFact>> => fact != null);
+          return (
+            <article
+              key={row.code}
+              className={[
+                "red-fund-card",
+                `tone-${redZoneTone(row.redLevel)}`,
+                dragCode === row.code ? "dragging" : "",
+                dropTarget?.code === row.code ? (dropTarget.after ? "drop-after" : "drop-before") : ""
+              ].filter(Boolean).join(" ")}
+              onClick={() => onSelect(row.code)}
+              onDragOver={(event) => {
+                if (!dragCode || sort || dragCode === row.code) return;
+                event.preventDefault();
+                const rect = event.currentTarget.getBoundingClientRect();
+                setDropTarget({ code: row.code, after: event.clientY > rect.top + rect.height / 2 });
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                void move(row.code);
+              }}
+              onDragEnd={() => {
+                setDragCode(null);
+                setDropTarget(null);
+              }}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setContextMenu({
+                  x: event.clientX,
+                  y: event.clientY,
+                  row,
+                  trigger: `red-row-actions-${row.code}`
+                });
+              }}
+            >
+              <div className="red-fund-head">
+                {!sort && (
+                  <span
+                    className="red-fund-drag"
+                    draggable
+                    title="拖动调整顺序"
+                    aria-hidden="true"
+                    onClick={(event) => event.stopPropagation()}
+                    onDragStart={() => setDragCode(row.code)}
+                  >⋮⋮</span>
+                )}
+                <div className="red-fund-identity">
+                  <strong title={row.name}>{row.name}</strong>
+                  <span>{row.code} · {row.kind}</span>
+                </div>
+                <span className={`red-fund-zone tone-${redZoneTone(row.redLevel)}`}>
+                  {row.redLevel ?? "未计算"}
+                  {row.redTotal != null && <b>{formatSigned(row.redTotal, 0)}</b>}
+                </span>
+              </div>
+
+              {facts.length > 0 && (
+                <div className="red-fund-facts">
+                  {facts.map((fact) => (
+                    <div className="red-fund-fact" key={fact.label} title={fact.title}>
+                      <span>{fact.label}</span>
+                      <strong className={fact.trend}>{fact.value}</strong>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="red-fund-foot">
+                {indexCode ? (
+                  <button
+                    type="button"
+                    className="red-fund-index-link"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onChooseIndex(indexCode);
+                    }}
+                  >
+                    对应指数 {indexName} <i>→</i>
+                  </button>
+                ) : <span />}
+                <div className="red-fund-actions">
+                  <button
+                    type="button"
+                    className="red-fund-view"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onSelect(row.code);
+                    }}
+                  >查看详情</button>
+                  <button
+                    type="button"
+                    id={`red-row-actions-${row.code}`}
+                    className="red-fund-more"
+                    aria-label={`${row.name} 的更多操作`}
+                    aria-expanded={contextMenu?.row.code === row.code}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      if (contextMenu?.row.code === row.code) {
+                        setContextMenu(null);
+                        return;
+                      }
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      setContextMenu({
+                        x: rect.left,
+                        y: rect.bottom,
+                        row,
+                        trigger: event.currentTarget.id
+                      });
+                    }}
+                  >⋯</button>
+                </div>
+              </div>
+            </article>
+          );
+        })}
+        {visibleRows.length === 0 && rows.length > 0 && (
+          <div className="red-fund-filter-empty">
+            <span>这个分区暂时没有基金</span>
+            <button type="button" className="link" onClick={() => setZoneFilter("all")}>查看全部</button>
+          </div>
+        )}
+        {rows.length === 0 && (emptyState ?? <div className="empty">没有符合条件的基金</div>)}
+      </div>
+
+      {contextMenu && (
+        <div
+          className="row-context-menu"
+          role="menu"
+          ref={contextMenuRef}
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onPointerDown={(event) => event.stopPropagation()}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") closeMenu(contextMenu.row);
+          }}
+        >
+          <button role="menuitem" onClick={() => {
+            onSelect(contextMenu.row.code);
+            setContextMenu(null);
+          }}>查看基金详情</button>
+          {onTemperature && (
+            <button role="menuitem" onClick={() => {
+              onTemperature(contextMenu.row.code);
+              setContextMenu(null);
+            }}>生成温度卡</button>
+          )}
+          <div className="context-menu-separator" role="separator" />
+          <p className="context-menu-label">分组</p>
+          {FUND_GROUPS.map((item) => {
+            const member = contextMenu.row.groups.includes(item.id);
+            return (
+              <button
+                key={item.id}
+                role="menuitemcheckbox"
+                aria-checked={member}
+                className={member ? "checked" : ""}
+                title={member ? `点击移出${item.label}` : `点击加入${item.label}`}
+                onClick={() => {
+                  toggleGroup(contextMenu.row, item.id);
+                  closeMenu(contextMenu.row);
+                }}
+              >
+                <span>{item.label}</span>
+                <span className="context-menu-check">{member ? "✓" : ""}</span>
+              </button>
+            );
+          })}
+          <div className="context-menu-separator" role="separator" />
+          <button className="danger-text" onClick={() => {
+            toggleGroup(contextMenu.row, "red");
+            closeMenu(contextMenu.row);
+          }}>移出红利观察</button>
+          {contextMenu.row.groups.filter((item) => item === "macd" || item === "red").length === 0 && (
+            <button className="danger-text" onClick={() => {
+              onRemoveFund(contextMenu.row);
+              setContextMenu(null);
+            }}>移除自选</button>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 const SETTINGS_TABS: {
   id: "appearance" | "refresh" | "menuBar" | "transfer" | "community" | "support" | "update" | "about" | "disclaimer";
   label: string;
@@ -974,19 +1414,19 @@ type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
 const COMMUNITY_CHANNELS = {
   wechat: {
     label: "微信",
+    title: "扫码添加好友",
     account: "jzq301",
     accountLabel: "微信号",
     qr: communityWechatQr,
-    scan: "用微信扫一扫添加好友",
-    search: "也可以在微信「添加朋友」中搜索微信号。添加好友后会邀请你进群。"
+    hint: "通过好友后邀请进群"
   },
   qq: {
     label: "QQ 群",
+    title: "扫码加入交流群",
     account: "1136019309",
     accountLabel: "群号",
     qr: communityQqQr,
-    scan: "用手机 QQ 扫码加入基金看板交流群",
-    search: "也可以在 QQ「找群」中搜索群号。"
+    hint: "扫码后可直接加入"
   }
 };
 
@@ -995,17 +1435,25 @@ function CommunitySettings() {
     <section className="settings-card settings-community">
       <h3><span className="settings-icon"><Icon name="chat" /></span>加入社群</h3>
       <p>欢迎交流使用体验、反馈问题和提出功能建议。</p>
-      {(Object.keys(COMMUNITY_CHANNELS) as (keyof typeof COMMUNITY_CHANNELS)[]).map((id) => (
-        <div className="community-channel" key={id}>
-          <h4>{COMMUNITY_CHANNELS[id].label}</h4>
-          <CommunityContact channel={COMMUNITY_CHANNELS[id]} />
-        </div>
-      ))}
+      <div className="community-qr-grid">
+        {(Object.keys(COMMUNITY_CHANNELS) as (keyof typeof COMMUNITY_CHANNELS)[]).map((id) => (
+          <CommunityContact id={id} channel={COMMUNITY_CHANNELS[id]} key={id} />
+        ))}
+      </div>
+      <p className="community-search-note">
+        也可以在微信「添加朋友」中搜索微信号，或在 QQ「找群」中搜索群号。
+      </p>
     </section>
   );
 }
 
-function CommunityContact({ channel }: { channel: (typeof COMMUNITY_CHANNELS)[keyof typeof COMMUNITY_CHANNELS] }) {
+function CommunityContact({
+  id,
+  channel
+}: {
+  id: keyof typeof COMMUNITY_CHANNELS;
+  channel: (typeof COMMUNITY_CHANNELS)[keyof typeof COMMUNITY_CHANNELS];
+}) {
   const [copyMessage, setCopyMessage] = useState("");
   const [copying, setCopying] = useState(false);
 
@@ -1023,21 +1471,33 @@ function CommunityContact({ channel }: { channel: (typeof COMMUNITY_CHANNELS)[ke
   }
 
   return (
-    <div className="community-contact">
-      <figure>
-        <img src={channel.qr} width={192} height={192} alt={`${channel.label}二维码`} />
-        <figcaption>{channel.scan}</figcaption>
-      </figure>
-      <div className="community-details">
-        <p>{channel.search}</p>
-        <div className="community-copy">
-          <button className="primary" type="button" disabled={copying} onClick={() => void copyAccount()}>
-            <strong>{channel.account}</strong> <span>复制{channel.accountLabel}</span>
-          </button>
-          <span role="status">{copyMessage}</span>
-        </div>
+    <figure className={`community-qr-card ${id}`}>
+      <figcaption>
+        <span className={`community-badge ${id}`}>{channel.label}</span>
+        <strong>{channel.title}</strong>
+      </figcaption>
+      <div className="community-qr-frame">
+        <img src={channel.qr} width={164} height={164} alt={`${channel.label}二维码`} />
       </div>
-    </div>
+      <div className="community-account">
+        <span>
+          <small>{channel.accountLabel}</small>
+          <strong>{channel.account}</strong>
+        </span>
+        <button
+          className="ghost community-copy-button"
+          type="button"
+          disabled={copying}
+          aria-label={`复制${channel.accountLabel}`}
+          onClick={() => void copyAccount()}
+        >
+          {copying ? "复制中…" : "复制"}
+        </button>
+      </div>
+      <p className={`community-copy-status${copyMessage ? " copied" : ""}`} role="status">
+        {copyMessage || channel.hint}
+      </p>
+    </figure>
   );
 }
 
@@ -1368,7 +1828,7 @@ function SettingsDialog({
   );
 }
 
-function BoardRefreshControls({ interval, refreshing, onRefresh }: {
+export function BoardRefreshButton({ interval, refreshing, onRefresh }: {
   interval: number;
   refreshing: boolean;
   onRefresh: () => Promise<void>;
@@ -1395,13 +1855,29 @@ function BoardRefreshControls({ interval, refreshing, onRefresh }: {
   }, [interval, refreshing]);
 
   const busy = refreshing || remaining === null;
+  const label = busy ? "刷新中…" : remaining === 0 ? "即将刷新" : "刷新";
+  const tooltip = busy
+    ? "正在刷新行情"
+    : remaining === undefined
+      ? "刷新行情"
+      : remaining === 0
+        ? "即将自动刷新，点击可立即刷新"
+        : `距下次自动刷新 ${remaining} 秒，点击可立即刷新`;
   return (
-    <div className="footer-refresh">
-      <span>{busy ? "正在刷新…" : remaining === undefined ? "自动刷新" : remaining === 0 ? "即将刷新" : `距下次刷新 ${remaining} 秒`}</span>
-      <button type="button" className="ghost small" disabled={busy} onClick={() => void onRefresh()}>
-        马上刷新
-      </button>
-    </div>
+    <button
+      type="button"
+      className="ghost board-refresh"
+      disabled={busy}
+      title={tooltip}
+      aria-label={busy || remaining === undefined || remaining === 0 ? label : `刷新，距下次自动刷新 ${remaining} 秒`}
+      onClick={() => void onRefresh()}
+    >
+      <Icon name="refresh" />
+      <span>{label}</span>
+      {!busy && remaining !== undefined && remaining > 0 && (
+        <span className="board-refresh-countdown" aria-hidden="true">{remaining} 秒</span>
+      )}
+    </button>
   );
 }
 
@@ -1436,6 +1912,7 @@ export default function App() {
   const guideButtonRef = useRef<HTMLButtonElement>(null);
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<FundSort | null>(null);
+  const [redIndexCode, setRedIndexCode] = useState<string | null | undefined>();
   const [refreshing, setRefreshing] = useState(false);
   const requestingBoard = useRef(false);
   const [error, setError] = useState("");
@@ -1461,6 +1938,17 @@ export default function App() {
     rememberBoardScroll();
     setDetailCode(code);
   }, [rememberBoardScroll]);
+
+  const chooseRedIndex = useCallback((code: string) => {
+    setRedIndexCode(code);
+    if (!window.matchMedia("(max-width: 1180px)").matches) return;
+    window.requestAnimationFrame(() => {
+      document.getElementById("red-index-workspace")?.scrollIntoView({
+        behavior: "smooth",
+        block: "start"
+      });
+    });
+  }, []);
 
   const closeFundDetail = useCallback(() => {
     restoreBoardScroll.current = true;
@@ -1493,7 +1981,7 @@ export default function App() {
 
   const openShanghaiIndex = useCallback(() => {
     rememberBoardScroll();
-    if (section !== "market" && section !== "settings") setReturnSection(section);
+    if (section !== "market") setReturnSection(section);
     setIndexOpenedFromBoard(true);
     setSelectedIndex("sh000001");
     setSection("market");
@@ -1772,6 +2260,26 @@ export default function App() {
     setSettingsTab("update");
     if (updater.phase === "idle" && !updater.update) void updater.checkNow();
   };
+  const handleFundSort = (key: SortKey) => {
+    setSort((current) =>
+      current?.key === key
+        ? { key, direction: current.direction > 0 ? -1 : 1 }
+        : { key, direction: -1 }
+    );
+  };
+  const handleChooseSort = (key: SortKey | null) => {
+    setSort(key ? { key, direction: -1 } : null);
+  };
+  const handleRemoveFund = (row: FundRow) => {
+    if (!window.confirm(`将从自选中移除 ${row.name} 及本地持仓。`)) return;
+    api.removeFund(row.code).then(updateBoard).catch((reason) => setError(formatError(reason)));
+  };
+  const handleSetGroups = (row: FundRow, groups: FundGroup[]) => {
+    api
+      .setGroups(row.code, groups)
+      .then(updateBoard)
+      .catch((reason) => setError(formatError(reason)));
+  };
   if (!board) {
     return (
       <div className="loading-screen">
@@ -1801,16 +2309,11 @@ export default function App() {
             return (
               <button
                 key={item.id}
-                className={section === item.id || (item.id === "settings" && settingsTab) ? "active" : ""}
+                className={section === item.id ? "active" : ""}
                 aria-current={section === item.id ? "page" : undefined}
-                onClick={(event) => {
+                onClick={() => {
                   setDetailCode(null);
-                  if (item.id === "settings") {
-                    event.currentTarget.focus();
-                    setSettingsTab("appearance");
-                    return;
-                  }
-                  if (section !== "market" && section !== "settings") setReturnSection(section);
+                  if (section !== "market") setReturnSection(section);
                   setSection(item.id);
                   if (item.id === "market") selectMarketIndex(null);
                 }}
@@ -1833,6 +2336,19 @@ export default function App() {
               <span>有新版本 {updater.record.availableVersion}</span>
             </button>
           )}
+          <button
+            type="button"
+            className={`sidebar-settings${settingsTab ? " active" : ""}`}
+            aria-haspopup="dialog"
+            onClick={(event) => {
+              event.currentTarget.focus();
+              setSettingsTab("appearance");
+            }}
+          >
+            <Icon name="settings" />
+            <span>设置</span>
+          </button>
+          <div className="sidebar-divider" aria-hidden="true" />
           <button type="button" className="guide-entry" aria-haspopup="dialog"
             ref={guideButtonRef} onClick={(event) => { event.currentTarget.focus(); setGuideOpen(true); }}>
             <Icon name="guide" />
@@ -1867,15 +2383,17 @@ export default function App() {
               } : undefined}
             >{title}</h1>
             <p className="subtitle">
-              {new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" })} · 北京时间
+              {new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" })} · {
+                section === "red"
+                  ? `${board.rows.filter((row) => row.groups.includes("red")).length} 只基金 · 4 只红利指数`
+                  : "北京时间"
+              }
             </p>
           </div>
           <div className="topbar-actions">
             {showBoard && <ShanghaiTicker indexRefresh={indexRefresh} onOpen={openShanghaiIndex} />}
             {showBoard && (
-              <button className="ghost" onClick={() => void refresh()} disabled={refreshing}>
-                <Icon name="refresh" />{refreshing ? "刷新中…" : "刷新"}
-              </button>
+              <BoardRefreshButton interval={board.settings.refreshInterval} refreshing={refreshing} onRefresh={refresh} />
             )}
             {showBoard && section === "red" && ownerTools && (
               <button className="ghost" disabled={!board.rows.some((row) => row.groups.includes("red"))}
@@ -1889,48 +2407,57 @@ export default function App() {
         {notice && <div className="banner notice" role="status">{notice}</div>}
         {showBoard && (
           <>
-            {section === "macd" || section === "red" ? (
+            {section === "macd" ? (
               board.rows.some((row) => row.groups.includes(section)) ? (
                 <GroupSummary
                   group={section}
                   rows={board.rows.filter((row) => row.groups.includes(section))}
                 />
               ) : null
-            ) : (
+            ) : section !== "red" ? (
               <SummaryCards board={board} />
+            ) : null}
+            {section === "red" ? (
+              <div className="red-observation-workspace">
+                <RedFundsPanel
+                  board={board}
+                  rows={rows}
+                  query={query}
+                  onQuery={setQuery}
+                  sort={sort}
+                  onChooseSort={handleChooseSort}
+                  onSelect={openFundDetail}
+                  onChanged={updateBoard}
+                  onError={setError}
+                  emptyState={emptyState}
+                  onTemperature={ownerTools ? openTemperature : undefined}
+                  onRemoveFund={handleRemoveFund}
+                  onSetGroups={handleSetGroups}
+                  onChooseIndex={chooseRedIndex}
+                />
+                <RedIndexPanel
+                  selectedCode={redIndexCode}
+                  onSelectCode={setRedIndexCode}
+                />
+              </div>
+            ) : (
+              <FundTable
+                board={board}
+                rows={rows}
+                query={query}
+                onQuery={setQuery}
+                sort={sort}
+                onSort={handleFundSort}
+                onChooseSort={handleChooseSort}
+                onSelect={openFundDetail}
+                onChanged={updateBoard}
+                onError={setError}
+                group={section === "macd" ? "macd" : null}
+                emptyState={emptyState}
+                onRemoveFund={handleRemoveFund}
+                onSetGroups={handleSetGroups}
+              />
             )}
-            <FundTable
-              board={board}
-              rows={rows}
-              query={query}
-              onQuery={setQuery}
-              sort={sort}
-              onSort={(key) =>
-                setSort((current) =>
-                  current?.key === key
-                    ? { key, direction: current.direction > 0 ? -1 : 1 }
-                    : { key, direction: -1 }
-                )
-              }
-              onChooseSort={(key) => setSort(key ? { key, direction: -1 } : null)}
-              onSelect={openFundDetail}
-              onChanged={updateBoard}
-              onError={setError}
-              group={section === "macd" ? "macd" : section === "red" ? "red" : null}
-              emptyState={emptyState}
-              onTemperature={section === "red" && ownerTools ? openTemperature : undefined}
-              onRemoveFund={(row) => {
-                if (!window.confirm(`将从自选中移除 ${row.name} 及本地持仓。`)) return;
-                api.removeFund(row.code).then(updateBoard).catch((reason) => setError(formatError(reason)));
-              }}
-              onSetGroups={(row, groups) => {
-                api
-                  .setGroups(row.code, groups)
-                  .then(updateBoard)
-                  .catch((reason) => setError(formatError(reason)));
-              }}
-            />
-            {section === "red" && <RedIndexPanel />}
             <footer className="table-foot">
               <span>
                 <span
@@ -1947,7 +2474,6 @@ export default function App() {
                   </span>
                 )}
               </span>
-              <BoardRefreshControls interval={board.settings.refreshInterval} refreshing={refreshing} onRefresh={refresh} />
               <span
                 className="footer-disclaimer"
                 title="仅供学习和研究使用，不构成投资建议；数据来自第三方公开接口，准确性和完整性不作保证。"
@@ -1969,6 +2495,12 @@ export default function App() {
               : `返回${marketBackTarget === "all" ? "基金列表" : SECTIONS.find((item) => item.id === marketBackTarget)?.label}`}
             onRefreshIndices={refreshMarketIndices}
             indicesRefreshing={indicesRefreshing || asianRefreshing}
+            quotes={[
+              ...indexRefresh.quotes,
+              ...asianIndices.filter((quote) =>
+                !indexRefresh.quotes.some((item) => item.index === quote.index)
+              )
+            ]}
             indexStrip={
               <IndexStrip indexRefresh={indexRefresh}
                 asianIndices={asianIndices} asianRefreshing={asianRefreshing} asianIncomplete={asianIncomplete}

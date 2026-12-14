@@ -1,3 +1,5 @@
+use chrono::Utc;
+use funddesk_core::clock::{expected_published_nav_day, nav_history_cache_seconds};
 use funddesk_core::market::{CustomFuturesQuote, EtfQuote, FuturesInstrument, FuturesQuote};
 use funddesk_core::model::{Estimate, Fund, Nav};
 use funddesk_core::provider::MarketClient;
@@ -12,6 +14,7 @@ use tokio::task::JoinSet;
 pub struct QuoteHubConfig {
     pub snapshot_ttl: Duration,
     pub nav_ttl: Duration,
+    pub nav_force_dedupe: Duration,
     pub etf_ttl: Duration,
     pub futures_ttl: Duration,
     pub failure_cooldown: Duration,
@@ -22,7 +25,8 @@ impl Default for QuoteHubConfig {
     fn default() -> Self {
         Self {
             snapshot_ttl: Duration::from_secs(25),
-            nav_ttl: Duration::from_secs(60 * 60),
+            nav_ttl: Duration::from_secs(4 * 60 * 60),
+            nav_force_dedupe: Duration::from_secs(10),
             etf_ttl: Duration::from_secs(25),
             futures_ttl: Duration::from_secs(10),
             failure_cooldown: Duration::from_secs(30),
@@ -53,6 +57,7 @@ struct Entry {
     snapshot_at: Option<Instant>,
     nav: Option<Vec<Nav>>,
     nav_at: Option<Instant>,
+    nav_pending_attempts: u32,
     snapshot_failed_until: Option<Instant>,
     nav_failed_until: Option<Instant>,
 }
@@ -158,12 +163,36 @@ impl QuoteHub {
             .is_some_and(|until| until > now)
     }
 
-    fn fresh_nav(&self, code: &str) -> Option<Vec<Nav>> {
+    fn recent_nav(&self, code: &str, max_age: Duration) -> Option<Vec<Nav>> {
         let now = Instant::now();
         let entries = self.entries.read().unwrap();
         let entry = entries.get(code)?;
         let at = entry.nav_at?;
-        (now.duration_since(at) <= self.config.nav_ttl)
+        (now.duration_since(at) <= max_age)
+            .then(|| entry.nav.clone())
+            .flatten()
+    }
+
+    fn fresh_nav(&self, fund: &Fund) -> Option<Vec<Nav>> {
+        let now = Instant::now();
+        let entries = self.entries.read().unwrap();
+        let entry = entries.get(&fund.code)?;
+        let at = entry.nav_at?;
+        let navs = entry.nav.as_deref()?;
+        let latest = navs.iter().map(|nav| nav.day.as_str()).max();
+        let current = Utc::now();
+        let expected = expected_published_nav_day(fund.is_cross_border(), current);
+        let ttl = if latest.is_some_and(|latest| latest >= expected.as_str()) {
+            self.config.nav_ttl
+        } else {
+            Duration::from_secs_f64(nav_history_cache_seconds(
+                fund.is_cross_border(),
+                latest,
+                entry.nav_pending_attempts,
+                current,
+            ))
+        };
+        (now.duration_since(at) <= ttl)
             .then(|| entry.nav.clone())
             .flatten()
     }
@@ -228,8 +257,15 @@ impl QuoteHub {
         }
     }
 
-    pub async fn nav_history(&self, fund: &Fund) -> Option<Vec<Nav>> {
-        if let Some(nav) = self.fresh_nav(&fund.code) {
+    /// 读取净值历史。`force` 仅用于用户手动刷新，并受 10 秒共享窗口去重；
+    /// 自动刷新使用按最新净值日驱动的动态 TTL。
+    pub async fn nav_history(&self, fund: &Fund, force: bool) -> Option<Vec<Nav>> {
+        if force {
+            if let Some(nav) = self.recent_nav(&fund.code, self.config.nav_force_dedupe) {
+                self.nav_hits.fetch_add(1, Ordering::Relaxed);
+                return Some(nav);
+            }
+        } else if let Some(nav) = self.fresh_nav(fund) {
             self.nav_hits.fetch_add(1, Ordering::Relaxed);
             return Some(nav);
         }
@@ -239,7 +275,12 @@ impl QuoteHub {
         }
         let lock = self.lock_for(&format!("nav/{}", fund.code));
         let _guard = lock.lock().await;
-        if let Some(nav) = self.fresh_nav(&fund.code) {
+        if force {
+            if let Some(nav) = self.recent_nav(&fund.code, self.config.nav_force_dedupe) {
+                self.nav_hits.fetch_add(1, Ordering::Relaxed);
+                return Some(nav);
+            }
+        } else if let Some(nav) = self.fresh_nav(fund) {
             self.nav_hits.fetch_add(1, Ordering::Relaxed);
             return Some(nav);
         }
@@ -250,8 +291,17 @@ impl QuoteHub {
         self.nav_misses.fetch_add(1, Ordering::Relaxed);
         match self.market.nav_history(fund, 20).await {
             Ok(nav) => {
+                let now = Utc::now();
+                let latest = nav.iter().map(|row| row.day.as_str()).max();
+                let expected = expected_published_nav_day(fund.is_cross_border(), now);
+                let confirmed = latest.is_some_and(|day| day >= expected.as_str());
                 let mut entries = self.entries.write().unwrap();
                 let entry = entries.entry(fund.code.clone()).or_default();
+                entry.nav_pending_attempts = if confirmed {
+                    0
+                } else {
+                    entry.nav_pending_attempts.saturating_add(1)
+                };
                 entry.nav = Some(nav.clone());
                 entry.nav_at = Some(Instant::now());
                 entry.nav_failed_until = None;
@@ -274,13 +324,13 @@ impl QuoteHub {
             if !seen.insert(fund.code.clone()) {
                 continue;
             }
-            if self.fresh_snapshot(&fund.code).is_some() && self.fresh_nav(&fund.code).is_some() {
+            if self.fresh_snapshot(&fund.code).is_some() && self.fresh_nav(&fund).is_some() {
                 continue;
             }
             let hub = self.clone();
             tasks.spawn(async move {
                 let _permit = hub.semaphore.acquire().await.ok();
-                hub.nav_history(&fund).await;
+                hub.nav_history(&fund, false).await;
                 hub.snapshot(&fund).await;
             });
         }
@@ -529,8 +579,10 @@ impl QuoteHub {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{extract::State, routing::get, Router};
+    use axum::{extract::State, routing::get, Json, Router};
+    use funddesk_core::clock::day;
     use funddesk_core::sources::Sources;
+    use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::net::TcpListener;
 
@@ -577,6 +629,43 @@ mod tests {
         sources
     }
 
+    async fn start_nav_mock(calls: Arc<AtomicUsize>, nav_day: String) -> u16 {
+        #[derive(Clone)]
+        struct Mock {
+            calls: Arc<AtomicUsize>,
+            nav_day: String,
+        }
+        async fn handler(State(mock): State<Mock>) -> Json<serde_json::Value> {
+            mock.calls.fetch_add(1, Ordering::SeqCst);
+            Json(json!({
+                "Data": {
+                    "FundType": "001",
+                    "LSJZList": [{
+                        "FSRQ": mock.nav_day,
+                        "DWJZ": "1.234",
+                        "JZZZL": "0.5",
+                        "LJJZ": "2.345"
+                    }]
+                }
+            }))
+        }
+        let app = Router::new()
+            .route("/{*path}", get(handler))
+            .with_state(Mock { calls, nav_day });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        port
+    }
+
+    fn nav_sources(port: u16) -> Sources {
+        let mut sources = Sources::default();
+        sources.eastmoney.fund_api = format!("http://127.0.0.1:{port}");
+        sources
+    }
+
     #[tokio::test]
     async fn futures_quotes_are_shared_by_symbol() {
         let calls = Arc::new(AtomicUsize::new(0));
@@ -598,5 +687,46 @@ mod tests {
         let cached = hub.custom_futures_quotes(&["ABC".to_string()]).await;
         assert_eq!(cached.len(), 1);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn nav_history_is_shared_and_manual_refresh_is_coalesced() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let port = start_nav_mock(calls.clone(), day(Utc::now())).await;
+        let market = MarketClient::with_sources(nav_sources(port)).unwrap();
+        let hub = QuoteHub::new(market.clone(), QuoteHubConfig::default());
+        let fund = Fund {
+            code: "006327".to_string(),
+            name: "测试基金".to_string(),
+            kind: "股票型".to_string(),
+            initials: String::new(),
+            pinyin: String::new(),
+        };
+
+        let first = hub.nav_history(&fund, false).await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 自动刷新命中共享缓存。
+        hub.nav_history(&fund, false).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 同一轮手动刷新共享刚完成的结果。
+        hub.nav_history(&fund, true).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // 关闭强制刷新去重后，手动刷新才会真正绕过缓存。
+        let force_hub = QuoteHub::new(
+            market,
+            QuoteHubConfig {
+                nav_force_dedupe: Duration::ZERO,
+                ..QuoteHubConfig::default()
+            },
+        );
+        force_hub.nav_history(&fund, false).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        force_hub.nav_history(&fund, true).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 }

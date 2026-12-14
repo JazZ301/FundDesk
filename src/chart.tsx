@@ -1,4 +1,4 @@
-import { formatChinaTime, formatDataTime, formatMoney, formatPercent, formatSwiftTime, FuturesIntraday, IndexTrend, PlotPoint } from "./api";
+import { formatChinaTime, formatDataTime, formatMoney, formatPercent, formatSwiftTime, FuturesIntraday, IndexBar, IndexTrend, PlotPoint } from "./api";
 import { sessionValues, type FuturesSession } from "./futuresSession";
 import * as echarts from "echarts";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -75,6 +75,8 @@ type LineChartProps = {
   symmetric?: boolean;
   area?: boolean;
   primary?: boolean;
+  axisLabel?: (value: string) => string;
+  maxTicks?: number;
 };
 
 export function LineChart({
@@ -85,7 +87,9 @@ export function LineChart({
   emptyText = "暂无数据",
   symmetric = false,
   area = true,
-  primary = false
+  primary = false,
+  axisLabel,
+  maxTicks = 7
 }: LineChartProps) {
   const palette = usePalette();
   const { container, instance } = useChart();
@@ -116,7 +120,7 @@ export function LineChart({
     return {
       animation: false,
       backgroundColor: "transparent",
-      grid: { left: 62, right: 36, top: 20, bottom: 34 },
+      grid: { left: 54, right: 26, top: 20, bottom: 34 },
       tooltip: {
         trigger: "axis",
         backgroundColor: palette.tooltip,
@@ -146,7 +150,13 @@ export function LineChart({
         axisLabel: {
           color: palette.muted,
           fontSize: 10,
-          interval: Math.max(Math.floor(points.length / 6) - 1, 0)
+          interval: Math.max(
+            Math.ceil((points.length - 1) / Math.max(maxTicks - 1, 1)) - 1,
+            0
+          ),
+          hideOverlap: true,
+          showMaxLabel: Boolean(axisLabel),
+          ...(axisLabel ? { formatter: axisLabel } : {})
         }
       },
       yAxis: {
@@ -195,7 +205,7 @@ export function LineChart({
         }
       ]
     };
-  }, [points, baseline, digits, emptyText, symmetric, area, primary, palette]);
+  }, [points, baseline, digits, emptyText, symmetric, area, primary, axisLabel, maxTicks, palette]);
 
   useEffect(() => {
     instance.current?.setOption(option, true);
@@ -468,6 +478,239 @@ export function IndexSessionChart({ trend }: { trend: IndexTrend }) {
       <div hidden={!latest} className="chart" style={{ height: volumes.size > 0 ? 425 : 330 }} ref={container} />
     </>
   );
+}
+
+export function IndexHistoryChart({
+  bars,
+  height = 380
+}: {
+  bars: IndexBar[];
+  height?: number;
+}) {
+  const palette = usePalette();
+  const { container, instance } = useChart();
+  const model = useMemo(() => {
+    const sorted = [...bars].sort((left, right) => left.day.localeCompare(right.day));
+    const closes = sorted.map((bar) => bar.close);
+    const movingAverage = (days: number) => closes.map((_, index) => {
+      if (index + 1 < days) return null;
+      const window = closes.slice(index + 1 - days, index + 1);
+      return window.reduce((sum, value) => sum + value, 0) / days;
+    });
+    const hasVolume = sorted.some((bar) => (bar.volume ?? 0) > 0);
+    return {
+      sorted,
+      hasVolume,
+      ma5: movingAverage(5),
+      ma10: movingAverage(10),
+      ma20: movingAverage(20)
+    };
+  }, [bars]);
+  const { sorted, hasVolume, ma5, ma10, ma20 } = model;
+
+  const option = useMemo<echarts.EChartsOption>(() => {
+    if (sorted.length === 0) {
+      return {
+        title: {
+          text: "暂无指数历史数据",
+          left: "center",
+          top: "middle",
+          textStyle: { color: palette.muted, fontSize: 13, fontWeight: "normal" }
+        }
+      };
+    }
+    const days = sorted.map((bar) => bar.day);
+    const gridLine = { color: palette.line, type: "dashed" as const };
+    const priceAxis = {
+      type: "value" as const,
+      scale: true,
+      axisLine: { show: false },
+      axisTick: { show: false },
+      splitLine: { lineStyle: gridLine },
+      axisLabel: {
+        color: palette.muted,
+        fontSize: 10,
+        formatter: (value: number) => formatMoney(value)
+      }
+    };
+    const firstDayValue = sorted[0]?.day;
+    const lastDayValue = sorted.at(-1)?.day;
+    const firstDay = firstDayValue ? Date.parse(firstDayValue) : NaN;
+    const lastDay = lastDayValue ? Date.parse(lastDayValue) : NaN;
+    const spanDays = Number.isFinite(firstDay) && Number.isFinite(lastDay)
+      ? (lastDay - firstDay) / 86_400_000
+      : 0;
+    const axisDate = (value: string) => {
+      if (spanDays > 300 && sorted.length <= 80) return value.slice(0, 7);
+      if (spanDays > 300) return value.slice(2);
+      return value.slice(5);
+    };
+    const volumeBars = sorted.map((bar, index) => {
+      const previous = sorted[index - 1]?.close ?? bar.open;
+      const color = bar.close >= previous ? palette.up : palette.down;
+      return {
+        value: bar.volume ?? 0,
+        itemStyle: { color, opacity: 0.72 }
+      };
+    });
+    const compactVolume = (value: number) => {
+      if (!Number.isFinite(value)) return "";
+      if (Math.abs(value) >= 100_000_000) return `${(value / 100_000_000).toFixed(1)}亿`;
+      if (Math.abs(value) >= 10_000) return `${(value / 10_000).toFixed(1)}万`;
+      return `${Math.round(value)}`;
+    };
+    const legend = [
+      { name: "K线", itemStyle: { color: palette.up } },
+      { name: "MA5", itemStyle: { color: "#d39a26" } },
+      { name: "MA10", itemStyle: { color: "#3f8fd8" } },
+      { name: "MA20", itemStyle: { color: "#aa70df" } }
+    ];
+    return {
+      animation: false,
+      legend: {
+        top: 0,
+        left: "center",
+        data: legend,
+        itemWidth: 12,
+        itemHeight: 7,
+        textStyle: { color: palette.muted, fontSize: 10 }
+      },
+      axisPointer: { link: [{ xAxisIndex: "all" }] },
+      tooltip: {
+        trigger: "axis",
+        confine: true,
+        axisPointer: { type: "cross", label: { backgroundColor: palette.tooltip } },
+        backgroundColor: palette.tooltip,
+        borderWidth: 0,
+        textStyle: { color: "#f8fafc", fontSize: 12 },
+        formatter: (params) => {
+          const list = Array.isArray(params) ? params : [params];
+          const index = (list[0] as { dataIndex?: number }).dataIndex;
+          if (index == null) return "";
+          const bar = sorted[index];
+          if (!bar) return "";
+          const previous = sorted[index - 1]?.close;
+          const change = previous ? bar.close - previous : bar.close - bar.open;
+          const rate = previous ? change / previous * 100 : undefined;
+          return [
+            `<b>${bar.day}</b>`,
+            `开 ${formatMoney(bar.open)}　高 ${formatMoney(bar.high)}`,
+            `低 ${formatMoney(bar.low)}　收 ${formatMoney(bar.close)}`,
+            rate == null
+              ? ""
+              : `涨跌 ${change >= 0 ? "+" : ""}${formatMoney(change)}　${formatPercent(rate)}`,
+            bar.volume == null ? "" : `成交量 ${compactVolume(bar.volume)}`,
+            bar.amount == null ? "" : `成交额 ${compactVolume(bar.amount)}`
+          ].filter(Boolean).join("<br/>");
+        }
+      },
+      grid: [
+        { left: 54, right: 22, top: 28, bottom: hasVolume ? 106 : 38 },
+        ...(hasVolume ? [{ left: 54, right: 22, bottom: 22, height: 64 }] : [])
+      ],
+      xAxis: [
+        {
+          type: "category",
+          data: days,
+          boundaryGap: true,
+          axisLine: { lineStyle: { color: palette.line } },
+          axisTick: { show: false },
+          axisLabel: {
+            show: !hasVolume,
+            color: palette.muted,
+            fontSize: 10,
+            hideOverlap: true,
+            showMaxLabel: true,
+            formatter: axisDate
+          },
+          splitLine: { show: false }
+        },
+        ...(hasVolume ? [{
+          type: "category" as const,
+          gridIndex: 1,
+          data: days,
+          boundaryGap: true,
+          axisLine: { lineStyle: { color: palette.line } },
+          axisTick: { show: false },
+          axisLabel: {
+            color: palette.muted,
+            fontSize: 10,
+            hideOverlap: true,
+            showMaxLabel: true,
+            formatter: axisDate
+          }
+        }] : [])
+      ],
+      yAxis: [
+        priceAxis,
+        ...(hasVolume ? [{
+          type: "value" as const,
+          gridIndex: 1,
+          splitNumber: 2,
+          axisLine: { show: false },
+          axisTick: { show: false },
+          splitLine: { lineStyle: { color: palette.line, opacity: 0.45 } },
+          axisLabel: {
+            color: palette.muted,
+            fontSize: 9,
+            formatter: (value: number) => compactVolume(value)
+          }
+        }] : [])
+      ],
+      dataZoom: [{ type: "inside", xAxisIndex: hasVolume ? [0, 1] : [0], start: 0, end: 100 }],
+      series: [
+        {
+          name: "K线",
+          type: "candlestick",
+          data: sorted.map((bar) => [bar.open, bar.close, bar.low, bar.high]),
+          itemStyle: {
+            color: palette.up,
+            color0: palette.down,
+            borderColor: palette.up,
+            borderColor0: palette.down
+          }
+        },
+        {
+          name: "MA5",
+          type: "line",
+          data: ma5,
+          symbol: "none",
+          lineStyle: { width: 1.1, color: "#d39a26" },
+          emphasis: { disabled: true }
+        },
+        {
+          name: "MA10",
+          type: "line",
+          data: ma10,
+          symbol: "none",
+          lineStyle: { width: 1.1, color: "#3f8fd8" },
+          emphasis: { disabled: true }
+        },
+        {
+          name: "MA20",
+          type: "line",
+          data: ma20,
+          symbol: "none",
+          lineStyle: { width: 1.1, color: "#aa70df" },
+          emphasis: { disabled: true }
+        },
+        ...(hasVolume ? [{
+          name: "成交量",
+          type: "bar" as const,
+          xAxisIndex: 1,
+          yAxisIndex: 1,
+          data: volumeBars,
+          barMaxWidth: 10
+        }] : [])
+      ]
+    };
+  }, [sorted, hasVolume, ma5, ma10, ma20, palette]);
+
+  useEffect(() => {
+    instance.current?.setOption(option, true);
+  }, [instance, option]);
+
+  return <div className="chart" style={{ height }} ref={container} />;
 }
 
 function futuresTimeAxis(session: FuturesSession, palette: Palette) {

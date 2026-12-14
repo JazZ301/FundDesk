@@ -121,6 +121,64 @@ pub fn can_poll_estimates(date: DateTime<Utc>) -> bool {
     weekday < 5 && ((550..=705).contains(&minute) || (775..=975).contains(&minute))
 }
 
+/// 已确认拿到应得的最新净值后，可以较长时间复用历史净值。
+/// QDII 净值可能延迟一两个工作日，不能用固定 1 小时缓存等待它发布。
+pub const NAV_CONFIRMED_CACHE_SECONDS: i64 = 4 * 60 * 60;
+
+/// 净值尚未发布时的首次检查间隔。发布日晚间会在这个间隔附近重试，
+/// 但连续未发布时按指数退避，避免整晚高频请求上游。
+pub const NAV_PENDING_CACHE_SECONDS: i64 = 5 * 60;
+
+/// 非晚间发布窗口的待发布检查间隔。避免凌晨和白天对 QDII 净值高频轮询。
+pub const NAV_PENDING_OFF_WINDOW_SECONDS: i64 = 30 * 60;
+
+/// “应得的最新净值日”只用于判断缓存是否还需要继续等待，不用于伪造数据。
+///
+/// 国内基金在交易日 20:00 后预期当天净值；20:00 前、周末和节假日仍预期上一交易日。
+/// QDII/海外基金的净值通常滞后，因此始终以上一交易日作为最低预期，避免把正常延迟
+/// 误判为“净值过期”。
+pub fn expected_published_nav_day(cross_border: bool, date: DateTime<Utc>) -> String {
+    let local = date.with_timezone(&Shanghai);
+    let minute = i64::from(local.hour()) * 60 + i64::from(local.minute());
+    if !cross_border && estimate_market_closure(date).is_none() && minute >= 20 * 60 {
+        day(date)
+    } else {
+        previous_trading_day(date)
+    }
+}
+
+/// 净值发布日晚间的快速重试窗口。
+pub fn nav_pending_probe_window(date: DateTime<Utc>) -> bool {
+    let local = date.with_timezone(&Shanghai);
+    let weekday = local.weekday().num_days_from_monday();
+    let minute = i64::from(local.hour()) * 60 + i64::from(local.minute());
+    weekday < 5 && (15 * 60..=23 * 60 + 30).contains(&minute)
+}
+
+/// 返回历史净值缓存应使用的 TTL（秒）。
+///
+/// `pending_attempts` 由缓存层维护：已确认时归零，未发布时递增。
+/// 晚间窗口内从 5 分钟逐步退避到 40 分钟，窗口外从 30 分钟逐步退避到 2 小时。
+pub fn nav_history_cache_seconds(
+    cross_border: bool,
+    latest_nav_day: Option<&str>,
+    pending_attempts: u32,
+    date: DateTime<Utc>,
+) -> f64 {
+    let expected = expected_published_nav_day(cross_border, date);
+    if latest_nav_day.is_some_and(|latest| latest >= expected.as_str()) {
+        return NAV_CONFIRMED_CACHE_SECONDS as f64;
+    }
+
+    let base = if nav_pending_probe_window(date) {
+        NAV_PENDING_CACHE_SECONDS
+    } else {
+        NAV_PENDING_OFF_WINDOW_SECONDS
+    };
+    let shift = pending_attempts.min(3);
+    (base * (1_i64 << shift)) as f64
+}
+
 /// Mirrors `Snapshot.effectiveEstimate(now:)` in the Swift app.
 pub fn is_fresh_estimate(quote: &Estimate, now: DateTime<Utc>) -> bool {
     if quote.market_day != day(now) {
@@ -255,5 +313,66 @@ mod tests {
             ..fresh.clone()
         };
         assert!(!is_fresh_estimate(&stale, now));
+    }
+
+    #[test]
+    fn expected_nav_day_tracks_close_and_qdii_lag() {
+        // 周一 17:00：国内基金仍预期上周五净值；QDII 也至少预期上周五。
+        assert_eq!(
+            expected_published_nav_day(false, at("2026-12-14", "17:00")),
+            "2026-12-11"
+        );
+        assert_eq!(
+            expected_published_nav_day(true, at("2026-12-14", "17:00")),
+            "2026-12-11"
+        );
+
+        // 国内基金 20:00 后预期当天净值；QDII 仍按上一交易日判断。
+        assert_eq!(
+            expected_published_nav_day(false, at("2026-12-14", "20:01")),
+            "2026-12-14"
+        );
+        assert_eq!(
+            expected_published_nav_day(true, at("2026-12-14", "20:01")),
+            "2026-12-11"
+        );
+
+        // 周末和节假日不把休市日当成应发布日。
+        assert_eq!(
+            expected_published_nav_day(false, at("2026-12-19", "12:00")),
+            "2026-12-18"
+        );
+        assert_eq!(
+            expected_published_nav_day(false, at("2026-10-07", "22:00")),
+            "2026-09-30"
+        );
+    }
+
+    #[test]
+    fn nav_cache_ttl_uses_confirmed_pending_and_backoff_windows() {
+        // 已确认：12-11 净值在周一晚间是应得数据，缓存 4 小时。
+        assert_eq!(
+            nav_history_cache_seconds(true, Some("2026-12-11"), 0, at("2026-12-14", "20:01")),
+            NAV_CONFIRMED_CACHE_SECONDS as f64
+        );
+
+        // 待发布：晚间从 5 分钟开始，连续未发布按 5/10/20/40 分钟退避。
+        for (attempts, expected) in [(0, 5 * 60), (1, 10 * 60), (2, 20 * 60), (3, 40 * 60)] {
+            assert_eq!(
+                nav_history_cache_seconds(
+                    true,
+                    Some("2026-12-10"),
+                    attempts,
+                    at("2026-12-14", "17:00")
+                ),
+                expected as f64
+            );
+        }
+
+        // 非晚间窗口：待发布检查间隔更长，避免凌晨和白天高频轮询。
+        assert_eq!(
+            nav_history_cache_seconds(true, Some("2026-12-10"), 0, at("2026-12-14", "10:00")),
+            NAV_PENDING_OFF_WINDOW_SECONDS as f64
+        );
     }
 }

@@ -1,19 +1,22 @@
 import { useVisibleRefresh } from "./useVisibleRefresh";
-import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   api,
+  formatDataStamp,
   formatDataTime,
   formatError,
   formatFetchTime,
   formatMoney,
+  formatPercent,
   formatSigned,
   indexTitle,
+  IndexHistorySeries,
+  IndexQuote,
   IndexTrend,
   MarketCenter as MarketCenterData,
-  Nav,
   swiftDate
 } from "./api";
-import { IndexSessionChart, TrendChart } from "./chart";
+import { IndexHistoryChart, IndexSessionChart, TrendChart } from "./chart";
 
 type Category = "overview" | "industry" | "style" | "concept" | "region";
 type Period = "today" | "five" | "ten";
@@ -51,18 +54,73 @@ const INDEX_PERIODS = [
   { months: 60, label: "近5年" }
 ];
 
-function IndexDetail({ code, months, onMonthsChange, refreshTick, refreshSeconds }: {
+function indexCodeLabel(code: string) {
+  if (code.startsWith("sh")) return `SH${code.slice(2)}`;
+  if (code.startsWith("sz")) return `SZ${code.slice(2)}`;
+  if (code.startsWith("hk")) return `HK${code.slice(2)}`;
+  if (code === "usINX") return "US.SPX";
+  if (code === "usIXIC") return "US.IXIC";
+  if (code === "jpN225") return "JP.N225";
+  if (code === "krKS11") return "KR.KOSPI";
+  return code.toUpperCase();
+}
+
+function indexMarketLabel(code: string) {
+  if (code.startsWith("sh") || code.startsWith("sz")) return "沪深市场";
+  if (code.startsWith("hk")) return "港股市场";
+  if (code.startsWith("us")) return "美股市场";
+  if (code.startsWith("jp")) return "日股市场";
+  if (code.startsWith("kr")) return "韩股市场";
+  return "公开市场";
+}
+
+function indexQuoteSource(code: string) {
+  return code.startsWith("jp") || code.startsWith("kr")
+    ? "Naver Finance"
+    : "腾讯行情";
+}
+
+function compactMarketNumber(value?: number, suffix = "") {
+  if (value == null || !Number.isFinite(value)) return "—";
+  const absolute = Math.abs(value);
+  if (absolute >= 100_000_000) return `${(value / 100_000_000).toFixed(2)} 亿${suffix}`;
+  if (absolute >= 10_000) return `${(value / 10_000).toFixed(2)} 万${suffix}`;
+  return `${formatMoney(value, 0)}${suffix}`;
+}
+
+function IndexDetail({
+  code,
+  quote,
+  months,
+  onMonthsChange,
+  refreshTick,
+  refreshSeconds,
+  onRefreshQuote,
+  refreshingQuote
+}: {
   code: string;
+  quote?: IndexQuote;
   months: number;
   onMonthsChange: (months: number) => void;
   refreshTick: number;
   refreshSeconds: number;
+  onRefreshQuote: () => Promise<void>;
+  refreshingQuote: boolean;
 }) {
-  const [result, setResult] = useState<{ months: number; data: IndexTrend | Nav[]; checkedAt: string }>();
+  const [result, setResult] = useState<{
+    months: number;
+    data: IndexTrend | IndexHistorySeries;
+    checkedAt: string;
+  }>();
   const [error, setError] = useState<{ months: number; message: string }>();
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(true);
   const lastRefresh = useRef({ refreshTick, attempt });
+  const scrollAnchor = useRef<{
+    element: HTMLElement;
+    scrollTop: number;
+    atBottom: boolean;
+  } | null>(null);
   useVisibleRefresh(refreshSeconds, () => {
     if (months === 0 && !loading) setAttempt((value) => value + 1);
   });
@@ -73,7 +131,7 @@ function IndexDetail({ code, months, onMonthsChange, refreshTick, refreshSeconds
     lastRefresh.current = { refreshTick, attempt };
     setLoading(true);
     setError(undefined);
-    const request = months === 0 ? api.indexTrend(code) : api.indexHistory(code, months, force);
+    const request = months === 0 ? api.indexTrend(code) : api.indexBars(code, months, force);
     request.then((data) => {
       if (current) setResult({ months, data, checkedAt: formatFetchTime() });
     }).catch((reason) => {
@@ -85,59 +143,193 @@ function IndexDetail({ code, months, onMonthsChange, refreshTick, refreshSeconds
   }, [code, months, refreshTick, attempt]);
 
   const active = result?.months === months ? result : undefined;
-  const trend = active && !Array.isArray(active.data) ? active.data : undefined;
-  const history = active && Array.isArray(active.data) ? active.data : undefined;
+  const shown = result;
+  const shownMonths = shown?.months ?? months;
+  const pending = loading;
+  const trend = shown && "session" in shown.data ? shown.data : undefined;
+  const history = shown && "bars" in shown.data ? shown.data : undefined;
   const latest = trend?.points.at(-1);
   const session = trend?.session;
-  const firstClose = history?.[0];
-  const lastClose = history?.at(-1);
-  const interval = months <= 3 ? "日线" : months <= 12 ? "周线" : "月线";
+  const bars = history?.bars ?? [];
+  const firstBar = bars[0];
+  const lastBar = bars.at(-1);
+  const intradayValues = trend?.points.map((point) => point.value) ?? [];
+  const quoteValue = quote?.value ?? latest?.value;
+  const previousClose = quote?.previousClose ?? trend?.previousClose ?? bars[0]?.close;
+  const quoteChange = quote?.change ?? (quoteValue != null && previousClose != null ? quoteValue - previousClose : undefined);
+  const quoteRate = quote?.rate ?? (quoteChange != null && previousClose
+    ? quoteChange / previousClose * 100
+    : undefined);
+  const open = quote?.open ?? trend?.points[0]?.value ?? lastBar?.open;
+  const high = quote?.high ?? (intradayValues.length ? Math.max(...intradayValues) : undefined) ?? lastBar?.high;
+  const low = quote?.low ?? (intradayValues.length ? Math.min(...intradayValues) : undefined) ?? lastBar?.low;
+  const volume = quote?.volume
+    ?? (trend?.volumes?.length
+      ? trend.volumes.reduce((sum, point) => sum + point.value, 0)
+      : lastBar?.volume);
+  const amount = quote?.amount ?? history?.bars.at(-1)?.amount;
+  const amplitude = high != null && low != null && previousClose
+    ? (high - low) / Math.abs(previousClose) * 100
+    : undefined;
+  const quoteTimestamp = quote?.timestamp
+    ? formatDataStamp(quote.timestamp)
+    : latest
+      ? new Intl.DateTimeFormat("sv-SE", {
+          timeZone: session?.time_zone,
+          dateStyle: "short",
+          timeStyle: "short"
+        }).format(swiftDate(latest.time))
+      : "等待行情";
+  const interval = shownMonths <= 3 ? "日线" : shownMonths <= 12 ? "周线" : "月线";
+  const rangeChange = firstBar && lastBar && firstBar.close !== 0
+    ? (lastBar.close - firstBar.close) / firstBar.close * 100
+    : undefined;
+  const quoteTone = quoteChange == null || quoteChange === 0 ? "flat" : quoteChange > 0 ? "up" : "down";
+  const rangeHigh = bars.length ? Math.max(...bars.map((bar) => bar.high)) : undefined;
+  const rangeLow = bars.length ? Math.min(...bars.map((bar) => bar.low)) : undefined;
+  const refresh = () => {
+    setLoading(true);
+    setAttempt((value) => value + 1);
+    void onRefreshQuote();
+  };
+  const selectMonths = (nextMonths: number, trigger: HTMLElement) => {
+    if (nextMonths === months) return;
+    const element = trigger.closest<HTMLElement>(".main");
+    scrollAnchor.current = element
+      ? {
+          element,
+          scrollTop: element.scrollTop,
+          atBottom: element.scrollHeight - element.clientHeight - element.scrollTop <= 2
+        }
+      : null;
+    setLoading(true);
+    onMonthsChange(nextMonths);
+  };
+  useLayoutEffect(() => {
+    if (!active) return;
+    const anchor = scrollAnchor.current;
+    if (!anchor) return;
+    scrollAnchor.current = null;
+    const { element, scrollTop, atBottom } = anchor;
+    if (!atBottom || !element.isConnected || Math.abs(element.scrollTop - scrollTop) > 2) return;
+    element.scrollTop = Math.max(0, element.scrollHeight - element.clientHeight);
+  }, [active]);
   return (
-    <section className="panel market-panel">
-      <div className="section-head">
-        <div>
-          <h3>{indexTitle(code)}{months === 0 ? "分时" : "历史走势"}</h3>
-          {latest && session && <p className="hint">
-            {new Intl.DateTimeFormat("sv-SE", { timeZone: session.time_zone, dateStyle: "short", timeStyle: "short" }).format(swiftDate(latest.time))}
-            {" · "}{session.time_zone_label} · {trend.source} · 指数点位
-          </p>}
-          {firstClose && lastClose && <p className="hint">
-            {firstClose.day} 至 {lastClose.day} · {lastClose.source} · {interval}收盘点位
-          </p>}
-        </div>
-        <div className="section-actions">
-          {trend && active && <span className="hint">获取于 {active.checkedAt}</span>}
-          <button className="ghost" onClick={() => setAttempt((value) => value + 1)} disabled={loading}>
-            {loading ? "获取中…" : "刷新"}
+    <>
+      <section className={`panel index-quote-panel ${quoteTone}`}>
+        <div className="index-quote-head">
+          <div className="index-quote-identity">
+            <span className="index-code-pill">{indexCodeLabel(code)}</span>
+            <div>
+              <h2>{indexTitle(code)}</h2>
+              <p>{indexMarketLabel(code)} · 指数行情</p>
+            </div>
+          </div>
+          <button className="ghost small index-quote-refresh" onClick={refresh}
+            disabled={pending || refreshingQuote}>
+            {pending || refreshingQuote ? "刷新中…" : "⟳ 刷新行情"}
           </button>
         </div>
-      </div>
-      <div className="segmented" role="group" aria-label="指数走势周期">
-        {INDEX_PERIODS.map((item) => (
-          <button key={item.months} className={months === item.months ? "active" : ""}
-            aria-pressed={months === item.months} onClick={() => onMonthsChange(item.months)}>
-            {item.label}
-          </button>
-        ))}
-      </div>
-      {error?.months === months && <p className="error">{error.message}</p>}
-      {trend && <IndexSessionChart trend={trend} />}
-      {history && <TrendChart
-        labels={history.map((row) => row.day)}
-        values={history.map((row) => row.value)}
-        baseline={firstClose?.value}
-        baselineLabel="首个收盘点位"
-        emptyText="暂无指数历史走势"
-      />}
-      {!active && loading && <div className="empty">{months === 0 ? "正在获取分时…" : "正在获取历史走势…"}</div>}
-    </section>
+        <div className="index-quote-body">
+          <div className="index-quote-primary">
+            <div className="index-quote-price">
+              <strong>{quoteValue != null ? formatMoney(quoteValue) : "—"}</strong>
+              <span>
+                <b>{quoteChange != null ? formatSigned(quoteChange) : "—"}</b>
+                <b>{quoteRate != null ? formatPercent(quoteRate) : "—"}</b>
+              </span>
+            </div>
+            <p className="index-quote-time">
+              {quoteTimestamp}
+              <span>·</span>
+              {quote ? "行情快照" : "最近可用行情"}
+              <span>·</span>
+              {quote?.timestamp ? indexQuoteSource(code) : history?.source ?? trend?.source ?? "公开行情"}
+            </p>
+          </div>
+          <dl className="index-quote-stats">
+            <div><dt>今开</dt><dd>{open != null ? formatMoney(open) : "—"}</dd></div>
+            <div><dt>最高</dt><dd className="up">{high != null ? formatMoney(high) : "—"}</dd></div>
+            <div><dt>最低</dt><dd className="down">{low != null ? formatMoney(low) : "—"}</dd></div>
+            <div><dt>昨收</dt><dd>{previousClose != null ? formatMoney(previousClose) : "—"}</dd></div>
+            <div><dt>成交量</dt><dd>{compactMarketNumber(volume)}</dd></div>
+            <div><dt>成交额</dt><dd>{compactMarketNumber(amount, "元")}</dd></div>
+            <div><dt>振幅</dt><dd>{amplitude != null ? formatPercent(amplitude) : "—"}</dd></div>
+            <div><dt>涨跌点</dt><dd className={quoteTone}>{quoteChange != null ? formatSigned(quoteChange) : "—"}</dd></div>
+          </dl>
+        </div>
+      </section>
+      <section className="panel market-panel index-chart-panel">
+        <div className="section-head">
+          <div>
+            <h3>{indexTitle(code)}{shownMonths === 0 ? "分时走势" : "行情走势"}</h3>
+            <p className="hint">
+              {shownMonths === 0
+                ? latest && session
+                  ? `${session.time_zone_label} · ${trend?.source ?? "公开行情"} · 指数点位与分钟成交量`
+                  : "盘中点位与量能"
+                : bars.length
+                  ? `${firstBar?.day} 至 ${lastBar?.day} · ${history?.source ?? "公开行情"} · ${interval} OHLC`
+                  : "历史开盘、最高、最低、收盘与量能"}
+            </p>
+          </div>
+          <div className="section-actions">
+            {shown && <span className="hint">{active ? "获取于" : "上次获取于"} {shown.checkedAt}</span>}
+            <button className="ghost small" onClick={refresh} disabled={pending || refreshingQuote}>
+              {pending ? "获取中…" : "⟳ 刷新"}
+            </button>
+          </div>
+        </div>
+        <div className="index-chart-toolbar">
+          <div className="segmented" role="group" aria-label="指数走势周期">
+            {INDEX_PERIODS.map((item) => (
+              <button key={item.months} className={months === item.months ? "active" : ""}
+                aria-pressed={months === item.months}
+                onClick={(event) => selectMonths(item.months, event.currentTarget)}>
+                {item.label}
+              </button>
+            ))}
+          </div>
+          {bars.length > 0 && (
+            <div className={`index-range-summary${pending && shown ? " is-loading" : ""}`}>
+              <span>区间 <b className={rangeChange != null && rangeChange >= 0 ? "up" : "down"}>
+                {rangeChange != null ? formatPercent(rangeChange) : "—"}
+              </b></span>
+              <span>最高 <b>{rangeHigh != null ? formatMoney(rangeHigh) : "—"}</b></span>
+              <span>最低 <b>{rangeLow != null ? formatMoney(rangeLow) : "—"}</b></span>
+              <span>K线 <b>{interval}</b></span>
+            </div>
+          )}
+        </div>
+        {error?.months === months && !shown && <p className="error">{error.message}</p>}
+        <div
+          className={`index-chart-stage${pending && shown ? " is-loading" : ""}`}
+          aria-busy={pending}
+        >
+          {trend && <IndexSessionChart trend={trend} />}
+          {history && bars.length > 1 && <IndexHistoryChart bars={bars} height={420} />}
+          {history && bars.length <= 1 && (
+            <div className="empty">当前区间没有足够的历史 K 线。</div>
+          )}
+          {!shown && pending && (
+            <div className="empty">{months === 0 ? "正在获取分时…" : "正在获取历史 K 线…"}</div>
+          )}
+          {pending && shown && <span className="index-chart-loading" role="status">正在获取…</span>}
+          {error?.months === months && shown && (
+            <p className="index-chart-error" role="alert">{error.message}</p>
+          )}
+        </div>
+      </section>
+    </>
   );
 }
 
 export default function MarketCenter({
-  indexStrip, selectedIndex, onSelect, onBack, backLabel, onRefreshIndices, indicesRefreshing, refreshSeconds
+  indexStrip, quotes, selectedIndex, onSelect, onBack, backLabel, onRefreshIndices,
+  indicesRefreshing, refreshSeconds
 }: {
   indexStrip: ReactNode;
+  quotes: IndexQuote[];
   onBack: () => void;
   backLabel: string;
   onRefreshIndices: () => Promise<void>;
@@ -241,6 +433,9 @@ export default function MarketCenter({
   const flowValues = (data?.flows?.points ?? []).map((point) => point[flow] / 100_000_000);
   const breadth = data?.breadth;
   const currentLabel = CATEGORIES.find((item) => item.id === category)?.label ?? "行情中心";
+  const selectedQuote = focusIndex
+    ? quotes.find((quote) => quote.index === focusIndex)
+    : undefined;
   const visibleErrors = (data?.errors ?? []).filter((message) => {
     if (focusIndex) return false;
     if (category === "overview") return !message.startsWith("板块");
@@ -292,8 +487,17 @@ export default function MarketCenter({
         ))}
 
       {focusIndex ? (
-        <IndexDetail key={focusIndex} code={focusIndex} months={indexMonths} onMonthsChange={setIndexMonths}
-          refreshTick={refreshTick} refreshSeconds={refreshSeconds} />
+        <IndexDetail
+          key={focusIndex}
+          code={focusIndex}
+          quote={selectedQuote}
+          months={indexMonths}
+          onMonthsChange={setIndexMonths}
+          refreshTick={refreshTick}
+          refreshSeconds={refreshSeconds}
+          onRefreshQuote={onRefreshIndices}
+          refreshingQuote={indicesRefreshing}
+        />
       ) : (
         <>
           {category === "overview" ? (

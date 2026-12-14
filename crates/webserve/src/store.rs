@@ -3,6 +3,26 @@ use mysql::prelude::*;
 use mysql::{Pool, TxOpts};
 use serde::Serialize;
 
+pub const MAX_REGISTRATIONS_PER_IP: u32 = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RegisterAccountError {
+    IpLimit,
+    Message(String),
+}
+
+impl From<String> for RegisterAccountError {
+    fn from(value: String) -> Self {
+        Self::Message(value)
+    }
+}
+
+impl From<&str> for RegisterAccountError {
+    fn from(value: &str) -> Self {
+        Self::Message(value.to_string())
+    }
+}
+
 #[derive(Clone)]
 pub struct Store {
     pool: Pool,
@@ -172,6 +192,12 @@ impl Store {
                 "ip",
                 "ALTER TABLE app_devices ADD COLUMN ip VARCHAR(45) NOT NULL DEFAULT '' AFTER ip_hash",
             ),
+            (
+                "app_users",
+                "registration_ip_hash",
+                "ALTER TABLE app_users ADD COLUMN registration_ip_hash CHAR(64) NOT NULL DEFAULT '' \
+                 AFTER consent_version, ADD KEY idx_user_registration_ip (registration_ip_hash)",
+            ),
         ] {
             let exists = connection
                 .exec_first::<u8, _, _>(
@@ -186,6 +212,35 @@ impl Store {
                     .map_err(|error| format!("升级账号表字段 {table}.{column} 失败：{error}"))?;
             }
         }
+        connection
+            .exec_drop(
+                "UPDATE app_users a \
+                 SET a.registration_ip_hash = COALESCE((\
+                   SELECT l.ip_hash FROM app_login_logs l \
+                   WHERE l.user_id = a.id AND l.result = 'registered' AND l.ip_hash <> '' \
+                   ORDER BY l.created_at ASC, l.id ASC LIMIT 1\
+                 ), (\
+                   SELECT d.ip_hash FROM app_devices d \
+                   WHERE d.user_id = a.id AND d.ip_hash <> '' \
+                   ORDER BY d.first_seen_at ASC, d.id ASC LIMIT 1\
+                 ), '') \
+                 WHERE a.registration_ip_hash = ''",
+                (),
+            )
+            .map_err(|error| format!("回填账号注册 IP 摘要失败：{error}"))?;
+        connection
+            .exec_drop(
+                "INSERT INTO app_registration_ip_limits \
+                 (ip_hash, registered_count, created_at, updated_at) \
+                 SELECT registration_ip_hash, COUNT(*), MIN(created_at), MAX(updated_at) \
+                 FROM app_users WHERE registration_ip_hash <> '' \
+                 GROUP BY registration_ip_hash \
+                 ON DUPLICATE KEY UPDATE \
+                 registered_count = GREATEST(registered_count, VALUES(registered_count)), \
+                 updated_at = GREATEST(updated_at, VALUES(updated_at))",
+                (),
+            )
+            .map_err(|error| format!("回填注册 IP 限额失败：{error}"))?;
         Ok(())
     }
 
@@ -307,6 +362,19 @@ impl Store {
             .map_err(|error| error.to_string())
     }
 
+    pub fn registration_ip_available(&self, ip_hash: &str) -> Result<bool, String> {
+        let mut connection = self.pool.get_conn().map_err(|error| error.to_string())?;
+        let count = connection
+            .exec_first::<u32, _, _>(
+                "SELECT registered_count FROM app_registration_ip_limits \
+                 WHERE ip_hash = ? LIMIT 1",
+                (ip_hash,),
+            )
+            .map_err(|error| error.to_string())?
+            .unwrap_or(0);
+        Ok(count < MAX_REGISTRATIONS_PER_IP)
+    }
+
     pub fn account_by_phone(&self, phone: &str) -> Result<Option<Account>, String> {
         let mut connection = self.pool.get_conn().map_err(|error| error.to_string())?;
         connection
@@ -378,32 +446,54 @@ impl Store {
         invite_hmac: Option<&str>,
         empty_board: &str,
         device: &DeviceInfo,
+        registration_ip_hash: &str,
         require_invite: bool,
-    ) -> Result<u64, String> {
+    ) -> Result<u64, RegisterAccountError> {
         let mut tx = self
             .pool
             .start_transaction(TxOpts::default())
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| RegisterAccountError::Message(error.to_string()))?;
 
         if require_invite && invite_hmac.is_none() {
             tx.rollback().ok();
-            return Err("当前注册方式需要邀请码。".to_string());
+            return Err("当前注册方式需要邀请码。".into());
         }
         let stored_mode = tx
             .exec_first::<String, _, _>(
                 "SELECT value FROM app_settings WHERE name = 'registration_mode' FOR UPDATE",
                 (),
             )
-            .map_err(|error| error.to_string())?
+            .map_err(|error| RegisterAccountError::Message(error.to_string()))?
             .unwrap_or_else(|| "invite".to_string());
         if stored_mode == "closed" {
             tx.rollback().ok();
-            return Err("当前暂未开放注册。".to_string());
+            return Err("当前暂未开放注册。".into());
         }
         let invite_required = stored_mode == "invite";
         if invite_required != require_invite {
             tx.rollback().ok();
-            return Err("注册方式已变化，请刷新页面后重试。".to_string());
+            return Err("注册方式已变化，请刷新页面后重试。".into());
+        }
+
+        tx.exec_drop(
+            "INSERT INTO app_registration_ip_limits \
+             (ip_hash, registered_count, created_at, updated_at) \
+             VALUES (?, 0, NOW(3), NOW(3)) \
+             ON DUPLICATE KEY UPDATE ip_hash = VALUES(ip_hash)",
+            (registration_ip_hash,),
+        )
+        .map_err(|error| RegisterAccountError::Message(error.to_string()))?;
+        let registered_from_ip = tx
+            .exec_first::<u32, _, _>(
+                "SELECT registered_count FROM app_registration_ip_limits \
+                 WHERE ip_hash = ? FOR UPDATE",
+                (registration_ip_hash,),
+            )
+            .map_err(|error| RegisterAccountError::Message(error.to_string()))?
+            .unwrap_or(0);
+        if registered_from_ip >= MAX_REGISTRATIONS_PER_IP {
+            tx.rollback().ok();
+            return Err(RegisterAccountError::IpLimit);
         }
 
         let mut consumed_invite_id: Option<u64> = None;
@@ -414,38 +504,45 @@ impl Store {
                      WHERE code_hmac = ? AND status = 1 AND expires_at > NOW() FOR UPDATE",
                     (hmac,),
                 )
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| RegisterAccountError::Message(error.to_string()))?;
             let Some((invite_id, used, max)) = invite else {
-                return Err("邀请码无效、已过期或已用完。".to_string());
+                return Err("邀请码无效、已过期或已用完。".into());
             };
             if used >= max {
-                return Err("邀请码已用完。".to_string());
+                return Err("邀请码已用完。".into());
             }
             consumed_invite_id = Some(invite_id);
             tx.exec_drop(
                 "UPDATE app_invites SET used_count = used_count + 1 WHERE id = ?",
                 (invite_id,),
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| RegisterAccountError::Message(error.to_string()))?;
         }
 
         tx.exec_drop(
             "INSERT INTO app_users (phone, password_hash, board_key, status, \
-             must_change_password, board_version, consent_version, consented_at) \
-             VALUES (?, ?, ?, 1, 0, 0, ?, NOW(3))",
-            (phone, password_hash, board_key, consent_version),
+             must_change_password, board_version, consent_version, consented_at, \
+             registration_ip_hash) \
+             VALUES (?, ?, ?, 1, 0, 0, ?, NOW(3), ?)",
+            (
+                phone,
+                password_hash,
+                board_key,
+                consent_version,
+                registration_ip_hash,
+            ),
         )
-        .map_err(|error| friendly_duplicate(error.to_string()))?;
-        let user_id = tx
-            .last_insert_id()
-            .ok_or_else(|| "创建账号失败：未返回用户 ID。".to_string())?;
+        .map_err(|error| RegisterAccountError::Message(friendly_duplicate(error.to_string())))?;
+        let user_id = tx.last_insert_id().ok_or_else(|| {
+            RegisterAccountError::Message("创建账号失败：未返回用户 ID。".to_string())
+        })?;
 
         if let Some(invite_id) = consumed_invite_id {
             tx.exec_drop(
                 "UPDATE app_invites SET used_by_user_id = ?, last_used_at = NOW(3) WHERE id = ?",
                 (user_id, invite_id),
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| RegisterAccountError::Message(error.to_string()))?;
         }
 
         tx.exec_drop(
@@ -454,7 +551,7 @@ impl Store {
              board_bytes = VALUES(board_bytes), updated_at = CURRENT_TIMESTAMP(3)",
             (board_key, empty_board, empty_board.len()),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| RegisterAccountError::Message(error.to_string()))?;
 
         tx.exec_drop(
             DEVICE_UPSERT_SQL,
@@ -470,9 +567,18 @@ impl Store {
                 &device.ip,
             ),
         )
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| RegisterAccountError::Message(error.to_string()))?;
 
-        tx.commit().map_err(|error| error.to_string())?;
+        tx.exec_drop(
+            "UPDATE app_registration_ip_limits \
+             SET registered_count = registered_count + 1, updated_at = NOW(3) \
+             WHERE ip_hash = ?",
+            (registration_ip_hash,),
+        )
+        .map_err(|error| RegisterAccountError::Message(error.to_string()))?;
+
+        tx.commit()
+            .map_err(|error| RegisterAccountError::Message(error.to_string()))?;
         Ok(user_id)
     }
 
@@ -1119,12 +1225,21 @@ const SCHEMA: &[&str] = &[
      last_login_ip_hash CHAR(64) NOT NULL DEFAULT '', \
      consent_version VARCHAR(16) NOT NULL DEFAULT '', \
      consented_at DATETIME(3) NULL, \
+     registration_ip_hash CHAR(64) NOT NULL DEFAULT '', \
      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), \
      updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3), \
      PRIMARY KEY (id), \
      UNIQUE KEY uk_phone (phone), \
      UNIQUE KEY uk_board_key (board_key), \
+     KEY idx_user_registration_ip (registration_ip_hash), \
      KEY idx_last_sync (last_sync_at)\
+     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
+    "CREATE TABLE IF NOT EXISTS app_registration_ip_limits (\
+     ip_hash CHAR(64) NOT NULL, \
+     registered_count INT UNSIGNED NOT NULL DEFAULT 0, \
+     created_at DATETIME(3) NOT NULL, \
+     updated_at DATETIME(3) NOT NULL, \
+     PRIMARY KEY (ip_hash)\
      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
     "CREATE TABLE IF NOT EXISTS app_sessions (\
      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT, \

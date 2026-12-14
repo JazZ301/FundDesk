@@ -115,9 +115,9 @@
   "metrics" : {
     "health" : {
       "failed" : 1,
-      "fresh" : 2,
+      "fresh" : 1,
       "missing" : 2,
-      "stale" : 3
+      "stale" : 4
     },
     "holdings" : [
       {

@@ -18,6 +18,7 @@ pub mod search;
 pub mod sources;
 pub mod storage;
 pub mod swift;
+pub mod sync;
 pub mod t_assistant;
 
 pub use model::*;

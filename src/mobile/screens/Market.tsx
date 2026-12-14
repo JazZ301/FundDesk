@@ -8,11 +8,12 @@ import {
   formatPercent,
   formatSigned,
   indexTitle,
+  type IndexHistorySeries,
+  type IndexQuote,
   type IndexTrend,
-  type MarketCenter,
-  type Nav
+  type MarketCenter
 } from "../../api";
-import { IndexSessionChart, LineChart } from "../../chart";
+import { IndexHistoryChart, IndexSessionChart } from "../../chart";
 import { useOptionalAuth } from "../auth";
 import { useMobile } from "../context";
 import { readCached } from "../readCache";
@@ -108,6 +109,10 @@ export default function MarketScreen() {
     ...indices.quotes,
     ...asianIndices.filter((quote) => !indices.quotes.some((item) => item.index === quote.index))
   ];
+  const breadthTotal = Math.max(
+    1,
+    (center?.breadth?.advancing ?? 0) + (center?.breadth?.flat ?? 0) + (center?.breadth?.declining ?? 0)
+  );
 
   return (
     <Page className="m-market-page">
@@ -127,13 +132,20 @@ export default function MarketScreen() {
             <SectionTitle title="九大指数" hint="点击查看分时与历史" />
             <div className="m-market-grid">
               {allIndices.map((quote) => (
-                <button type="button" className="m-market-tile" key={quote.index} onClick={() => push({ kind: "index", code: quote.index })}>
+                <button type="button" className={`m-market-tile ${tone(quote.rate)}`} key={quote.index}
+                  onClick={() => push({ kind: "index", code: quote.index })}>
                   <div><span>{indexTitle(quote.index)}</span><small>{quote.index}</small></div>
                   <strong>{formatMoney(quote.value)}</strong>
                   <div className={tone(quote.rate)}>
                     <b>{formatPercent(quote.rate)}</b>
                     <em>{formatSigned(quote.change)}</em>
                   </div>
+                  {(quote.high != null || quote.low != null) && (
+                    <div className="m-market-tile-range">
+                      <span>高 {quote.high != null ? formatMoney(quote.high) : "—"}</span>
+                      <span>低 {quote.low != null ? formatMoney(quote.low) : "—"}</span>
+                    </div>
+                  )}
                   <small>{formatDataStamp(quote.timestamp)}</small>
                 </button>
               ))}
@@ -157,6 +169,22 @@ export default function MarketScreen() {
                 <span className="down">下跌 {center?.breadth?.declining ?? "—"}</span>
               </div>
             </div>
+            {center?.breadth?.advancing != null && (
+              <div className="m-market-breadth-bar" aria-label="上涨、平盘、下跌家数占比">
+                <i
+                  className="up-bg"
+                  style={{ width: `${(center.breadth.advancing ?? 0) / breadthTotal * 100}%` }}
+                />
+                <i
+                  className="flat-bg"
+                  style={{ width: `${(center.breadth.flat ?? 0) / breadthTotal * 100}%` }}
+                />
+                <i
+                  className="down-bg"
+                  style={{ width: `${(center.breadth.declining ?? 0) / breadthTotal * 100}%` }}
+                />
+              </div>
+            )}
             <div className="m-flow-row">
               <div><span>主力</span><b className={tone(latestFlow?.main)}>{flowValue(latestFlow?.main)}</b></div>
               <div><span>超大单</span><b className={tone(latestFlow?.huge)}>{flowValue(latestFlow?.huge)}</b></div>
@@ -223,16 +251,21 @@ export default function MarketScreen() {
   );
 }
 
-type Range = 1 | 3 | 12 | 60;
+type Range = 1 | 3 | 6 | 12 | 36 | 60;
 
 export function IndexDetailScreen({ code }: { code: string }) {
-  const { back } = useMobile();
+  const { back, indices, asianIndices, refresh, refreshing } = useMobile();
+  const quote: IndexQuote | undefined = [
+    ...indices.quotes,
+    ...asianIndices
+  ].find((item) => item.index === code);
   const [trend, setTrend] = useState<IndexTrend | null>(null);
-  const [history, setHistory] = useState<Nav[]>([]);
+  const [history, setHistory] = useState<IndexHistorySeries | null>(null);
   const [mode, setMode] = useState<"intraday" | "history">("intraday");
   const [months, setMonths] = useState<Range>(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
     let active = true;
@@ -240,7 +273,8 @@ export function IndexDetailScreen({ code }: { code: string }) {
     readCached(
       `mobile:index-trend:${code}`,
       60 * 1000,
-      () => api.indexTrend(code)
+      () => api.indexTrend(code),
+      { force: refreshTick > 0 }
     )
       .then((value) => { if (active) setTrend(value); })
       .catch((reason) => { if (active) setError(formatError(reason)); })
@@ -255,7 +289,8 @@ export function IndexDetailScreen({ code }: { code: string }) {
     readCached(
       `mobile:index-history:${code}:${months}`,
       5 * 60 * 1000,
-      () => api.indexHistory(code, months, false)
+      () => api.indexBars(code, months, refreshTick > 0),
+      { force: refreshTick > 0 }
     )
       .then((value) => {
         if (!active) return;
@@ -265,40 +300,122 @@ export function IndexDetailScreen({ code }: { code: string }) {
       .catch((reason) => { if (active) setError(formatError(reason)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [code, mode, months]);
+  }, [code, mode, months, refreshTick]);
 
   const points = trend?.points ?? [];
   const latest = points.at(-1);
-  const first = points[0];
-  const reference = trend?.previousClose;
-  const rate = latest && reference
-    ? (latest.value - reference) / Math.abs(reference) * 100
+  const bars = history?.bars ?? [];
+  const firstBar = bars[0];
+  const lastBar = bars.at(-1);
+  const reference = quote?.previousClose ?? trend?.previousClose ?? firstBar?.close;
+  const value = quote?.value ?? latest?.value ?? lastBar?.close;
+  const change = quote?.change ?? (value != null && reference != null ? value - reference : undefined);
+  const rate = quote?.rate ?? (change != null && reference
+    ? change / Math.abs(reference) * 100
+    : undefined);
+  const open = quote?.open ?? points[0]?.value ?? lastBar?.open;
+  const high = quote?.high ?? (points.length ? Math.max(...points.map((point) => point.value)) : undefined) ?? lastBar?.high;
+  const low = quote?.low ?? (points.length ? Math.min(...points.map((point) => point.value)) : undefined) ?? lastBar?.low;
+  const volume = quote?.volume
+    ?? (trend?.volumes?.length
+      ? trend.volumes.reduce((sum, point) => sum + point.value, 0)
+      : lastBar?.volume);
+  const amount = quote?.amount ?? lastBar?.amount;
+  const amplitude = high != null && low != null && reference
+    ? (high - low) / Math.abs(reference) * 100
     : undefined;
+  const rangeChange = firstBar && lastBar && firstBar.close !== 0
+    ? (lastBar.close - firstBar.close) / firstBar.close * 100
+    : undefined;
+  const market = code.startsWith("sh") || code.startsWith("sz")
+    ? "沪深市场"
+    : code.startsWith("hk") ? "港股市场"
+      : code.startsWith("us") ? "美股市场"
+        : code.startsWith("jp") ? "日股市场" : "韩股市场";
+  const codeLabel = code.startsWith("sh") || code.startsWith("sz")
+    ? code.toUpperCase()
+    : code === "usINX" ? "US.SPX"
+      : code === "usIXIC" ? "US.IXIC"
+        : code === "jpN225" ? "JP.N225"
+          : code === "krKS11" ? "KR.KOSPI"
+            : code.toUpperCase();
+  const quoteTime = quote?.timestamp
+    ? formatDataStamp(quote.timestamp)
+    : latest
+      ? formatChinaDateTime(latest.time)
+      : "等待行情";
+  const source = quote
+    ? (code.startsWith("jp") || code.startsWith("kr") ? "Naver Finance" : "腾讯行情")
+    : history?.source ?? trend?.source ?? "公开行情";
+  const refreshAll = () => {
+    setRefreshTick((value) => value + 1);
+    void refresh();
+  };
+  const historyRanges: [Range, string][] = [
+    [1, "1月"],
+    [3, "3月"],
+    [6, "半年"],
+    [12, "1年"],
+    [36, "3年"],
+    [60, "5年"]
+  ];
 
   return (
-    <Page>
-      <AppBar title={indexTitle(code)} subtitle={code} onBack={back} compact />
+    <Page className="m-index-detail-page">
+      <AppBar
+        title={indexTitle(code)}
+        subtitle={codeLabel}
+        onBack={back}
+        compact
+        actions={<IconButton icon="refresh" label="刷新行情" onClick={refreshAll} disabled={refreshing || (mode === "intraday" ? loading : false)} primary />}
+      />
       <div className="m-scroll">
-        <div className="m-container">
-          <Card className="m-index-hero">
-            <div>
-              <span>最新点位</span>
-              <strong>{latest ? formatMoney(latest.value) : "—"}</strong>
-              <b className={tone(rate)}>{formatPercent(rate)}</b>
+        <div className="m-container m-index-detail-container">
+          <section className={`m-index-terminal ${tone(change)}`}>
+            <div className="m-index-terminal-head">
+              <span className="m-index-market-pill">{market}</span>
+              <span>{codeLabel}</span>
+              <em>行情快照</em>
             </div>
-            <small>{latest ? formatChinaDateTime(latest.time) : "等待行情"} · {trend?.session.time_zone_label ?? "北京时间"}</small>
-          </Card>
-          <Segmented
-            value={mode}
-            options={[{ value: "intraday", label: "分时" }, { value: "history", label: "历史" }]}
-            onChange={setMode}
-          />
+            <div className="m-index-main-quote">
+              <strong>{value != null ? formatMoney(value) : "—"}</strong>
+              <div>
+                <b>{change != null ? formatSigned(change) : "—"}</b>
+                <b>{formatPercent(rate)}</b>
+              </div>
+            </div>
+            <p className="m-index-quote-time">
+              {quoteTime}
+              <span>·</span>
+              {source}
+            </p>
+            <dl className="m-index-metrics">
+              <div><dt>今开</dt><dd>{open != null ? formatMoney(open) : "—"}</dd></div>
+              <div><dt>最高</dt><dd className="up">{high != null ? formatMoney(high) : "—"}</dd></div>
+              <div><dt>最低</dt><dd className="down">{low != null ? formatMoney(low) : "—"}</dd></div>
+              <div><dt>昨收</dt><dd>{reference != null ? formatMoney(reference) : "—"}</dd></div>
+              <div><dt>成交量</dt><dd>{money(volume)}</dd></div>
+              <div><dt>成交额</dt><dd>{money(amount)}</dd></div>
+              <div><dt>振幅</dt><dd>{formatPercent(amplitude)}</dd></div>
+              <div><dt>涨跌点</dt><dd className={tone(change)}>{change != null ? formatSigned(change) : "—"}</dd></div>
+            </dl>
+          </section>
+          <div className="m-index-chart-tabs" role="tablist" aria-label="指数走势类型">
+            <button type="button" role="tab" aria-selected={mode === "intraday"}
+              className={mode === "intraday" ? "active" : ""} onClick={() => setMode("intraday")}>
+              分时
+            </button>
+            <button type="button" role="tab" aria-selected={mode === "history"}
+              className={mode === "history" ? "active" : ""} onClick={() => setMode("history")}>
+              K线
+            </button>
+          </div>
           {mode === "intraday" && (
-            <Card className="m-chart-card">
+            <Card className="m-chart-card m-index-chart-card">
               <SectionTitle
                 title="分时走势"
-                hint={first && latest ? `${points.length} 个点` : ""}
-                action={<span className={tone(rate)}>{formatPercent(rate)}</span>}
+                hint={points.length ? `${points.length} 个分钟点 · 量能` : ""}
+                action={<span className={tone(change)}>{formatPercent(rate)}</span>}
               />
               {loading && !trend && <Spinner />}
               {trend && !loading && <IndexSessionChart trend={trend} />}
@@ -306,36 +423,48 @@ export function IndexDetailScreen({ code }: { code: string }) {
             </Card>
           )}
           {mode === "history" && (
-            <Card className="m-chart-card">
-              <SectionTitle title="历史点位" hint={`${history.length} 个披露日`} />
-              <div className="m-chip-row">
-                {([
-                  [1, "近1月"],
-                  [3, "近3月"],
-                  [12, "近1年"],
-                  [60, "近5年"]
-                ] as [Range, string][]).map(([value, label]) => (
-                  <Chip key={value} active={months === value} onClick={() => setMonths(value)}>{label}</Chip>
+            <Card className="m-chart-card m-index-chart-card">
+              <SectionTitle
+                title="历史 K 线"
+                hint={bars.length ? `${bars.length} 根 · ${history?.interval === "week" ? "周线" : history?.interval === "month" ? "月线" : "日线"}` : ""}
+                action={rangeChange != null ? <span className={tone(rangeChange)}>{formatPercent(rangeChange)}</span> : undefined}
+              />
+              <div className="m-index-range-tabs" role="tablist" aria-label="K 线周期">
+                {historyRanges.map(([value, label]) => (
+                  <button
+                    type="button"
+                    role="tab"
+                    key={value}
+                    aria-selected={months === value}
+                    className={months === value ? "active" : ""}
+                    onClick={() => setMonths(value)}
+                  >
+                    {label}
+                  </button>
                 ))}
               </div>
-              {loading && <Spinner />}
-              {!loading && history.length > 1 && (
-                <LineChart
-                  points={history.map((nav) => ({ label: nav.day.slice(5), value: nav.value }))}
-                  height={270}
-                  digits={2}
-                />
+              {bars.length > 0 && (
+                <div className="m-index-range-line">
+                  <span>最高 <b>{formatMoney(Math.max(...bars.map((bar) => bar.high)))}</b></span>
+                  <span>最低 <b>{formatMoney(Math.min(...bars.map((bar) => bar.low)))}</b></span>
+                  <span className="m-index-range-days">{firstBar?.day} 至 {lastBar?.day}</span>
+                </div>
               )}
-              {!loading && history.length <= 1 && <div className="m-inline-loading">当前区间没有足够历史数据。</div>}
+              {loading && !history && <Spinner />}
+              {bars.length > 1 && <IndexHistoryChart bars={bars} height={340} />}
+              {!loading && bars.length <= 1 && <div className="m-inline-loading">当前区间没有足够历史 K 线。</div>}
               {error && <Banner tone="warn">{error}</Banner>}
             </Card>
           )}
-          {(trend?.source || trend?.session) && (
+          {(source || trend?.session) && (
             <Card className="m-market-note">
               <Icon name="info" size={18} />
               <div>
-                <b>{trend?.source ?? "公开行情"}</b>
-                <p>{trend?.session.time_zone_label ?? "北京时间"} · 交易时段可能延迟。</p>
+                <b>{source}</b>
+                <p>
+                  {trend?.session.time_zone_label ?? (code.startsWith("us") ? "美东" : code.startsWith("jp") ? "日本" : code.startsWith("kr") ? "韩国" : "北京时间")}
+                  {" · "}行情可能延迟；K 线由公开接口提供，缺失时不补造数据。
+                </p>
               </div>
             </Card>
           )}

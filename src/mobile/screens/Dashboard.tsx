@@ -32,6 +32,8 @@ import {
 type Filter = "all" | "holding" | "macd" | "red";
 type RedView = "funds" | "indices";
 
+const HIDE_MONEY_KEY = "funddesk.mobile.hideMoney";
+
 const FILTERS: { id: Filter; label: string }[] = [
   { id: "all", label: "全部自选" },
   { id: "holding", label: "我的持仓" },
@@ -209,7 +211,7 @@ export default function DashboardScreen() {
     return value === "holding" || value === "macd" || value === "red" ? value : "all";
   });
   const [redView, setRedView] = useState<RedView>("funds");
-  const [hidden, setHidden] = useState(false);
+  const [hidden, setHidden] = useState(() => localStorage.getItem(HIDE_MONEY_KEY) === "1");
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [actionFund, setActionFund] = useState<FundRow | null>(null);
@@ -234,6 +236,14 @@ export default function DashboardScreen() {
   const selectFilter = (next: Filter) => {
     setFilter(next);
     localStorage.setItem("funddesk.mobile.filter", next);
+  };
+
+  const toggleHidden = () => {
+    setHidden((value) => {
+      const next = !value;
+      localStorage.setItem(HIDE_MONEY_KEY, next ? "1" : "0");
+      return next;
+    });
   };
 
   const openActions = (row: FundRow) => {
@@ -286,7 +296,7 @@ export default function DashboardScreen() {
           : "添加基金或导入持仓开始使用"}
         actions={hasAnyFunds ? (
           <>
-            <IconButton icon={hidden ? "eyeOff" : "eye"} label={hidden ? "显示金额" : "隐藏金额"} onClick={() => setHidden((value) => !value)} />
+            <IconButton icon={hidden ? "eyeOff" : "eye"} label={hidden ? "显示金额" : "隐藏金额"} onClick={toggleHidden} />
             <IconButton icon="search" label="搜索自选" onClick={() => setSearchOpen(true)} />
             <IconButton icon="refresh" label="刷新行情" onClick={() => void refresh()} disabled={refreshing} primary />
           </>

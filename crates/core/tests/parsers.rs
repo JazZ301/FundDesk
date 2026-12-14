@@ -352,6 +352,12 @@ fn decodes_seven_index_quotes() {
     assert_eq!(sh.rate, dec("0.01"));
     assert_eq!(sh.timestamp, "2026-11-26 16:14:27");
     assert_eq!(sh.turnover, Some(dec("613332810452")));
+    assert_eq!(sh.previous_close, Some(dec("3476.47")));
+    assert_eq!(sh.open, Some(dec("3490.14")));
+    assert_eq!(sh.high, Some(dec("3497.81")));
+    assert_eq!(sh.low, Some(dec("3455.04")));
+    assert_eq!(sh.volume, Some(dec("454062959")));
+    assert_eq!(sh.amount, Some(dec("613332810452")));
     assert!(quotes
         .iter()
         .any(|quote| quote.index == MarketIndex::HangSeng));

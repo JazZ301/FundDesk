@@ -6,16 +6,17 @@ pub use quote_hub::{QuoteHub, QuoteHubConfig, QuoteSnapshot};
 use funddesk_core::board_ops::{FundDetailTab, FundTableColumn, HoldingPlacement};
 use funddesk_core::cache::{now_seconds, Cached, ResearchCache};
 use funddesk_core::clock::{
-    can_poll_estimates, day, estimate_market_closure, is_a_share_after_close, is_a_share_trading,
-    previous_trading_day, shanghai,
+    can_poll_estimates, day, estimate_market_closure, expected_published_nav_day,
+    is_a_share_after_close, is_a_share_trading, nav_history_cache_seconds, previous_trading_day,
+    shanghai,
 };
 use funddesk_core::import::{HoldingsImport, HoldingsImportReport, HoldingsImportRow};
 use funddesk_core::market::{
-    etf_quote_symbol, filter_index_history, CustomFuturesQuote, EtfQuote, FuturesCandle,
-    FuturesFiveSessions, FuturesInstrument, FuturesIntraday, FuturesQuote, FuturesSessionPrices,
-    FuturesSuggestion, IndexHistoryInterval, IndexQuote, IndexTrendData, MarketBreadth,
-    MarketFlowSeries, MarketIndex, SectorCategory, SectorFlow, SectorPeriod, StockHistory,
-    StockHistoryRange, StockQuote,
+    etf_quote_symbol, filter_index_bars, filter_index_history, CustomFuturesQuote, EtfQuote,
+    FuturesCandle, FuturesFiveSessions, FuturesInstrument, FuturesIntraday, FuturesQuote,
+    FuturesSessionPrices, FuturesSuggestion, IndexHistoryInterval, IndexHistorySeries, IndexQuote,
+    IndexTrendData, MarketBreadth, MarketFlowSeries, MarketIndex, SectorCategory, SectorFlow,
+    SectorPeriod, StockHistory, StockHistoryRange, StockQuote,
 };
 use funddesk_core::metrics::{DayProfitExclusion, EstimateHealth, FundMetrics, Portfolio};
 use funddesk_core::model::{
@@ -204,14 +205,44 @@ const RED_INDEX_FORCE_MIN_INTERVAL: Duration = Duration::from_secs(10);
 /// 红利指数上游失败后的冷却。日频数据不值得在故障时高频重试。
 const RED_INDEX_FAILURE_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 
-/// 净值一天只更新一次，但晚间发布窗口内仍可能补发当日净值。
-/// 共享缓存 1 小时，既把多用户重复请求降到"每只基金每小时一次"，
-/// 又不会让晚间的新净值整夜不可见。
-const NAV_HISTORY_CACHE_SECONDS: f64 = 60.0 * 60.0;
+const NAV_HISTORY_CACHE_VERSION: &str = "fund-nav-history-v2";
+/// 手动刷新只允许在极短共享窗口内触发一次真实上游请求。
+/// 这既保护上游，又让同一批同时点击刷新的请求共享第一次结果。
+const NAV_FORCE_DEDUPE_SECONDS: f64 = 10.0;
 
 /// 上游失败后的短冷却。等待同一只基金的请求直接回退旧值，
 /// 避免每个等待者各付一次超时，形成串行重试队列。
 const UPSTREAM_FAILURE_COOLDOWN_SECONDS: u64 = 30;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct NavHistoryCache {
+    navs: Vec<Nav>,
+    #[serde(default)]
+    pending_attempts: u32,
+}
+
+fn latest_nav_day(navs: &[Nav]) -> Option<&str> {
+    navs.iter().map(|nav| nav.day.as_str()).max()
+}
+
+fn nav_history_confirmed(fund: &Fund, navs: &[Nav], now: chrono::DateTime<chrono::Utc>) -> bool {
+    latest_nav_day(navs).is_some_and(|latest| {
+        latest >= expected_published_nav_day(fund.is_cross_border(), now).as_str()
+    })
+}
+
+fn nav_check_due(
+    fund: &Fund,
+    latest_day: Option<&str>,
+    checked_at: Option<SwiftDate>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    let Some(checked) = checked_at.and_then(|value| value.to_utc()) else {
+        return true;
+    };
+    let interval = nav_history_cache_seconds(fund.is_cross_border(), latest_day, 0, now);
+    now.signed_duration_since(checked) >= chrono::Duration::seconds(interval as i64)
+}
 
 fn read_red_index_cache(state: &AppState) -> Option<Cached<RedIndexBoard>> {
     if let Some(cached) = state.cache.read::<RedIndexBoard>(RED_INDEX_CACHE_KEY) {
@@ -474,6 +505,7 @@ pub struct FundRow {
     pub estimate_time: Option<String>,
     pub estimate_timestamp: Option<SwiftDate>,
     pub estimate_market_day: Option<String>,
+    pub estimate_base_day: Option<String>,
     pub estimate_source: Option<String>,
     pub estimate_fresh: bool,
     pub day_profit: Option<f64>,
@@ -598,20 +630,26 @@ pub fn build_view(
         .holdings
         .iter()
         .map(|holding| {
-            let snapshot = board
-                .snapshots
-                .get(holding.id())
-                .cloned()
-                .unwrap_or_default();
-            let metrics = FundMetrics::new(holding, &snapshot, now);
+            let empty = Snapshot::default();
+            let snapshot = board.snapshots.get(holding.id()).unwrap_or(&empty);
+            let metrics = FundMetrics::new(holding, snapshot, now);
             let nav = snapshot.nav();
             let effective = snapshot.effective_estimate(now);
-            let estimate = snapshot.estimate.as_ref();
+            let today = day(now);
+            // 今日官方净值已公布后，保留最后一次估算用于置灰展示；
+            // 其他情况下基准日不一致或已经过期的估算不再作为当前估算展示。
+            let superseded = nav.is_some_and(|nav| nav.day == today)
+                && snapshot.estimate.is_some()
+                && effective.is_none();
+            let estimate = if effective.is_some() || superseded {
+                snapshot.estimate.as_ref()
+            } else {
+                None
+            };
             let observation = board
                 .observations
                 .as_ref()
                 .and_then(|observations| observations.get(holding.id()));
-            let today = day(now);
             FundRow {
                 code: holding.id().to_string(),
                 name: holding.fund.name.clone(),
@@ -639,6 +677,7 @@ pub fn build_view(
                 estimate_time: sw_date_text(estimate.map(|estimate| estimate.timestamp)),
                 estimate_timestamp: estimate.map(|estimate| estimate.timestamp),
                 estimate_market_day: estimate.map(|estimate| estimate.market_day.clone()),
+                estimate_base_day: estimate.and_then(|estimate| estimate.base_day.clone()),
                 estimate_source: estimate.and(snapshot.estimate_source.clone()),
                 estimate_fresh: effective.is_some(),
                 day_profit: to_f64(metrics.display_day_profit(closure)),
@@ -889,6 +928,19 @@ async fn target_etf_series(
     Ok(series)
 }
 
+fn filter_estimate_series_for_nav_day(
+    series: Vec<Estimate>,
+    nav_day: Option<&str>,
+) -> Vec<Estimate> {
+    match nav_day {
+        Some(day) => series
+            .into_iter()
+            .filter(|point| point.base_day.as_deref() == Some(day))
+            .collect(),
+        None => series,
+    }
+}
+
 pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
     let board = state.board.lock().unwrap().clone();
     let now = chrono::Utc::now();
@@ -943,10 +995,13 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
             .get(holding.id())
             .cloned()
             .unwrap_or_default();
-        let nav_due = snapshot
-            .nav_checked_at
-            .and_then(|value| value.to_utc())
-            .is_none_or(|checked| now - checked > chrono::Duration::minutes(20));
+        let nav_due = manual
+            || nav_check_due(
+                &holding.fund,
+                snapshot.nav().map(|nav| nav.day.as_str()),
+                snapshot.nav_checked_at,
+                now,
+            );
         let want_estimate = manual || can_poll_estimates(now);
         let semaphore = semaphore.clone();
         let quote_hub = quote_hub.clone();
@@ -954,22 +1009,16 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
             let _permit = semaphore.acquire_owned().await.ok();
             let navs = if nav_due {
                 if let Some(hub) = &quote_hub {
-                    hub.nav_history(&holding.fund).await
+                    hub.nav_history(&holding.fund, manual).await
                 } else {
                     let lock = fetch_lock(&format!("fund-nav/{}", holding.fund.code));
                     let _guard = lock.lock().await;
-                    cached_with_status(
-                        &cache,
-                        &format!("fund-nav-history-v1/{}", holding.fund.code),
-                        NAV_HISTORY_CACHE_SECONDS,
-                        false,
-                        async {
-                            market
-                                .nav_history(&holding.fund, 20)
-                                .await
-                                .map_err(|error| error.to_string())
-                        },
-                    )
+                    cached_nav_history(&cache, &holding.fund, manual, async {
+                        market
+                            .nav_history(&holding.fund, 20)
+                            .await
+                            .map_err(|error| error.to_string())
+                    })
                     .await
                     .ok()
                     .map(|(navs, _)| navs)
@@ -1064,9 +1113,11 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
                     snapshot.merge_history(&[nav]);
                 }
                 if let Some(estimate) = sina.estimate {
-                    snapshot.estimate_available = Some(true);
-                    if snapshot.merge_estimate(&estimate) {
-                        snapshot.estimate_source = Some("新浪财经".to_string());
+                    let existing_usable = snapshot.effective_estimate(now).is_some();
+                    if snapshot.estimate_matches_nav_day(&estimate)
+                        && snapshot.merge_estimate(&estimate, "新浪财经", existing_usable)
+                    {
+                        snapshot.estimate_available = Some(true);
                     }
                 }
                 snapshot.estimate_checked_at = Some(SwiftDate::now());
@@ -1082,9 +1133,11 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
                 {
                     if let Some(base) = snapshot.nav().cloned() {
                         if let Some(estimate) = etf_estimate(&base, quote, now, passthrough) {
-                            if snapshot.merge_estimate(&estimate) {
+                            let existing_usable = snapshot.effective_estimate(now).is_some();
+                            if snapshot.estimate_matches_nav_day(&estimate)
+                                && snapshot.merge_estimate(&estimate, "目标 ETF", existing_usable)
+                            {
                                 snapshot.estimate_available = Some(true);
-                                snapshot.estimate_source = Some("目标 ETF".to_string());
                                 snapshot.estimate_checked_at = Some(SwiftDate::now());
                                 changed = true;
                             }
@@ -1704,7 +1757,7 @@ pub async fn fund_detail(
         .find(|holding| holding.id() == code)
         .cloned()
         .ok_or_else(|| "未找到基金".to_string())?;
-    let snapshot = board.snapshots.get(code).cloned().unwrap_or_default();
+    let mut snapshot = board.snapshots.get(code).cloned().unwrap_or_default();
     let history_key = format!("fund-history/{code}");
     let profile_key = format!("fund-profile/{code}");
     let disclosure_key = format!("fund-disclosure/{code}");
@@ -1817,7 +1870,7 @@ pub async fn fund_detail(
         });
         match (target_code, base) {
             (Some(target_code), Some(base)) => {
-                let key = format!("fund-target-estimate/{code}");
+                let key = format!("fund-target-estimate/{code}/{target_code}/{}", base.day);
                 cached_with_status(&state.cache, &key, 90.0, force, async {
                     target_etf_series(
                         state,
@@ -1868,13 +1921,27 @@ pub async fn fund_detail(
                 .collect::<HashMap<_, _>>()
         })
         .unwrap_or_default();
-    let (estimate_series, estimate_source, estimate_failed) = target_series
+    let (mut estimate_series, estimate_source, estimate_failed) = target_series
         .map(|series| (series, Some("目标 ETF".to_string()), false))
         .unwrap_or_else(|| {
             let (series, failed) = estimate_series.unwrap_or((Vec::new(), true));
             let source = (!series.is_empty()).then(|| "新浪财经".to_string());
             (series, source, failed)
         });
+    let snapshot_nav_day = snapshot.nav().map(|nav| nav.day.clone());
+    estimate_series =
+        filter_estimate_series_for_nav_day(estimate_series, snapshot_nav_day.as_deref());
+    let estimate_source = estimate_source.filter(|_| !estimate_series.is_empty());
+    if let Some(nav) = snapshot.nav() {
+        let mismatched = snapshot
+            .estimate
+            .as_ref()
+            .is_some_and(|estimate| estimate.base_day.as_deref() != Some(nav.day.as_str()));
+        if mismatched {
+            snapshot.estimate = None;
+            snapshot.estimate_source = None;
+        }
+    }
     let (stock_quotes, stock_quote_failed) = stock_quotes.unwrap_or((HashMap::new(), true));
     let theme = news::theme_label(&holding.fund.name, &holding.fund.kind).map(str::to_string);
     Ok(FundDetailView {
@@ -2077,6 +2144,79 @@ where
     }
 }
 
+/// 专用净值历史缓存：已确认的最新净值长缓存，待发布净值短检查并指数退避。
+///
+/// 手动刷新（`force = true`）会在 10 秒共享窗口内合并重复请求；
+/// 窗口之外才真正绕过缓存。该逻辑与网页端 `QuoteHub` 保持一致。
+async fn cached_nav_history<F>(
+    cache: &ResearchCache,
+    fund: &Fund,
+    force: bool,
+    fetch: F,
+) -> Result<(Vec<Nav>, bool), String>
+where
+    F: Future<Output = Result<Vec<Nav>, String>>,
+{
+    let key = format!("{NAV_HISTORY_CACHE_VERSION}/{}", fund.code);
+    let stored = cache.read::<NavHistoryCache>(&key);
+    let now = chrono::Utc::now();
+    if let Some(cached) = &stored {
+        let age = cached.age_seconds(now_seconds());
+        if force {
+            if age <= NAV_FORCE_DEDUPE_SECONDS {
+                return Ok((cached.payload.navs.clone(), false));
+            }
+        } else {
+            let ttl = nav_history_cache_seconds(
+                fund.is_cross_border(),
+                latest_nav_day(&cached.payload.navs),
+                cached.payload.pending_attempts,
+                now,
+            );
+            if age <= ttl {
+                return Ok((cached.payload.navs.clone(), false));
+            }
+        }
+    }
+    if let Some(remaining) = failure_cooldown_remaining(&key) {
+        return match stored {
+            Some(cached) => Ok((cached.payload.navs, true)),
+            None => Err(format!(
+                "上游请求失败，{} 秒内不再重试",
+                remaining.as_secs().max(1)
+            )),
+        };
+    }
+    match fetch.await {
+        Ok(navs) => {
+            let pending_attempts = if nav_history_confirmed(fund, &navs, now) {
+                0
+            } else {
+                stored
+                    .as_ref()
+                    .map(|cached| cached.payload.pending_attempts)
+                    .unwrap_or(0)
+                    .saturating_add(1)
+            };
+            let _ = cache.write(
+                &key,
+                &NavHistoryCache {
+                    navs: navs.clone(),
+                    pending_attempts,
+                },
+            );
+            clear_failure(&key);
+            Ok((navs, false))
+        }
+        Err(error) => {
+            mark_failure(&key);
+            stored
+                .map(|cached| (cached.payload.navs, true))
+                .ok_or(error)
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MarketCenterView {
@@ -2195,6 +2335,33 @@ pub async fn index_history(
         cached(&state.cache, &key, 300.0, fetch).await?
     };
     Ok(filter_index_history(rows, months))
+}
+
+pub async fn index_bars(
+    state: &AppState,
+    index: MarketIndex,
+    months: u32,
+    force: bool,
+) -> Result<IndexHistorySeries, String> {
+    let interval =
+        IndexHistoryInterval::for_months(months).ok_or_else(|| "未知指数历史周期".to_string())?;
+    let key = format!("index-bars-v1/{}/{}", index.raw(), interval.key());
+    let fetch = async {
+        state
+            .market
+            .index_bars(index, interval)
+            .await
+            .map_err(|error| error.to_string())
+    };
+    let mut series = if force {
+        let series = fetch.await?;
+        let _ = state.cache.write(&key, &series);
+        series
+    } else {
+        cached(&state.cache, &key, 300.0, fetch).await?
+    };
+    series.bars = filter_index_bars(series.bars, months);
+    Ok(series)
 }
 
 pub async fn stock_history(
@@ -2744,6 +2911,7 @@ pub fn finish_refresh(state: &AppState, checked_quotes: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::str::FromStr;
 
     fn red_index_test_board(as_of: &str) -> RedIndexBoard {
         RedIndexBoard {
@@ -3090,10 +3258,16 @@ mod tests {
         let quote = |index: MarketIndex, value: i64| IndexQuote {
             index,
             value: Decimal::from(value),
+            previous_close: None,
+            open: None,
+            high: None,
+            low: None,
             change: Decimal::ZERO,
             rate: Decimal::ZERO,
             timestamp: "2026-12-01 11:06:00".to_string(),
             turnover: None,
+            volume: None,
+            amount: None,
         };
         let full_snapshot = || {
             MarketIndex::DISPLAY_ORDER
@@ -3225,6 +3399,215 @@ mod tests {
         let _ = std::fs::remove_dir_all(directory);
     }
 
+    fn test_nav(day: &str, value: &str, rate: &str) -> Nav {
+        Nav {
+            day: day.to_string(),
+            value: Decimal::from_str(value).unwrap(),
+            rate: Some(Decimal::from_str(rate).unwrap()),
+            annualized_rate: None,
+            cumulative_value: None,
+            source: "test".to_string(),
+        }
+    }
+
+    fn test_estimate(
+        market_day: &str,
+        base_day: &str,
+        percent: &str,
+        timestamp: SwiftDate,
+    ) -> Estimate {
+        Estimate {
+            timestamp,
+            market_day: market_day.to_string(),
+            base_day: Some(base_day.to_string()),
+            value: Decimal::from_str("0.71555").unwrap(),
+            percent: Decimal::from_str(percent).unwrap(),
+        }
+    }
+
+    fn write_nav_cache(
+        cache: &ResearchCache,
+        fund: &Fund,
+        navs: &[Nav],
+        saved_at: f64,
+        pending_attempts: u32,
+    ) {
+        let key = format!("{NAV_HISTORY_CACHE_VERSION}/{}", fund.code);
+        std::fs::create_dir_all(cache.root()).unwrap();
+        let cached = Cached {
+            saved_at,
+            payload: NavHistoryCache {
+                navs: navs.to_vec(),
+                pending_attempts,
+            },
+        };
+        std::fs::write(cache.path(&key), serde_json::to_vec(&cached).unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn nav_cache_reuses_confirmed_history_and_coalesces_forced_refresh() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-nav-cache-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let cache = ResearchCache::new(&directory);
+        let fund = Fund {
+            code: "006327".to_string(),
+            name: "易方达中证海外互联网50ETF联接(QDII)A".to_string(),
+            kind: "指数型-海外股票".to_string(),
+            initials: String::new(),
+            pinyin: String::new(),
+        };
+        let today = day(chrono::Utc::now());
+        let navs = vec![test_nav(&today, "0.7078", "0.51")];
+        write_nav_cache(&cache, &fund, &navs, now_seconds() - 3600.0, 0);
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let first_calls = calls.clone();
+        let first_navs = navs.clone();
+        let first = cached_nav_history(&cache, &fund, false, async move {
+            first_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(first_navs)
+        })
+        .await
+        .unwrap();
+        assert_eq!(first.0[0].day, today);
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        let forced_calls = calls.clone();
+        let forced_navs = navs.clone();
+        let forced = cached_nav_history(&cache, &fund, true, async move {
+            forced_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(forced_navs)
+        })
+        .await
+        .unwrap();
+        assert_eq!(forced.0[0].day, today);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let deduped_calls = calls.clone();
+        cached_nav_history(&cache, &fund, true, async move {
+            deduped_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(navs)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "10 秒共享窗口应合并重复强制刷新"
+        );
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn pending_nav_cache_expires_and_increments_backoff() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-nav-pending-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let cache = ResearchCache::new(&directory);
+        let fund = Fund {
+            code: "006327".to_string(),
+            name: "易方达中证海外互联网50ETF联接(QDII)A".to_string(),
+            kind: "指数型-海外股票".to_string(),
+            initials: String::new(),
+            pinyin: String::new(),
+        };
+        let stale = vec![test_nav("2000-01-01", "0.6500", "0.10")];
+        write_nav_cache(&cache, &fund, &stale, now_seconds() - 2.0 * 60.0 * 60.0, 0);
+
+        let navs = cached_nav_history(&cache, &fund, false, async { Ok(stale.clone()) })
+            .await
+            .unwrap();
+        assert_eq!(navs.0[0].day, "2000-01-01");
+        let stored = cache
+            .read::<NavHistoryCache>(&format!("{NAV_HISTORY_CACHE_VERSION}/{}", fund.code))
+            .unwrap();
+        assert_eq!(stored.payload.pending_attempts, 1);
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn estimate_series_drops_points_from_a_previous_nav_base() {
+        let now = SwiftDate::from_utc(chrono::Utc::now());
+        let series = vec![
+            test_estimate("2026-12-14", "2026-12-10", "1.6122", now),
+            test_estimate("2026-12-14", "2026-12-11", "0.5616", now),
+        ];
+        let filtered = filter_estimate_series_for_nav_day(series, Some("2026-12-11"));
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].base_day.as_deref(), Some("2026-12-11"));
+    }
+
+    #[test]
+    fn build_view_hides_estimate_that_does_not_match_latest_nav() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-build-view-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let storage = BoardStorage::new(&directory);
+        let now = funddesk_core::clock::timestamp("2026-12-14", "17:45").unwrap();
+        let holding = Holding {
+            fund: Fund {
+                code: "006327".to_string(),
+                name: "易方达中证海外互联网50ETF联接(QDII)A".to_string(),
+                kind: "指数型-海外股票".to_string(),
+                initials: String::new(),
+                pinyin: String::new(),
+            },
+            shares: Some(Decimal::from(142_552)),
+            cost_per_share: None,
+            groups: None,
+        };
+        let mut snapshot = Snapshot {
+            history: vec![test_nav("2026-12-11", "0.7078", "0.51")],
+            ..Snapshot::default()
+        };
+        snapshot.estimate = Some(test_estimate(
+            "2026-12-14",
+            "2026-12-10",
+            "1.6122",
+            SwiftDate::from_utc(funddesk_core::clock::timestamp("2026-12-14", "16:04").unwrap()),
+        ));
+        snapshot.estimate_source = Some("新浪财经".to_string());
+        let mut board = Board {
+            holdings: vec![holding],
+            ..Board::default()
+        };
+        board.snapshots.insert("006327".to_string(), snapshot);
+
+        let view = build_view(&board, &storage, now);
+        let row = &view.rows[0];
+        assert_eq!(row.estimate_rate, None);
+        assert_eq!(row.estimate_source, None);
+        assert_eq!(row.day_profit, None);
+        assert_eq!(
+            row.exclusion.as_deref(),
+            Some("估值基准日与正式净值日不一致")
+        );
+
+        // 今日官方净值公布后，保留最近估算，但标记为失效供界面置灰。
+        board.snapshots.get_mut("006327").unwrap().history = vec![
+            test_nav("2026-12-11", "0.7078", "0.51"),
+            test_nav("2026-12-14", "0.7100", "0.31"),
+        ];
+        let view = build_view(&board, &storage, now);
+        let row = &view.rows[0];
+        assert_eq!(row.estimate_rate, Some(1.6122));
+        assert!(!row.estimate_fresh);
+        assert_eq!(row.estimate_base_day.as_deref(), Some("2026-12-10"));
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
     #[test]
     fn failure_cooldown_can_be_cleared() {
         let key = format!(
@@ -3262,6 +3645,189 @@ mod tests {
             cost_per_share: None,
             groups: None,
         }
+    }
+
+    #[derive(Clone)]
+    struct ValuationMock {
+        state: Arc<Mutex<ValuationMockState>>,
+    }
+
+    struct ValuationMockState {
+        nav_day: String,
+        nav_value: String,
+    }
+
+    async fn valuation_mock(
+        axum::extract::State(mock): axum::extract::State<ValuationMock>,
+        uri: axum::http::Uri,
+    ) -> String {
+        let path = uri.path();
+        if path.contains("f10/lsjz") {
+            let state = mock.state.lock().unwrap();
+            return serde_json::json!({
+                "Data": {
+                    "LSJZList": [{
+                        "FSRQ": state.nav_day,
+                        "DWJZ": state.nav_value,
+                        "LJJZ": state.nav_value,
+                        "JZZZL": "0.51"
+                    }]
+                }
+            })
+            .to_string();
+        }
+        if path.contains("getEstimateNetworthPic") {
+            let now = chrono::Utc::now().with_timezone(&shanghai());
+            let today = now.format("%Y-%m-%d").to_string();
+            let min_time = now.format("%H:%M:%S").to_string();
+            let older = mock.state.lock().unwrap().nav_day.clone();
+            return serde_json::json!({
+                "result": {
+                    "status": { "code": 0 },
+                    "data": {
+                        "worth": 0.7042,
+                        "worth_date": older.replace('-', ""),
+                        "worth_rate": 0.0015645,
+                        "networth": [{
+                            "symbol": "006327",
+                            "min_time": min_time,
+                            "pre_date": today,
+                            "pre_nav": "0.7148",
+                            "nav_pct": "1.5082",
+                            "pre_nav2": "0.7163",
+                            "nav2_pct": "1.7162"
+                        }]
+                    }
+                }
+            })
+            .to_string();
+        }
+
+        let mut fields = vec!["0".to_string(); 88];
+        fields[1] = "中概互联网ETF易方达".to_string();
+        fields[3] = "0.889".to_string();
+        fields[4] = "0.874".to_string();
+        fields[30] = chrono::Utc::now()
+            .with_timezone(&shanghai())
+            .format("%Y%m%d%H%M%S")
+            .to_string();
+        fields[32] = "1.72".to_string();
+        fields[78] = "0.8849".to_string();
+        fields[81] = "0.8797".to_string();
+        format!("v_sh513050=\"{}\";", fields.join("~"))
+    }
+
+    async fn start_valuation_mock(
+        nav_day: String,
+        nav_value: String,
+    ) -> (u16, Arc<Mutex<ValuationMockState>>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = Arc::new(Mutex::new(ValuationMockState { nav_day, nav_value }));
+        let app = axum::Router::new()
+            .route("/{*path}", axum::routing::get(valuation_mock))
+            .with_state(ValuationMock {
+                state: state.clone(),
+            });
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (port, state)
+    }
+
+    fn valuation_sources(port: u16) -> Sources {
+        let base = format!("http://127.0.0.1:{port}");
+        let mut sources = Sources::default();
+        sources.eastmoney.fund_api = base.clone();
+        sources.sina.stock = base.clone();
+        sources.tencent.qt = base;
+        sources
+    }
+
+    #[tokio::test]
+    async fn stale_nav_then_new_nav_converges_to_target_etf_estimate() {
+        let now = chrono::Utc::now();
+        let expected_day = previous_trading_day(now);
+        let older_day =
+            previous_trading_day(funddesk_core::clock::timestamp(&expected_day, "12:00").unwrap());
+        let (port, mock_state) =
+            start_valuation_mock(older_day.clone(), "0.7042".to_string()).await;
+        let market = MarketClient::with_sources(valuation_sources(port)).unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-valuation-e2e-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let hub = Arc::new(QuoteHub::new(
+            market.clone(),
+            QuoteHubConfig {
+                nav_force_dedupe: Duration::ZERO,
+                ..QuoteHubConfig::default()
+            },
+        ));
+        let mut state = AppState::open_with(
+            directory.clone(),
+            market,
+            ResearchCache::new(&directory),
+            Arc::new(Mutex::new(None)),
+        );
+        state.save_on_refresh = false;
+        state.quote_hub = Some(hub);
+        let mut board = Board::default();
+        board.holdings.push(Holding {
+            fund: Fund {
+                code: "006327".to_string(),
+                name: "易方达中证海外互联网50ETF联接(QDII)A".to_string(),
+                kind: "指数型-海外股票".to_string(),
+                initials: String::new(),
+                pinyin: String::new(),
+            },
+            shares: Some(Decimal::from_str("142552.56").unwrap()),
+            cost_per_share: Some(Decimal::from_str("1.0929").unwrap()),
+            groups: None,
+        });
+        board.snapshots.insert(
+            "006327".to_string(),
+            Snapshot {
+                history: vec![test_nav(&older_day, "0.7042", "0.16")],
+                target_etf_code: Some("513050".to_string()),
+                ..Snapshot::default()
+            },
+        );
+        *state.board.lock().unwrap() = board;
+
+        let stale = refresh_board(&state, true).await;
+        let stale_row = &stale.rows[0];
+        assert_eq!(stale_row.nav, Some(0.7042));
+        assert_eq!(stale_row.estimate_source.as_deref(), Some("新浪财经"));
+        assert_eq!(
+            stale_row.estimate_base_day.as_deref(),
+            Some(older_day.as_str())
+        );
+        assert!((stale_row.estimate_rate.unwrap() - 1.6122).abs() < 0.0001);
+        assert!((stale_row.estimate_value.unwrap() - 0.71555).abs() < 0.00001);
+        assert!((stale_row.value.unwrap() - 100385.51).abs() < 0.01);
+        assert!((stale_row.day_profit.unwrap() - 1617.97).abs() < 0.05);
+
+        {
+            let mut mocked = mock_state.lock().unwrap();
+            mocked.nav_day = expected_day.clone();
+            mocked.nav_value = "0.7078".to_string();
+        }
+
+        let fresh = refresh_board(&state, true).await;
+        let fresh_row = &fresh.rows[0];
+        assert_eq!(fresh_row.nav, Some(0.7078));
+        assert_eq!(fresh_row.estimate_source.as_deref(), Some("目标 ETF"));
+        assert_eq!(
+            fresh_row.estimate_base_day.as_deref(),
+            Some(expected_day.as_str())
+        );
+        assert!((fresh_row.estimate_rate.unwrap() - 0.5616).abs() < 0.0001);
+        assert!((fresh_row.value.unwrap() - 100898.70).abs() < 0.01);
+        assert!((fresh_row.day_profit.unwrap() - 566.60).abs() < 0.02);
+
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[tokio::test]

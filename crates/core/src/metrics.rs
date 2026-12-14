@@ -54,6 +54,9 @@ impl Snapshot {
             if estimate.market_day <= nav.day {
                 return None;
             }
+            if estimate.base_day.as_deref() != Some(nav.day.as_str()) {
+                return None;
+            }
         }
         Some(estimate)
     }
@@ -77,17 +80,47 @@ impl Snapshot {
         self.history = values[start..].to_vec();
     }
 
-    /// 返回是否采纳了这条估值；只有真正采纳时才应更新估值来源。
-    pub fn merge_estimate(&mut self, quote: &Estimate) -> bool {
-        if self
-            .estimate
-            .as_ref()
-            .is_some_and(|existing| existing.timestamp.0 > quote.timestamp.0)
-        {
-            return false;
+    /// 估值是否以当前最新官方净值为基准。
+    pub fn estimate_matches_nav_day(&self, quote: &Estimate) -> bool {
+        self.nav()
+            .is_none_or(|nav| quote.base_day.as_deref() == Some(nav.day.as_str()))
+    }
+
+    /// 按来源优先级合并估值，返回是否采纳。
+    ///
+    /// 目标 ETF 的 IOPV 口径优先于新浪财经的模型估算。只要已有一条仍然有效的
+    /// 目标 ETF 估值，就不能被时间戳更新的新浪估值覆盖；反过来，目标 ETF 可以
+    /// 替换有效的新浪估值，即使它的采样时间略早，避免来源在两个刷新周期之间摇摆。
+    pub fn merge_estimate(
+        &mut self,
+        quote: &Estimate,
+        source: &str,
+        existing_usable: bool,
+    ) -> bool {
+        if let Some(existing) = &self.estimate {
+            let incoming_priority = estimate_source_priority(Some(source));
+            let current_priority = estimate_source_priority(self.estimate_source.as_deref());
+            if existing_usable {
+                if incoming_priority < current_priority {
+                    return false;
+                }
+                if incoming_priority == current_priority && existing.timestamp.0 > quote.timestamp.0
+                {
+                    return false;
+                }
+            }
         }
         self.estimate = Some(quote.clone());
+        self.estimate_source = Some(source.to_string());
         true
+    }
+}
+
+fn estimate_source_priority(source: Option<&str>) -> u8 {
+    match source {
+        Some("目标 ETF") => 2,
+        Some("新浪财经") => 1,
+        _ => 0,
     }
 }
 
@@ -192,6 +225,12 @@ impl FundMetrics {
             .is_some_and(|estimate| estimate.market_day != today)
         {
             exclusion = Some(DayProfitExclusion::DifferentMarketDay);
+        } else if snapshot
+            .estimate
+            .as_ref()
+            .is_some_and(|estimate| estimate.base_day.as_deref() != Some(nav.day.as_str()))
+        {
+            exclusion = Some(DayProfitExclusion::MismatchedBase);
         } else if let Some(quote) = snapshot.effective_estimate(now) {
             if quote.base_day.as_deref() == Some(nav.day.as_str()) {
                 estimated = Some((quote.value - nav.value) * shares);
@@ -257,12 +296,9 @@ impl Portfolio {
             .filter(|holding| holding.shares.unwrap_or_default() > Decimal::ZERO)
         {
             portfolio.holding_count += 1;
-            let snapshot = board
-                .snapshots
-                .get(holding.id())
-                .cloned()
-                .unwrap_or_default();
-            let metrics = FundMetrics::new(holding, &snapshot, now);
+            let empty = Snapshot::default();
+            let snapshot = board.snapshots.get(holding.id()).unwrap_or(&empty);
+            let metrics = FundMetrics::new(holding, snapshot, now);
             match metrics.value {
                 Some(value) => {
                     portfolio.value = Some(portfolio.value.unwrap_or_default() + value);
@@ -488,5 +524,112 @@ mod tests {
         let portfolio = Portfolio::new(&board_with_navs(), now);
         assert_eq!(portfolio.day_profit(), None);
         assert_eq!(portfolio.published_day_count, 0);
+    }
+
+    fn estimate(
+        day: &str,
+        base_day: Option<&str>,
+        percent: &str,
+        timestamp_value: DateTime<Utc>,
+    ) -> Estimate {
+        Estimate {
+            timestamp: crate::swift::SwiftDate::from_utc(timestamp_value),
+            market_day: day.to_string(),
+            base_day: base_day.map(str::to_string),
+            value: dec("1.2"),
+            percent: dec(percent),
+        }
+    }
+
+    #[test]
+    fn effective_estimate_requires_current_nav_as_base() {
+        let now = timestamp("2026-11-30", "10:00").unwrap();
+        let mut snapshot = Snapshot {
+            history: vec![nav("2026-11-27", "1.1", "10.0")],
+            ..Snapshot::default()
+        };
+        snapshot.estimate = Some(estimate(
+            "2026-11-30",
+            Some("2026-11-26"),
+            "1.0",
+            now - chrono::Duration::minutes(5),
+        ));
+        assert!(snapshot.effective_estimate(now).is_none());
+        assert!(!snapshot.estimate_matches_nav_day(snapshot.estimate.as_ref().unwrap()));
+
+        snapshot.estimate = Some(estimate(
+            "2026-11-30",
+            Some("2026-11-27"),
+            "1.0",
+            now - chrono::Duration::minutes(5),
+        ));
+        assert!(snapshot.effective_estimate(now).is_some());
+        assert!(snapshot.estimate_matches_nav_day(snapshot.estimate.as_ref().unwrap()));
+    }
+
+    #[test]
+    fn day_profit_reports_mismatched_estimate_base() {
+        let now = timestamp("2026-11-30", "10:00").unwrap();
+        let mut board = board_with_navs();
+        let snapshot = board.snapshots.get_mut("000001").unwrap();
+        snapshot.estimate = Some(estimate(
+            "2026-11-30",
+            Some("2026-11-26"),
+            "1.0",
+            now - chrono::Duration::minutes(5),
+        ));
+
+        let metrics = FundMetrics::new(&board.holdings[0], snapshot, now);
+        assert_eq!(metrics.estimated_day_profit, None);
+        assert_eq!(
+            metrics.day_profit_exclusion,
+            Some(DayProfitExclusion::MismatchedBase)
+        );
+    }
+
+    #[test]
+    fn estimate_source_priority_prevents_source_flapping() {
+        let now = timestamp("2026-11-30", "10:00").unwrap();
+        let mut snapshot = Snapshot {
+            history: vec![nav("2026-11-27", "1.1", "10.0")],
+            ..Snapshot::default()
+        };
+        let target = estimate(
+            "2026-11-30",
+            Some("2026-11-27"),
+            "2.0",
+            now - chrono::Duration::minutes(5),
+        );
+        let sina_newer = estimate(
+            "2026-11-30",
+            Some("2026-11-27"),
+            "1.5",
+            now - chrono::Duration::minutes(2),
+        );
+        let target_older = estimate(
+            "2026-11-30",
+            Some("2026-11-27"),
+            "1.8",
+            now - chrono::Duration::minutes(4),
+        );
+
+        assert!(snapshot.merge_estimate(&sina_newer, "新浪财经", true));
+        assert!(snapshot.merge_estimate(&target, "目标 ETF", true));
+        assert_eq!(snapshot.estimate_source.as_deref(), Some("目标 ETF"));
+        assert!(!snapshot.merge_estimate(&sina_newer, "新浪财经", true));
+        assert_eq!(snapshot.estimate.as_ref().unwrap().percent, dec("2.0"));
+
+        // 目标 ETF 估值的采样时间略早于新浪，也应优先替换有效的新浪估值。
+        let mut snapshot = Snapshot {
+            history: vec![nav("2026-11-27", "1.1", "10.0")],
+            ..Snapshot::default()
+        };
+        assert!(snapshot.merge_estimate(&sina_newer, "新浪财经", true));
+        assert!(snapshot.merge_estimate(&target_older, "目标 ETF", true));
+        assert_eq!(snapshot.estimate_source.as_deref(), Some("目标 ETF"));
+
+        // 原目标 ETF 已失效时，允许新浪重新接管。
+        assert!(snapshot.merge_estimate(&sina_newer, "新浪财经", false));
+        assert_eq!(snapshot.estimate_source.as_deref(), Some("新浪财经"));
     }
 }

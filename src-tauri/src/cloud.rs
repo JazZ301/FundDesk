@@ -301,18 +301,12 @@ fn session_token(response: &reqwest::Response) -> Option<String> {
 
 fn local_sync_envelope(state: &AppState) -> Result<SyncEnvelope, CloudError> {
     let board = {
-        let mut board = state
+        let board = state
             .board
             .lock()
             .map_err(|_| CloudError::new("看板锁定失败。", 0, "board_lock"))?
             .clone();
-        board.snapshots.clear();
-        if let Some(observations) = &mut board.observations {
-            for observation in observations.values_mut() {
-                observation.series = None;
-            }
-        }
-        board
+        funddesk_core::sync::sync_payload(&board)
     };
     let mut files = HashMap::new();
     for name in USER_FILES {
@@ -564,18 +558,7 @@ pub async fn cloud_sync_restore(app: AppHandle) -> Result<CloudRestoreView, Clou
             .board
             .lock()
             .map_err(|_| CloudError::new("看板锁定失败。", 0, "board_lock"))?;
-        let mut restored = envelope.board;
-        let codes = restored
-            .holdings
-            .iter()
-            .map(|holding| holding.id().to_string())
-            .collect::<std::collections::HashSet<_>>();
-        restored.snapshots = current
-            .snapshots
-            .iter()
-            .filter(|(code, _)| codes.contains(*code))
-            .map(|(code, snapshot)| (code.clone(), snapshot.clone()))
-            .collect();
+        let restored = funddesk_core::sync::merge_sync_payload(&current, &envelope.board);
         funddesk_core::backup::restore_board(&state.storage, &restored, &current)
             .map_err(|error| CloudError::new(error.to_string(), 0, "restore"))?;
         *current = restored;

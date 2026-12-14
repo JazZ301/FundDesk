@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  type PointerEvent as ReactPointerEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from "react";
 import {
   api,
   formatError,
@@ -77,11 +83,15 @@ function yearTicks(points: { day: string }[]): { index: number; year: string }[]
 export function RedIndexPanel({
   compact = false,
   initialCode,
-  fundName
+  fundName,
+  selectedCode,
+  onSelectCode
 }: {
   compact?: boolean;
   initialCode?: string;
   fundName?: string;
+  selectedCode?: string | null;
+  onSelectCode?: (code: string | null) => void;
 }) {
   const ownerTools = useOwnerTools();
   const [board, setBoard] = useState<RedIndexBoard | null>(null);
@@ -93,6 +103,12 @@ export function RedIndexPanel({
   const [exportStatus, setExportStatus] = useState("");
   const [posterTemplate, setPosterTemplate] = useState<"auto" | RedPosterTemplateId>("auto");
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [initialized, setInitialized] = useState(false);
+  const [localOpen, setLocalOpen] = useState<string | null>(null);
+  const controlledOpen = selectedCode !== undefined;
+  const activeSelected = compact
+    ? selected
+    : controlledOpen ? selectedCode ?? undefined : localOpen ?? selected;
 
   useEffect(() => {
     let active = true;
@@ -116,14 +132,42 @@ export function RedIndexPanel({
   }, []);
 
   useEffect(() => {
-    if (selected || !board?.indices.length) return;
-    const fallback = fundName ? indexForFund(fundName) : undefined;
-    setSelected(
+    if (!board?.indices.length) return;
+    if (controlledOpen) {
+      setInitialized(true);
+      return;
+    }
+    if (compact && (initialCode || selected)) return;
+    if (!compact && initialized) return;
+    const fallback = initialCode ?? (fundName ? indexForFund(fundName) : undefined);
+    const next =
       board.indices.find((index) => index.code === fallback)?.code ??
         board.indices.find((index) => index.code === "H30269")?.code ??
-        board.indices[0].code
-    );
-  }, [board, fundName, selected]);
+        board.indices[0].code;
+    setSelected(next);
+    if (!compact) setLocalOpen(next);
+    setInitialized(true);
+    onSelectCode?.(next);
+  }, [board, compact, controlledOpen, fundName, initialCode, initialized, onSelectCode, selected]);
+
+  const selectIndex = (code: string) => {
+    if (compact) {
+      setSelected(code);
+      setInitialized(true);
+      onSelectCode?.(code);
+      return;
+    }
+    setInitialized(true);
+    if (controlledOpen) {
+      const next = selectedCode === code ? null : code;
+      if (next) setSelected(next);
+      onSelectCode?.(next);
+      return;
+    }
+    const next = localOpen === code ? null : code;
+    setLocalOpen(next);
+    if (next) setSelected(next);
+  };
 
   const refresh = async () => {
     if (refreshing) return;
@@ -139,7 +183,8 @@ export function RedIndexPanel({
     }
   };
 
-  const current = board?.indices.find((index) => index.code === selected) ?? board?.indices[0];
+  const current = board?.indices.find((index) => index.code === activeSelected) ?? board?.indices[0];
+  const openCode = controlledOpen ? selectedCode : localOpen;
 
   const exportPoster = async () => {
     if (!board || !board.indices.length || exporting) return;
@@ -184,7 +229,11 @@ export function RedIndexPanel({
 
   if (loading && !board) {
     return (
-      <section className="red-index-panel" aria-label="红利指数估值">
+      <section
+        id={compact ? undefined : "red-index-workspace"}
+        className={`red-index-panel${compact ? "" : " red-index-workspace-panel red-index-state-panel"}`}
+        aria-label="红利指数估值"
+      >
         <div className="red-index-loading">正在读取官方指数估值…</div>
       </section>
     );
@@ -192,7 +241,11 @@ export function RedIndexPanel({
 
   if (!board || !current) {
     return (
-      <section className="red-index-panel" aria-label="红利指数估值">
+      <section
+        id={compact ? undefined : "red-index-workspace"}
+        className={`red-index-panel${compact ? "" : " red-index-workspace-panel red-index-state-panel"}`}
+        aria-label="红利指数估值"
+      >
         <div className="red-index-loading">
           官方指数估值暂不可用{error ? `：${error}` : "。"}
         </div>
@@ -201,10 +254,14 @@ export function RedIndexPanel({
   }
 
   return (
-    <section className="red-index-panel" aria-label="红利指数估值">
+    <section
+      id={compact ? undefined : "red-index-workspace"}
+      className={`red-index-panel${compact ? "" : " red-index-workspace-panel"}`}
+      aria-label="红利指数估值"
+    >
       <div className="red-index-head">
         <div>
-          <h2>红利指数估值</h2>
+          <h2>{compact ? "红利指数估值" : "红利指数温度"}</h2>
           <p>
             截至 {formatDay(board.asOf)} · 10Y 国债 {board.bondYield == null ? "—" : `${board.bondYield.toFixed(2)}%`} · {board.source}
           </p>
@@ -239,82 +296,48 @@ export function RedIndexPanel({
       </div>
 
       {!compact && (
-        <div className="red-index-ranking">
+        <div className="red-index-accordion" aria-label="四只红利指数温度列表">
           {[...board.indices]
             .sort((left, right) => (left.temperature ?? 101) - (right.temperature ?? 101))
-            .map((index, position) => (
-              <button
-                key={index.code}
-                className={`red-index-rank${index.code === current.code ? " current" : ""}`}
-                onClick={() => setSelected(index.code)}
-              >
-                <span className="red-index-ordinal">{position + 1}</span>
-                <span className="red-index-rank-name">
-                  <strong>{index.name}</strong>
-                  <em>{index.code}</em>
-                </span>
-                <span className="red-index-temp-track" aria-hidden="true">
-                  <i
-                    className={`tone-${temperatureTone(index.temperature)}`}
-                    style={{ width: `${index.temperature ?? 0}%` }}
-                  />
-                </span>
-                <b className={`tone-${temperatureTone(index.temperature)}`}>
-                  {index.temperature == null ? "—" : index.temperature.toFixed(1)}
-                </b>
-                <span className="red-index-label">{index.temperatureLabel}</span>
-              </button>
-            ))}
-        </div>
-      )}
-
-      {!compact && (
-        <div className="red-index-matrix-wrap">
-          <table className="red-index-matrix">
-            <thead>
-              <tr>
-                <th>指数</th>
-                <th>温度</th>
-                <th title="周线 RSI(14)，* 为本周未完成">RSI</th>
-                <th>PE</th>
-                <th>PE 10年</th>
-                <th>PB</th>
-                <th>股息率</th>
-                <th>股债利差</th>
-                <th>52周涨幅</th>
-              </tr>
-            </thead>
-            <tbody>
-              {board.indices.map((index) => (
-                <tr
+            .map((index, position) => {
+              const expanded = openCode === index.code;
+              const bodyId = `red-index-body-${index.code}`;
+              const width = Math.min(100, Math.max(0, index.temperature ?? 0));
+              return (
+                <section
                   key={index.code}
-                  className={index.code === current.code ? "current" : ""}
-                  onClick={() => setSelected(index.code)}
+                  className={`red-index-item tone-${temperatureTone(index.temperature)}${expanded ? " expanded" : ""}`}
                 >
-                  <td><strong>{index.name}</strong><em>{index.code}</em></td>
-                  <td><b className={`tone-${temperatureTone(index.temperature)}`}>{index.temperature == null ? "—" : index.temperature.toFixed(1)}</b></td>
-                  <td>
-                    <b
-                      className={`tone-${rsiTone(index.rsiZone)}`}
-                      title={`周线 RSI(14) · ${rsiZoneLabel(index.rsiZone)} · ${formatDay(index.rsiAsOf ?? "")}${index.rsiProvisional ? "（本周未完成）" : ""}`}
-                    >
-                      {index.rsi == null
-                        ? "—"
-                        : `${index.rsi.toFixed(0)}${index.rsiProvisional ? "*" : ""}`}
-                    </b>
-                  </td>
-                  <td>{index.pe == null ? "—" : index.pe.toFixed(2)}</td>
-                  <td>{percent(index.pePercentiles.tenYear)}</td>
-                  <td>{index.pb == null ? "—" : index.pb.toFixed(2)}</td>
-                  <td>{index.dividendYield == null ? "—" : `${index.dividendYield.toFixed(2)}%`}</td>
-                  <td>{index.spread == null ? "—" : `${index.spread.toFixed(2)}pp`}</td>
-                  <td className={index.return52w != null && index.return52w > 0 ? "up" : index.return52w != null && index.return52w < 0 ? "down" : ""}>
-                    {formatPercent(index.return52w)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                  <button
+                    type="button"
+                    className="red-index-trigger"
+                    aria-expanded={expanded}
+                    aria-controls={expanded ? bodyId : undefined}
+                    onClick={() => selectIndex(index.code)}
+                  >
+                    <span className="red-index-ordinal">{String(position + 1).padStart(2, "0")}</span>
+                    <span className="red-index-accordion-name">
+                      <strong>{index.name}</strong>
+                      <em>{index.code}</em>
+                    </span>
+                    <span className="red-index-temperature-track" aria-hidden="true">
+                      <i style={{ width: `${width}%` }} />
+                    </span>
+                    <strong className="red-index-accordion-temperature">
+                      {index.temperature == null ? "—" : index.temperature.toFixed(1)}
+                      {index.temperature != null && <small>°</small>}
+                    </strong>
+                    <span className="red-index-accordion-label">{index.temperatureLabel}</span>
+                    <i className="red-index-accordion-chevron" aria-hidden="true" />
+                  </button>
+                  {expanded && (
+                    <div id={bodyId} className="red-index-accordion-body">
+                      <RedIndexAccordionDetail index={index} />
+                    </div>
+                  )}
+                </section>
+              );
+            })}
         </div>
       )}
 
@@ -324,7 +347,7 @@ export function RedIndexPanel({
             <button
               key={index.code}
               className={index.code === current.code ? "active" : ""}
-              onClick={() => setSelected(index.code)}
+              onClick={() => selectIndex(index.code)}
             >
               {index.name}
             </button>
@@ -332,7 +355,7 @@ export function RedIndexPanel({
         </div>
       )}
 
-      <RedIndexDetail index={current} compact={compact} />
+      {compact && <RedIndexDetail index={current} compact />}
       {board.warnings.length > 0 && (
         <p className="red-index-warning">{board.warnings.join(" · ")}</p>
       )}
@@ -348,6 +371,185 @@ export function RedIndexPanel({
         />
       )}
     </section>
+  );
+}
+
+function RedIndexAccordionDetail({ index }: { index: RedIndexValuation }) {
+  const [trend, setTrend] = useState<"spread" | "rsi">("spread");
+  const [detailsOpen, setDetailsOpen] = useState(true);
+  const peTen = index.pePercentiles.tenYear;
+  const spreadTen = index.spreadPercentiles.tenYear;
+  const pricePosition = pricePositionWidth(index.pricePosition);
+  const rsiPosition = pricePositionWidth(index.rsi);
+  const pbText = index.pb == null ? "—" : index.pb.toFixed(2);
+
+  return (
+    <div className="red-index-accordion-content">
+      <div className="red-index-evidence-grid">
+        <div className={`red-index-evidence tone-${temperatureTone(peTen)}`}>
+          <div className="red-index-evidence-label">
+            <span>PE TTM</span>
+            <em>10年分位 {percent(peTen)}</em>
+          </div>
+          <div className="red-index-evidence-value">
+            <strong>{index.pe == null ? "—" : index.pe.toFixed(2)}</strong>
+            <span>PB {pbText}</span>
+          </div>
+          <div className="red-index-evidence-track" aria-hidden="true">
+            <i style={{ width: `${pricePositionWidth(peTen)}%` }} />
+          </div>
+          <p className="red-index-evidence-help">分位越低越便宜，越高代表历史估值压力越大。</p>
+        </div>
+
+        <div className="red-index-evidence tone-cool">
+          <div className="red-index-evidence-label">
+            <span>股息率</span>
+          </div>
+          <div className="red-index-evidence-value">
+            <strong>
+              {index.dividendYield == null ? "—" : `${index.dividendYield.toFixed(2)}%`}
+            </strong>
+            <span>{index.dividendSource ?? "官方估值表"}</span>
+          </div>
+          <p className="red-index-evidence-help">股息率越高，现金回报越厚；仍需结合分红持续性。</p>
+        </div>
+
+        <div className={`red-index-evidence tone-${spreadTen == null ? "neutral" : temperatureTone(100 - spreadTen)}`}>
+          <div className="red-index-evidence-label">
+            <span>股债利差</span>
+            <em>10年分位 {percent(spreadTen)}</em>
+          </div>
+          <div className="red-index-evidence-value">
+            <strong>{index.spread == null ? "—" : `${index.spread.toFixed(2)}pp`}</strong>
+            <span>相对 10Y 国债</span>
+          </div>
+          <div className="red-index-evidence-track" aria-hidden="true">
+            <i style={{ width: `${pricePositionWidth(spreadTen)}%` }} />
+          </div>
+          <p className="red-index-evidence-help">按 100/PE − 10Y 国债计算；越高，相对债券越有性价比。</p>
+        </div>
+
+        <div className={`red-index-evidence tone-${rsiTone(index.rsiZone)}`}>
+          <div className="red-index-evidence-label">
+            <span>周线 RSI(14)</span>
+            <em>{rsiZoneLabel(index.rsiZone)}</em>
+          </div>
+          <div className="red-index-evidence-value">
+            <strong>
+              {index.rsi == null ? "—" : index.rsi.toFixed(1)}
+              {index.rsiProvisional && index.rsi != null ? "*" : ""}
+            </strong>
+            <span>
+              {index.rsiProvisional
+                ? "本周未完成"
+                : index.rsiAsOf ? `截至 ${formatDay(index.rsiAsOf)}` : "数据不足"}
+            </span>
+          </div>
+          <div className="red-index-rsi-scale" aria-hidden="true">
+            <span style={{ left: `${rsiPosition}%` }} />
+          </div>
+          <p className="red-index-evidence-help">40 附近偏冷、70 附近偏热，仅作节奏参考。</p>
+        </div>
+      </div>
+
+      <div className="red-index-price-band">
+        <div className="red-index-band-head">
+          <span>
+            52 周位置
+            {index.close != null && (
+              <>
+                {" · "}点位 <b>{index.close.toFixed(2)}</b>
+                <em className={
+                  index.changePct != null && index.changePct > 0 ? "up"
+                    : index.changePct != null && index.changePct < 0 ? "down" : ""
+                }>{formatPercent(index.changePct)}</em>
+              </>
+            )}
+          </span>
+          <strong>{index.pricePosition == null ? "—" : `${index.pricePosition.toFixed(0)}%`}</strong>
+        </div>
+        <div className="red-index-band-track" aria-hidden="true">
+          <span className={`tone-${temperatureTone(index.temperature)}`} style={{ left: `${pricePosition}%` }} />
+        </div>
+        <div className="red-index-band-labels">
+          <span>低 {index.low52w == null ? "—" : index.low52w.toFixed(2)}</span>
+          <span>高 {index.high52w == null ? "—" : index.high52w.toFixed(2)}</span>
+        </div>
+        <div className="red-index-band-stats">
+          <span>
+            52 周涨幅
+            <b className={
+              index.return52w != null && index.return52w > 0 ? "up"
+                : index.return52w != null && index.return52w < 0 ? "down" : ""
+            }>{formatPercent(index.return52w)}</b>
+          </span>
+          <span>距 52 周高点 <b>{formatPercent(index.drawdown52w)}</b></span>
+          <span>年线偏离 <b>{formatPercent(index.ma250Deviation)}</b></span>
+        </div>
+        <p className="red-index-band-help">位置越高越接近一年高位；涨幅、回撤与年线偏离辅助判断趋势。</p>
+      </div>
+
+      <div className="red-index-trend-card">
+        <div className="red-index-trend-head">
+          <div className="red-index-trend-tabs" role="tablist" aria-label="红利指数走势">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={trend === "spread"}
+              className={trend === "spread" ? "active" : ""}
+              onClick={() => setTrend("spread")}
+            >股债利差</button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={trend === "rsi"}
+              className={trend === "rsi" ? "active" : ""}
+              onClick={() => setTrend("rsi")}
+            >周线 RSI</button>
+          </div>
+          <span className="red-index-trend-hint">移动鼠标查看任意时点数值</span>
+        </div>
+        <div role="tabpanel" className="red-index-trend-panel">
+          {trend === "spread" ? <SpreadTrend index={index} embedded /> : <RsiTrend index={index} embedded />}
+        </div>
+      </div>
+
+      <details
+        className="red-index-detail-more"
+        open={detailsOpen}
+        onToggle={(event) => setDetailsOpen(event.currentTarget.open)}
+      >
+        <summary>
+          <span>回测、1 / 5 年分位与数据口径</span>
+          <em>
+            <span className="closed-label">展开</span>
+            <span className="open-label">收起</span>
+          </em>
+        </summary>
+        <div className="red-index-detail-more-body">
+          <p className="red-index-more-meta">
+            温度覆盖 {Math.round(index.temperatureCoverage * 100)}%
+            {" · "}数据截至 {formatDay(index.asOf)}
+            {!index.tenYearComplete && ` · 10 年分位自 ${formatDay(index.historyStart)} 起算`}
+          </p>
+          <div className="red-index-percentiles">
+            <PercentileRow
+              label="PE 分位"
+              values={index.pePercentiles}
+              periods={["oneYear", "fiveYear"]}
+            />
+            <PercentileRow
+              label="股债利差分位"
+              values={index.spreadPercentiles}
+              inverse
+              periods={["oneYear", "fiveYear"]}
+            />
+          </div>
+          <RsiBacktest index={index} />
+          <RedIndexSourceNote index={index} />
+        </div>
+      </details>
+    </div>
   );
 }
 
@@ -478,16 +680,22 @@ function RedIndexDetail({ index, compact = false }: { index: RedIndexValuation; 
       {!compact && <RsiBacktest index={index} />}
       <SpreadTrend index={index} />
 
-      <p className="red-index-source">
-        PE、点位和分位来自中证指数官方日线；股息率来自官方估值表；10Y 国债来自中债。
-        股债利差按 100/PE − 10Y 国债计算，不是股息率减国债。
-        {!index.tenYearComplete && ` 10 年分位按 ${formatDay(index.historyStart)} 起全部可用历史计算。`}
-        {missingPb
-          ? "该指数 PB 暂无公开来源，温度按其余维度重新加权。"
-          : "PB 及 PB 分位来自蛋卷基金。"}
-        {" "}周线 RSI(14) 按中证指数日线收盘本地计算，40/70 仅为观察阈值，带 * 为本周未完成。
-      </p>
+      <RedIndexSourceNote index={index} />
     </div>
+  );
+}
+
+function RedIndexSourceNote({ index }: { index: RedIndexValuation }) {
+  return (
+    <p className="red-index-source">
+      PE、点位和分位来自中证指数官方日线；股息率来自官方估值表；10Y 国债来自中债。
+      股债利差按 100/PE − 10Y 国债计算，不是股息率减国债。
+      {!index.tenYearComplete && ` 10 年分位按 ${formatDay(index.historyStart)} 起全部可用历史计算。`}
+      {index.pb == null
+        ? "该指数 PB 暂无公开来源，温度按其余维度重新加权。"
+        : "PB 及 PB 分位来自蛋卷基金。"}
+      {" "}周线 RSI(14) 按中证指数日线收盘本地计算，40/70 仅为观察阈值，带 * 为本周未完成。
+    </p>
   );
 }
 
@@ -514,27 +722,30 @@ function Kpi({
 function PercentileRow({
   label,
   values,
-  inverse = false
+  inverse = false,
+  periods = ["oneYear", "fiveYear", "tenYear"]
 }: {
   label: string;
   values: RedPercentiles;
   inverse?: boolean;
+  periods?: Array<"oneYear" | "fiveYear" | "tenYear">;
 }) {
+  const entries = ([
+    ["oneYear", "1年"],
+    ["fiveYear", "5年"],
+    ["tenYear", "10年"]
+  ] as const).filter(([key]) => periods.includes(key));
   return (
-    <div className="red-index-percentile-row">
+    <div className={`red-index-percentile-row${entries.length === 2 ? " two-up" : ""}`}>
       <span>{label}</span>
-      {[
-        ["1年", values.oneYear],
-        ["5年", values.fiveYear],
-        ["10年", values.tenYear]
-      ].map(([caption, value]) => (
-        <div key={caption as string}>
+      {entries.map(([key, caption]) => (
+        <div key={key}>
           <em>{caption}</em>
-          <strong>{percent(value as number | undefined)}</strong>
+          <strong>{percent(values[key])}</strong>
           <i aria-hidden="true">
             <b
-              className={`tone-${inverse ? temperatureTone(100 - Number(value ?? 50)) : temperatureTone(Number(value ?? 50))}`}
-              style={{ width: `${Math.min(100, Math.max(0, Number(value ?? 0)))}%` }}
+              className={`tone-${inverse ? temperatureTone(100 - Number(values[key] ?? 50)) : temperatureTone(Number(values[key] ?? 50))}`}
+              style={{ width: `${Math.min(100, Math.max(0, Number(values[key] ?? 0)))}%` }}
             />
           </i>
         </div>
@@ -543,16 +754,72 @@ function PercentileRow({
   );
 }
 
-function RsiTrend({ index }: { index: RedIndexValuation }) {
+function rsiValueZone(value: number): "layout" | "neutral" | "takeProfit" {
+  if (value <= 40) return "layout";
+  if (value >= 70) return "takeProfit";
+  return "neutral";
+}
+
+function chartIndexAt(
+  event: ReactPointerEvent<HTMLDivElement>,
+  left: number,
+  right: number,
+  count: number
+): number {
+  const rect = event.currentTarget.getBoundingClientRect();
+  const cursor = Math.min(right, Math.max(left, event.clientX - rect.left));
+  return Math.round(((cursor - left) / Math.max(1, right - left)) * (count - 1));
+}
+
+function ChartTooltip({
+  left,
+  top,
+  width,
+  date,
+  value,
+  note,
+  tone
+}: {
+  left: number;
+  top: number;
+  width: number;
+  date: string;
+  value: string;
+  note: string;
+  tone: Tone;
+}) {
+  const align = left < width * 0.3 ? "start" : left > width * 0.7 ? "end" : "center";
+  return (
+    <div
+      className={`red-index-chart-tooltip align-${align}`}
+      style={{ left: `${left}px`, top: `${top}px` }}
+      aria-hidden="true"
+    >
+      <span>{date}</span>
+      <strong className={`tone-${tone}`}>{value}</strong>
+      <em>{note}</em>
+    </div>
+  );
+}
+
+function RsiTrend({
+  index,
+  embedded = false
+}: {
+  index: RedIndexValuation;
+  embedded?: boolean;
+}) {
   const points = index.rsiHistory ?? [];
   const { ref: chartRef, width } = useChartWidth();
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   if (points.length < 2) {
     return <div className="red-index-chart-empty">周线 RSI 历史暂未取得</div>;
   }
-  const left = 4;
-  const right = width - 4;
+  const height = 164;
+  const left = 32;
+  const right = width - 8;
   const top = 10;
-  const bottom = 112;
+  const bottom = 132;
   const x = (position: number) =>
     left + (position / (points.length - 1)) * (right - left);
   const y = (value: number) =>
@@ -564,99 +831,119 @@ function RsiTrend({ index }: { index: RedIndexValuation }) {
   const pointByDay = new Map(points.map((point, position) => [point.day, position]));
   const signals = index.rsiSignals ?? [];
   const ticks = yearTicks(points);
+  const hoverPoint = hoverIndex == null ? null : points[hoverIndex];
+  const handlePointer = (event: ReactPointerEvent<HTMLDivElement>) => {
+    setHoverIndex(chartIndexAt(event, left, right, points.length));
+  };
+  const tooltipTop = hoverPoint
+    ? Math.min(height - 52, Math.max(3, y(hoverPoint.rsi) < height / 2
+      ? y(hoverPoint.rsi) + 12
+      : y(hoverPoint.rsi) - 50))
+    : 0;
 
   return (
-    <div className="red-index-chart-wrap red-index-rsi">
-      <div className="red-index-chart-head">
-        <span>周线 RSI(14)</span>
-        <strong>
-          {index.rsi == null ? "—" : index.rsi.toFixed(1)}
-          <em className={`tone-${rsiTone(index.rsiZone)}`}>{rsiZoneLabel(index.rsiZone)}</em>
-        </strong>
-      </div>
-      <div className="red-index-chart-frame" ref={chartRef}>
+    <div className={`red-index-chart-wrap red-index-rsi${embedded ? " embedded" : ""}`}>
+      {!embedded && (
+        <div className="red-index-chart-head">
+          <span>周线 RSI(14)</span>
+          <strong>
+            {index.rsi == null ? "—" : index.rsi.toFixed(1)}
+            <em className={`tone-${rsiTone(index.rsiZone)}`}>{rsiZoneLabel(index.rsiZone)}</em>
+          </strong>
+        </div>
+      )}
+      <div
+        className="red-index-chart-frame"
+        ref={chartRef}
+        onPointerMove={handlePointer}
+        onPointerDown={handlePointer}
+        onPointerLeave={() => setHoverIndex(null)}
+      >
         <svg
           className="red-index-chart red-index-rsi-chart"
-          viewBox={`0 0 ${width} 150`}
+          viewBox={`0 0 ${width} ${height}`}
           role="img"
           aria-label={`周线 RSI(14) 走势，当前 ${index.rsi?.toFixed(1) ?? "未知"}，${rsiZoneLabel(index.rsiZone)}`}
         >
-        <rect
-          x={left}
-          y={y(40)}
-          width={right - left}
-          height={bottom - y(40)}
-          className="red-index-rsi-band layout"
-        />
-        <rect
-          x={left}
-          y={top}
-          width={right - left}
-          height={y(70) - top}
-          className="red-index-rsi-band take"
-        />
-        <line x1={left} y1={y(40)} x2={right} y2={y(40)} className="red-index-rsi-guide layout" />
-        <line x1={left} y1={y(70)} x2={right} y2={y(70)} className="red-index-rsi-guide take" />
-        <text x={left + 3} y={y(40) - 4} className="red-index-chart-label">40 布局</text>
-        <text x={left + 3} y={y(70) - 4} className="red-index-chart-label">70 止盈</text>
-        {ticks.map((tick) => {
-          const tickX = x(tick.index);
-          return (
-            <g key={tick.year}>
-              {tick.index > 0 && (
-                <line
-                  x1={tickX}
-                  y1={top}
-                  x2={tickX}
-                  y2={bottom}
-                  className="red-index-chart-grid"
-                />
-              )}
+          <rect x={left} y={y(40)} width={right - left} height={bottom - y(40)} className="red-index-rsi-band layout" />
+          <rect x={left} y={top} width={right - left} height={y(70) - top} className="red-index-rsi-band take" />
+          {[0, 40, 70, 100].map((tick) => (
+            <g key={tick}>
               <line
-                x1={tickX}
-                y1={bottom}
-                x2={tickX}
-                y2={bottom + 4}
-                className="red-index-chart-tick"
+                x1={left}
+                y1={y(tick)}
+                x2={right}
+                y2={y(tick)}
+                className={tick === 40 ? "red-index-rsi-guide layout" : tick === 70 ? "red-index-rsi-guide take" : "red-index-chart-grid"}
               />
-              <text
-                x={tickX}
-                y={bottom + 18}
-                textAnchor={tick.index === 0 ? "start" : "middle"}
-                className="red-index-chart-label"
-              >
-                {tick.year}
+              <text x={left - 6} y={y(tick) + 3} textAnchor="end" className="red-index-chart-y-label">
+                {tick}
               </text>
             </g>
-          );
-        })}
-        <polyline points={line} className="red-index-rsi-line" />
-        {signals.map((signal, position) => {
-          const pointPosition = pointByDay.get(signal.day);
-          if (pointPosition == null) return null;
-          return (
-            <circle
-              key={`${signal.day}-${position}`}
-              cx={x(pointPosition)}
-              cy={y(signal.rsi)}
-              r="3.2"
-              className={`red-index-rsi-marker ${signal.action}`}
-            />
-          );
-        })}
-        <circle
-          cx={x(points.length - 1)}
-          cy={y(current.rsi)}
-          r="4"
-          className="red-index-chart-dot"
-        />
-        <text x={left} y={146} className="red-index-chart-label">
-          {formatDay(points[0].day)}
-        </text>
-        <text x={right} y={146} textAnchor="end" className="red-index-chart-label">
-          {formatDay(current.day)}
-        </text>
+          ))}
+          {ticks.map((tick) => {
+            const tickX = x(tick.index);
+            return (
+              <g key={tick.year}>
+                {tick.index > 0 && (
+                  <line x1={tickX} y1={top} x2={tickX} y2={bottom} className="red-index-chart-grid" />
+                )}
+                <line x1={tickX} y1={bottom} x2={tickX} y2={bottom + 4} className="red-index-chart-tick" />
+                <text
+                  x={tickX}
+                  y={bottom + 18}
+                  textAnchor={tick.index === 0 ? "start" : "middle"}
+                  className="red-index-chart-label"
+                >
+                  {tick.year}
+                </text>
+              </g>
+            );
+          })}
+          <polyline points={line} className="red-index-rsi-line" />
+          {signals.map((signal, position) => {
+            const pointPosition = pointByDay.get(signal.day);
+            if (pointPosition == null) return null;
+            return (
+              <circle
+                key={`${signal.day}-${position}`}
+                cx={x(pointPosition)}
+                cy={y(signal.rsi)}
+                r="3.2"
+                className={`red-index-rsi-marker ${signal.action}`}
+              />
+            );
+          })}
+          <circle cx={x(points.length - 1)} cy={y(current.rsi)} r="4" className="red-index-chart-dot" />
+          {hoverIndex != null && hoverPoint && (
+            <>
+              <line
+                x1={x(hoverIndex)}
+                y1={top}
+                x2={x(hoverIndex)}
+                y2={bottom}
+                className="red-index-chart-cursor"
+              />
+              <circle
+                cx={x(hoverIndex)}
+                cy={y(hoverPoint.rsi)}
+                r="4.5"
+                className="red-index-chart-hover-dot"
+              />
+            </>
+          )}
         </svg>
+        {hoverIndex != null && hoverPoint && (
+          <ChartTooltip
+            left={x(hoverIndex)}
+            top={tooltipTop}
+            width={width}
+            date={formatDay(hoverPoint.day)}
+            value={`RSI ${hoverPoint.rsi.toFixed(1)}`}
+            note={`${rsiZoneLabel(rsiValueZone(hoverPoint.rsi))}${hoverPoint.provisional ? " · 本周未完成" : ""}`}
+            tone={rsiTone(rsiValueZone(hoverPoint.rsi))}
+          />
+        )}
       </div>
       <div className="red-index-rsi-legend">
         <span><i className="layout" />40 附近布局参考</span>
@@ -709,63 +996,90 @@ function RsiBacktest({ index }: { index: RedIndexValuation }) {
   );
 }
 
-function SpreadTrend({ index }: { index: RedIndexValuation }) {
-  const values = useMemo(
-    () => index.history.filter((point) => point.spread != null).map((point) => point.spread as number),
+function SpreadTrend({
+  index,
+  embedded = false
+}: {
+  index: RedIndexValuation;
+  embedded?: boolean;
+}) {
+  const data = useMemo(
+    () => index.history.flatMap((point) =>
+      point.spread == null ? [] : [{ day: point.day, spread: point.spread }]
+    ),
     [index.history]
   );
   const { ref: chartRef, width } = useChartWidth();
-  if (values.length < 2) {
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+  if (data.length < 2) {
     return <div className="red-index-chart-empty">股债利差历史暂未取得</div>;
   }
-  const left = 4;
-  const right = width - 4;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
+  const height = 164;
+  const left = 40;
+  const right = width - 8;
+  const top = 10;
+  const bottom = 132;
+  const min = Math.min(...data.map((point) => point.spread));
+  const max = Math.max(...data.map((point) => point.spread));
   const span = Math.max(0.01, max - min);
-  const points = values
-    .map((value, position) => {
-      const x = left + (position / (values.length - 1)) * (right - left);
-      const y = 112 - ((value - min) / span) * 94;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
+  const x = (position: number) => left + (position / (data.length - 1)) * (right - left);
+  const y = (value: number) => bottom - ((value - min) / span) * (bottom - top);
+  const line = data
+    .map((point, position) => `${x(position).toFixed(1)},${y(point.spread).toFixed(1)}`)
     .join(" ");
-  const current = values[values.length - 1];
-  const ticks = yearTicks(index.history);
+  const current = data[data.length - 1];
+  const ticks = yearTicks(data);
+  const yTicks = [max, (max + min) / 2, min];
+  const hoverPoint = hoverIndex == null ? null : data[hoverIndex];
+  const handlePointer = (event: ReactPointerEvent<HTMLDivElement>) => {
+    setHoverIndex(chartIndexAt(event, left, right, data.length));
+  };
+  const tooltipTop = hoverPoint
+    ? Math.min(height - 52, Math.max(3, y(hoverPoint.spread) < height / 2
+      ? y(hoverPoint.spread) + 12
+      : y(hoverPoint.spread) - 50))
+    : 0;
 
   return (
-    <div className="red-index-chart-wrap">
-      <div className="red-index-chart-head">
-        <span>股债利差走势</span>
-        <strong>{current.toFixed(2)}pp</strong>
-      </div>
-      <div className="red-index-chart-frame" ref={chartRef}>
-        <svg className="red-index-chart red-index-spread-chart" viewBox={`0 0 ${width} 150`} role="img"
-          aria-label={`股债利差近十年走势，当前 ${current.toFixed(2)} 个百分点`}>
-          <line x1={left} y1="112" x2={right} y2="112" className="red-index-chart-axis" />
+    <div className={`red-index-chart-wrap${embedded ? " embedded" : ""}`}>
+      {!embedded && (
+        <div className="red-index-chart-head">
+          <span>股债利差走势</span>
+          <strong>{current.spread.toFixed(2)}pp</strong>
+        </div>
+      )}
+      <div
+        className="red-index-chart-frame"
+        ref={chartRef}
+        onPointerMove={handlePointer}
+        onPointerDown={handlePointer}
+        onPointerLeave={() => setHoverIndex(null)}
+      >
+        <svg
+          className="red-index-chart red-index-spread-chart"
+          viewBox={`0 0 ${width} ${height}`}
+          role="img"
+          aria-label={`股债利差近十年走势，当前 ${current.spread.toFixed(2)} 个百分点`}
+        >
+          {yTicks.map((tick, position) => (
+            <g key={`${tick}-${position}`}>
+              <line x1={left} y1={y(tick)} x2={right} y2={y(tick)} className="red-index-chart-grid" />
+              <text x={left - 6} y={y(tick) + 3} textAnchor="end" className="red-index-chart-y-label">
+                {tick.toFixed(2)}
+              </text>
+            </g>
+          ))}
           {ticks.map((tick) => {
-            const tickX = left + (tick.index / (index.history.length - 1)) * (right - left);
+            const tickX = x(tick.index);
             return (
               <g key={tick.year}>
                 {tick.index > 0 && (
-                  <line
-                    x1={tickX}
-                    y1="8"
-                    x2={tickX}
-                    y2="112"
-                    className="red-index-chart-grid"
-                  />
+                  <line x1={tickX} y1={top} x2={tickX} y2={bottom} className="red-index-chart-grid" />
                 )}
-                <line
-                  x1={tickX}
-                  y1="112"
-                  x2={tickX}
-                  y2="116"
-                  className="red-index-chart-tick"
-                />
+                <line x1={tickX} y1={bottom} x2={tickX} y2={bottom + 4} className="red-index-chart-tick" />
                 <text
                   x={tickX}
-                  y="130"
+                  y={bottom + 18}
                   textAnchor={tick.index === 0 ? "start" : "middle"}
                   className="red-index-chart-label"
                 >
@@ -774,13 +1088,38 @@ function SpreadTrend({ index }: { index: RedIndexValuation }) {
               </g>
             );
           })}
-          <polyline points={points} className="red-index-chart-line" />
-          <circle cx={right} cy={112 - ((current - min) / span) * 94} r="4" className="red-index-chart-dot" />
-          <text x={left} y="146" className="red-index-chart-label">{formatDay(index.history[0]?.day ?? "")}</text>
-          <text x={right} y="146" textAnchor="end" className="red-index-chart-label">{formatDay(index.asOf)}</text>
-          <text x={left} y={Math.max(12, 112 - ((max - min) / span) * 94 - 4)} className="red-index-chart-label">{max.toFixed(2)}</text>
-          <text x={left} y="108" className="red-index-chart-label">{min.toFixed(2)}</text>
+          <line x1={left} y1={bottom} x2={right} y2={bottom} className="red-index-chart-axis" />
+          <polyline points={line} className="red-index-chart-line" />
+          <circle cx={x(data.length - 1)} cy={y(current.spread)} r="4" className="red-index-chart-dot" />
+          {hoverIndex != null && hoverPoint && (
+            <>
+              <line
+                x1={x(hoverIndex)}
+                y1={top}
+                x2={x(hoverIndex)}
+                y2={bottom}
+                className="red-index-chart-cursor"
+              />
+              <circle
+                cx={x(hoverIndex)}
+                cy={y(hoverPoint.spread)}
+                r="4.5"
+                className="red-index-chart-hover-dot"
+              />
+            </>
+          )}
         </svg>
+        {hoverIndex != null && hoverPoint && (
+          <ChartTooltip
+            left={x(hoverIndex)}
+            top={tooltipTop}
+            width={width}
+            date={formatDay(hoverPoint.day)}
+            value={`${hoverPoint.spread.toFixed(2)}pp`}
+            note="股债利差 · 相对 10Y 国债"
+            tone="warm"
+          />
+        )}
       </div>
     </div>
   );
@@ -788,6 +1127,11 @@ function SpreadTrend({ index }: { index: RedIndexValuation }) {
 
 function percent(value?: number): string {
   return value == null || !Number.isFinite(value) ? "—" : `${value.toFixed(1)}%`;
+}
+
+function pricePositionWidth(value?: number | null): number {
+  if (value == null || !Number.isFinite(value)) return 0;
+  return Math.min(100, Math.max(0, value));
 }
 
 function formatDay(value: string): string {

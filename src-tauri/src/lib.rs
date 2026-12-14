@@ -14,7 +14,8 @@ mod tray_quotes;
 mod update_key;
 
 use funddesk_core::market::{
-    index_session, FuturesIntraday, IndexQuote, IndexTradingSession, IndexTrendData, MarketIndex,
+    index_session, FuturesIntraday, IndexHistorySeries, IndexQuote, IndexTradingSession,
+    IndexTrendData, MarketIndex,
 };
 #[cfg(desktop)]
 use funddesk_core::metrics::Portfolio;
@@ -148,6 +149,18 @@ async fn index_history(
     let index = MarketIndex::from_raw(&index).ok_or_else(|| "未知指数".to_string())?;
     let state = app.state::<AppState>();
     service::index_history(&state, index, months, force).await
+}
+
+#[tauri::command]
+async fn index_bars(
+    app: AppHandle,
+    index: String,
+    months: u32,
+    force: bool,
+) -> Result<IndexHistorySeries, String> {
+    let index = MarketIndex::from_raw(&index).ok_or_else(|| "未知指数".to_string())?;
+    let state = app.state::<AppState>();
+    service::index_bars(&state, index, months, force).await
 }
 
 #[tauri::command]
@@ -1190,6 +1203,7 @@ pub fn run() {
         red_index_valuation,
         index_trend,
         index_history,
+        index_bars,
         search_funds,
         search_futures,
         add_fund,
@@ -1251,6 +1265,7 @@ pub fn run() {
         red_index_valuation,
         index_trend,
         index_history,
+        index_bars,
         search_funds,
         search_futures,
         add_fund,
@@ -1359,10 +1374,16 @@ mod tests {
         IndexQuote {
             index: MarketIndex::ShanghaiComposite,
             value: Decimal::new(value, 2),
+            previous_close: None,
+            open: None,
+            high: None,
+            low: None,
             change: Decimal::new(change, 2),
             rate: Decimal::new(rate, 2),
             timestamp: "2026-11-27 14:30:00".to_string(),
             turnover: None,
+            volume: None,
+            amount: None,
         }
     }
 

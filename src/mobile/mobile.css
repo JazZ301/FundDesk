@@ -2361,6 +2361,15 @@ button.m-card {
   border-radius: 14px;
   background: var(--card);
   text-align: left;
+  overflow: hidden;
+}
+
+.m-market-tile.up {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--up) 5%, var(--card)), var(--card) 38%);
+}
+
+.m-market-tile.down {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--down) 5%, var(--card)), var(--card) 38%);
 }
 
 .m-market-tile > div:first-child {
@@ -2397,6 +2406,16 @@ button.m-card {
 
 .m-market-tile > div:nth-child(3) em {
   font-style: normal;
+}
+
+.m-market-tile .m-market-tile-range {
+  display: flex;
+  justify-content: space-between;
+  gap: 5px;
+  margin-top: 3px;
+  color: var(--faint);
+  font-size: 8px;
+  font-variant-numeric: tabular-nums;
 }
 
 .m-market-tile > small {
@@ -2447,6 +2466,33 @@ button.m-card {
 
 .m-market-breadth span {
   display: inline;
+}
+
+.m-market-breadth-bar {
+  display: flex;
+  gap: 2px;
+  width: 100%;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--line-soft);
+}
+
+.m-market-breadth-bar i {
+  display: block;
+  height: 100%;
+}
+
+.m-market-breadth-bar .up-bg {
+  background: var(--up);
+}
+
+.m-market-breadth-bar .flat-bg {
+  background: color-mix(in srgb, var(--muted) 42%, transparent);
+}
+
+.m-market-breadth-bar .down-bg {
+  background: var(--down);
 }
 
 .m-flow-row {
@@ -2580,6 +2626,239 @@ button.m-card {
 .m-index-hero small {
   color: var(--faint);
   font-size: 9px;
+}
+
+.m-index-detail-container {
+  gap: 10px;
+}
+
+.m-index-terminal {
+  padding: 13px 14px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 16px;
+  background:
+    radial-gradient(circle at 100% 0%, color-mix(in srgb, var(--brand) 10%, transparent), transparent 42%),
+    linear-gradient(150deg, color-mix(in srgb, var(--brand) 5%, var(--card)), var(--card) 58%);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--brand) 8%, transparent);
+}
+
+.m-index-terminal-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--faint);
+  font-size: 9px;
+}
+
+.m-index-terminal-head em {
+  margin-left: auto;
+  font-style: normal;
+}
+
+.m-index-market-pill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  color: var(--brand);
+  font-weight: 700;
+}
+
+.m-index-main-quote {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  margin-top: 10px;
+}
+
+.m-index-main-quote > strong {
+  color: var(--ink);
+  font-size: 38px;
+  line-height: .98;
+  letter-spacing: -.045em;
+  font-variant-numeric: tabular-nums;
+}
+
+.m-index-terminal.up .m-index-main-quote > strong,
+.m-index-terminal.up .m-index-main-quote > div {
+  color: var(--up);
+}
+
+.m-index-terminal.down .m-index-main-quote > strong,
+.m-index-terminal.down .m-index-main-quote > div {
+  color: var(--down);
+}
+
+.m-index-terminal.flat .m-index-main-quote > strong,
+.m-index-terminal.flat .m-index-main-quote > div {
+  color: var(--muted);
+}
+
+.m-index-main-quote > div {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 3px 7px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.m-index-main-quote b {
+  font-weight: 650;
+}
+
+.m-index-quote-time {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 7px 0 0;
+  color: var(--faint);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.m-index-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 12px 0 0;
+  border-top: 1px solid var(--line-soft);
+  border-left: 1px solid var(--line-soft);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.m-index-metrics > div {
+  min-width: 0;
+  padding: 7px 7px 8px;
+  border-right: 1px solid var(--line-soft);
+  border-bottom: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--card-2) 72%, transparent);
+}
+
+.m-index-metrics dt {
+  color: var(--faint);
+  font-size: 8.5px;
+}
+
+.m-index-metrics dd {
+  margin: 3px 0 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.m-index-chart-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line-soft);
+  border-radius: 13px;
+  background: var(--card);
+}
+
+.m-index-chart-tabs button {
+  flex: 1;
+  min-height: 40px;
+  border-radius: 10px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.m-index-chart-tabs button.active {
+  background: color-mix(in srgb, var(--brand) 14%, var(--card));
+  color: var(--brand);
+  box-shadow: 0 3px 10px color-mix(in srgb, var(--brand) 12%, transparent);
+}
+
+.m-index-chart-card {
+  gap: 9px;
+}
+
+.m-index-range-tabs,
+.m-fund-period-tabs {
+  display: grid;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--card-2);
+}
+
+.m-index-range-tabs {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.m-fund-period-tabs {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.m-index-range-tabs button,
+.m-fund-period-tabs button {
+  min-height: 36px;
+  padding: 0 2px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  transition: background-color .16s ease, color .16s ease, box-shadow .16s ease;
+}
+
+.m-fund-period-tabs button {
+  padding: 0 1px;
+  font-size: 11px;
+}
+
+.m-index-range-tabs button.active,
+.m-fund-period-tabs button.active {
+  background: color-mix(in srgb, var(--brand) 16%, var(--card));
+  color: var(--brand);
+  font-weight: 720;
+  box-shadow: 0 2px 7px color-mix(in srgb, var(--brand) 12%, transparent);
+}
+
+.m-index-range-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  overflow-x: auto;
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+  scrollbar-width: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.m-index-range-line::-webkit-scrollbar {
+  display: none;
+}
+
+.m-index-range-line b {
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.m-index-range-days {
+  margin-left: auto;
+  color: var(--faint);
+}
+
+@media (max-width: 359px) {
+  .m-index-range-tabs button,
+  .m-fund-period-tabs button {
+    font-size: 11px;
+  }
+
+  .m-index-range-days {
+    width: 100%;
+    margin-left: 0;
+  }
 }
 
 /* Futures */

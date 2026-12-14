@@ -145,7 +145,7 @@ describe("MeScreen sync reminder", () => {
     renderMe(auth, { toast });
 
     expect(screen.getByText("有修改尚未同步")).toBeInTheDocument();
-    expect(screen.getByText(/持仓、分组和设置目前只保存在本机/)).toBeInTheDocument();
+    expect(screen.getByText(/持仓和分组目前只保存在本机/)).toBeInTheDocument();
     expect(screen.queryByText("有修改尚未保存到云端")).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "同步到云端" }));

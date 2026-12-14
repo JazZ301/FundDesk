@@ -230,7 +230,7 @@ export function CloudSyncCard({
       setRestoreConfirm(false);
       setNotice(
         `已同步到云端，版本 ${sync.version}。手机端重新打开，或在` +
-        "「我的 → 账号与同步 → 恢复云端最新版」即可获取本机持仓和配置。"
+        "「我的 → 账号与同步 → 恢复云端最新版」即可获取本机持仓和期货自选。"
       );
     } catch (reason) {
       if (handleUnauthorized(reason)) return;
@@ -360,8 +360,8 @@ export function CloudSyncCard({
         <span className="settings-badge">可选 · 手机号账号</span>
       </h3>
       <p>
-        登录手机号账号后，可把本机的自选、持仓、分组、看板和期货设置上传到云端。
-        手机端登录同一账号后恢复云端最新版即可获取；桌面端不会自动上传。
+        登录手机号账号后，可把本机的基金持仓（含分组）和期货自选同步到云端。
+        主题、列顺序、隐藏列等个性设置只保留在当前设备，不会互相覆盖；桌面端不会自动上传。
       </p>
       <div className="cloud-sync-prereq" role="note">
         <strong>使用前必须先注册手机号账号</strong>
@@ -400,8 +400,8 @@ export function CloudSyncCard({
             <div className="cloud-conflict" role="alert">
               <strong>云端已有版本 {account.sync.version}</strong>
               <span>
-                同步会用这台电脑的看板覆盖云端。手机端仍可在「数据与备份」找回旧版本；
-                如果手机端的数据更新，请先恢复云端。
+                同步会用这台电脑的基金持仓和期货自选覆盖云端，本机的显示设置不会上传。
+                手机端仍可在「数据与备份」找回旧版本；如果手机端的持仓或期货更新，请先恢复云端。
               </span>
               <div className="section-actions">
                 <button
@@ -593,7 +593,7 @@ export function CloudSyncCard({
       {notice && <p className="hint" role="status">{notice}</p>}
       {error && <p className="error" role="alert">{error}</p>}
       <p className="cloud-sync-reverse">
-        手机端获取：重新打开手机端，或在「我的 → 账号与同步 → 恢复云端最新版」拉取本机刚上传的持仓和配置。
+        手机端获取：重新打开手机端，或在「我的 → 账号与同步 → 恢复云端最新版」拉取本机刚上传的持仓和期货自选。
       </p>
       <div className="settings-free-note">
         <strong>云同步完全可选</strong>

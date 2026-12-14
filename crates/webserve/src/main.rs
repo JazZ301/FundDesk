@@ -1,8 +1,9 @@
 use axum::{
-    extract::{DefaultBodyLimit, Query, State},
+    extract::{DefaultBodyLimit, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{any, get, post},
     Json, Router,
 };
 use funddesk_core::backup::BoardBackup;
@@ -56,6 +57,8 @@ const MAX_SESSIONS: u64 = 5;
 const SYNC_MAX_BYTES: usize = 8 * 1024 * 1024;
 // 请求体还要容纳 JSON 字符串转义，但必须有独立上限，不能让同步接口无限读取。
 const SYNC_REQUEST_MAX_BYTES: usize = 16 * 1024 * 1024;
+const INVOKE_REQUEST_MAX_BYTES: usize = 16 * 1024 * 1024;
+const AUTH_REQUEST_MAX_BYTES: usize = 64 * 1024;
 const SYNC_KEEP_VERSIONS: u64 = 10;
 // 工作区有未同步修改时落盘标记，重启后保留磁盘看板而不是回退到云端版本。
 const UNSYNCED_MARKER: &str = "unsynced.marker";
@@ -353,6 +356,15 @@ impl AuthError {
             },
             message: message.into(),
             captcha_required,
+        }
+    }
+
+    fn registration_ip_limit(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "registration_ip_limit",
+            message: message.into(),
+            captcha_required: false,
         }
     }
 
@@ -1353,6 +1365,16 @@ async fn main() {
     tokio::spawn(metrics_loop(ctx.clone()));
 
     let index = dist.join("index.html");
+    let auth_routes = Router::new()
+        .route("/api/auth/config", get(auth_config))
+        .route("/api/auth/captcha", get(auth_captcha))
+        .route("/api/auth/register", post(auth_register))
+        .route("/api/auth/login", post(auth_login))
+        .route("/api/auth/logout", post(auth_logout))
+        .route("/api/auth/logout-all", post(auth_logout_all))
+        .route("/api/auth/me", get(auth_me))
+        .route("/api/auth/password", post(auth_password))
+        .layer(DefaultBodyLimit::max(AUTH_REQUEST_MAX_BYTES));
     let sync_routes = Router::new()
         .route("/api/sync/status", get(sync_status))
         .route("/api/sync/draft", get(sync_draft))
@@ -1362,22 +1384,20 @@ async fn main() {
         .route("/api/sync/upload", post(sync_upload))
         .route("/api/sync/download", post(sync_download))
         .layer(DefaultBodyLimit::max(SYNC_REQUEST_MAX_BYTES));
-    let app = Router::new()
-        .route("/healthz", get(health))
-        .route("/api/auth/config", get(auth_config))
-        .route("/api/auth/captcha", get(auth_captcha))
-        .route("/api/auth/register", post(auth_register))
-        .route("/api/auth/login", post(auth_login))
-        .route("/api/auth/logout", post(auth_logout))
-        .route("/api/auth/logout-all", post(auth_logout_all))
-        .route("/api/auth/me", get(auth_me))
-        .route("/api/auth/password", post(auth_password))
+    let api_routes = Router::new()
+        .merge(auth_routes)
         .merge(sync_routes)
         .route("/api/session", post(session))
         .route(
             "/api/invoke",
-            post(invoke).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+            post(invoke).layer(DefaultBodyLimit::max(INVOKE_REQUEST_MAX_BYTES)),
         )
+        .route("/api", any(api_not_found))
+        .route("/api/{*path}", any(api_not_found))
+        .layer(middleware::from_fn(api_security_headers));
+    let app = Router::new()
+        .route("/healthz", get(health))
+        .merge(api_routes)
         .with_state(ctx.clone())
         .fallback_service(ServeDir::new(dist.clone()).fallback(ServeFile::new(index)));
 
@@ -1443,6 +1463,23 @@ async fn health() -> Json<Value> {
         "service": "funddesk-web",
         "version": env!("CARGO_PKG_VERSION")
     }))
+}
+
+async fn api_not_found() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({
+            "code": "not_found",
+            "message": "接口不存在。"
+        })),
+    )
+}
+
+async fn api_security_headers(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 fn current_registration_mode(ctx: &Ctx) -> RegistrationMode {
@@ -1677,6 +1714,13 @@ struct RegisterReq {
     consent_version: String,
 }
 
+fn registration_ip_limit_error() -> AuthError {
+    AuthError::registration_ip_limit(format!(
+        "当前网络最多注册 {} 个账号，请使用已有账号登录或联系管理员。",
+        store::MAX_REGISTRATIONS_PER_IP
+    ))
+}
+
 async fn auth_register(
     State(ctx): State<Arc<Ctx>>,
     headers: HeaderMap,
@@ -1705,6 +1749,7 @@ async fn auth_register(
         ));
     }
     let ip = auth::client_ip(&headers);
+    let registration_ip_hash = auth::token_hash(&ip);
     if let Err(wait) = ctx.allow_with_wait(
         &format!("register_attempt:{ip}"),
         10,
@@ -1789,6 +1834,21 @@ async fn auth_register(
             "验证码不正确或已过期，请刷新后重试。",
         ));
     }
+    if !store
+        .registration_ip_available(&registration_ip_hash)
+        .map_err(AuthError::internal)?
+    {
+        write_login_log(
+            &store,
+            &device_info,
+            &phone,
+            None,
+            "registration_ip_limited",
+            "ip_limit",
+            None,
+        );
+        return Err(registration_ip_limit_error());
+    }
     if let Err(wait) =
         ctx.allow_with_wait(&format!("register:{ip}"), 3, Duration::from_secs(60 * 60))
     {
@@ -1845,6 +1905,7 @@ async fn auth_register(
             invite_for_store.as_deref(),
             &empty_for_store,
             &device_for_store,
+            &registration_ip_hash,
             invite_required,
         )
     })
@@ -1853,25 +1914,35 @@ async fn auth_register(
     let user_id = match register_result {
         Ok(user_id) => user_id,
         Err(error) => {
-            let (result, reason) = if error.contains("已注册") {
-                ("phone_exists", "duplicate")
-            } else if error.contains("邀请码") {
-                ("invite_invalid", "unusable")
-            } else if error.contains("注册方式") || error.contains("开放注册") {
-                ("registration_changed", "mode")
-            } else {
-                ("register_failed", "store")
+            let (result, reason, auth_error) = match error {
+                store::RegisterAccountError::IpLimit => (
+                    "registration_ip_limited",
+                    "ip_limit",
+                    registration_ip_limit_error(),
+                ),
+                store::RegisterAccountError::Message(error) => {
+                    let (result, reason) = if error.contains("已注册") {
+                        ("phone_exists", "duplicate")
+                    } else if error.contains("邀请码") {
+                        ("invite_invalid", "unusable")
+                    } else if error.contains("注册方式") || error.contains("开放注册") {
+                        ("registration_changed", "mode")
+                    } else {
+                        ("register_failed", "store")
+                    };
+                    let auth_error = if error.contains("已注册") {
+                        AuthError::bad_request("phone_exists", error)
+                    } else if error.contains("暂未开放注册") {
+                        AuthError::forbidden("registration_closed", error)
+                    } else if error.contains("注册方式") {
+                        AuthError::conflict("registration_changed", error)
+                    } else {
+                        AuthError::bad_request("register_failed", error)
+                    };
+                    (result, reason, auth_error)
+                }
             };
             write_login_log(&store, &device_info, &phone, None, result, reason, None);
-            let auth_error = if error.contains("已注册") {
-                AuthError::bad_request("phone_exists", error)
-            } else if error.contains("暂未开放注册") {
-                AuthError::forbidden("registration_closed", error)
-            } else if error.contains("注册方式") {
-                AuthError::conflict("registration_changed", error)
-            } else {
-                AuthError::bad_request("register_failed", error)
-            };
             return Err(auth_error);
         }
     };
@@ -2269,21 +2340,15 @@ fn read_user_files(user: &WebUser) -> HashMap<String, String> {
 }
 
 fn sync_envelope(user: &WebUser) -> Result<(SyncEnvelope, String), String> {
-    let mut board = user
+    let board = user
         .state
         .board
         .lock()
         .map_err(|_| "看板锁定失败。".to_string())?
         .clone();
-    board.snapshots.clear();
-    if let Some(observations) = &mut board.observations {
-        for observation in observations.values_mut() {
-            observation.series = None;
-        }
-    }
     let envelope = SyncEnvelope {
         format: "funddesk-sync-v1".to_string(),
-        board,
+        board: funddesk_core::sync::sync_payload(&board),
         files: read_user_files(user),
     };
     let text =
@@ -2336,18 +2401,7 @@ fn apply_sync_envelope(user: &WebUser, envelope: &SyncEnvelope) -> Result<(), St
             .board
             .lock()
             .map_err(|_| "看板锁定失败。".to_string())?;
-        let mut restored = backup.board.clone();
-        let codes = restored
-            .holdings
-            .iter()
-            .map(|holding| holding.id().to_string())
-            .collect::<std::collections::HashSet<_>>();
-        restored.snapshots = current
-            .snapshots
-            .iter()
-            .filter(|(code, _)| codes.contains(*code))
-            .map(|(code, snapshot)| (code.clone(), snapshot.clone()))
-            .collect();
+        let restored = funddesk_core::sync::merge_sync_payload(&current, &backup.board);
         funddesk_core::backup::restore_board(&user.state.storage, &restored, &current)
             .map_err(|error| error.to_string())?;
         *current = restored;
@@ -3854,6 +3908,11 @@ async fn dispatch(ctx: &Ctx, user: &WebUser, cmd: &str, args: Value) -> Result<V
             let index = MarketIndex::from_raw(&args.index).ok_or_else(|| "未知指数".to_string())?;
             to_value(service::index_history(state, index, args.months, args.force).await?)
         }
+        "index_bars" => {
+            let args: IndexHistoryArgs = parse(args)?;
+            let index = MarketIndex::from_raw(&args.index).ok_or_else(|| "未知指数".to_string())?;
+            to_value(service::index_bars(state, index, args.months, args.force).await?)
+        }
         "search_funds" => {
             let args: SearchArgs = parse(args)?;
             to_value(service::search_funds(state, &args.keyword).await?)
@@ -4364,12 +4423,19 @@ fn random_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        admin_fund_holdings, gunzip, gzip, marker_path, read_unsynced_board, redact_data_dir,
-        workspace_base_version, workspace_is_unsynced, AdminHolding, AdminHoldingUser,
-        RefreshMetrics,
+        admin_fund_holdings, apply_sync_envelope, gunzip, gzip, marker_path, read_unsynced_board,
+        redact_data_dir, sync_envelope, workspace_base_version, workspace_is_unsynced,
+        AdminHolding, AdminHoldingUser, AuthError, RefreshMetrics, SyncEnvelope, WebUser,
     };
+    use axum::http::StatusCode;
+    use funddesk_core::model::{Board, Fund, Holding};
+    use funddesk_core::provider::MarketClient;
+    use funddesk_core::sources::Sources;
     use rust_decimal::Decimal;
     use serde_json::json;
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn refresh_metrics_reports_p50_p95() {
@@ -4383,6 +4449,22 @@ mod tests {
         assert_eq!(p95, 50);
     }
 
+    #[tokio::test]
+    async fn unknown_api_returns_not_found() {
+        use axum::response::IntoResponse;
+        let response = super::api_not_found().await.into_response();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[test]
+    fn registration_ip_limit_uses_distinct_rate_limit_error() {
+        let error = AuthError::registration_ip_limit("当前网络最多注册 3 个账号。");
+        assert_eq!(error.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(error.code, "registration_ip_limit");
+        assert!(!error.captcha_required);
+        assert_eq!(error.message, "当前网络最多注册 3 个账号。");
+    }
+
     #[test]
     fn sync_snapshot_gzip_roundtrip() {
         let payload = br#"{"format":"funddesk-sync-v1","board":{"holdings":[]},"files":{}}"#;
@@ -4393,6 +4475,109 @@ mod tests {
     #[test]
     fn sync_snapshot_rejects_invalid_gzip() {
         assert!(gunzip(b"not-gzip").is_err());
+    }
+
+    fn test_holding(code: &str, name: &str) -> Holding {
+        Holding {
+            fund: Fund {
+                code: code.to_string(),
+                name: name.to_string(),
+                kind: String::new(),
+                initials: String::new(),
+                pinyin: String::new(),
+            },
+            shares: None,
+            cost_per_share: None,
+            groups: None,
+        }
+    }
+
+    fn test_user(directory: std::path::PathBuf, board: Board) -> WebUser {
+        let sources = Sources::from_json(include_str!(
+            "../../../src-tauri/resources/data-sources.json"
+        ))
+        .unwrap();
+        let market = MarketClient::with_sources(sources).unwrap();
+        let cache = funddesk_core::cache::ResearchCache::new(&directory);
+        let state = funddesk_service::AppState::open_with(
+            directory,
+            market,
+            cache,
+            Arc::new(Mutex::new(None)),
+        );
+        *state.board.lock().unwrap() = board;
+        WebUser {
+            state,
+            key: "t:test".to_string(),
+            user_id: None,
+            board_key: "test".to_string(),
+            dirty: AtomicBool::new(false),
+            sync_lock: tokio::sync::Mutex::new(()),
+            must_change_password: AtomicBool::new(false),
+            last_board_refresh: Mutex::new(None),
+            last_db_touch: Mutex::new(None),
+            last_db_persist: Mutex::new(None),
+            last_cache_hash: Mutex::new(None),
+            last_db_hash: Mutex::new(None),
+            sync: Mutex::default(),
+        }
+    }
+
+    #[test]
+    fn sync_keeps_workspace_preferences_and_only_uploads_holdings() {
+        let directory = temp_workspace("sync-preferences");
+        let current = Board {
+            holdings: vec![test_holding("007339", "本地基金")],
+            appearance_theme: Some("dark".to_string()),
+            refresh_interval: Some(30),
+            fund_column_order: Some(vec!["name".to_string(), "value".to_string()]),
+            hidden_fund_column_ids: Some(vec!["estimateTime".to_string()]),
+            fund_detail_tab_order: Some(vec!["history".to_string(), "estimate".to_string()]),
+            menu_bar_visible: Some(false),
+            menu_bar_items: Some(vec!["rate".to_string()]),
+            ..Board::default()
+        };
+        let user = test_user(directory, current);
+        let incoming = SyncEnvelope {
+            format: "funddesk-sync-v1".to_string(),
+            board: Board {
+                holdings: vec![test_holding("016843", "云端基金")],
+                appearance_theme: Some("light".to_string()),
+                refresh_interval: Some(5),
+                fund_column_order: Some(vec!["name".to_string(), "code".to_string()]),
+                hidden_fund_column_ids: Some(Vec::new()),
+                ..Board::default()
+            },
+            files: HashMap::new(),
+        };
+
+        apply_sync_envelope(&user, &incoming).unwrap();
+        let board = user.state.board.lock().unwrap();
+        assert_eq!(board.holdings[0].id(), "016843");
+        assert_eq!(board.appearance_theme.as_deref(), Some("dark"));
+        assert_eq!(board.refresh_interval, Some(30));
+        assert_eq!(
+            board.fund_column_order.as_deref(),
+            Some(["name".to_string(), "value".to_string()].as_slice())
+        );
+        assert_eq!(
+            board.hidden_fund_column_ids.as_deref(),
+            Some(["estimateTime".to_string()].as_slice())
+        );
+        assert_eq!(
+            board.fund_detail_tab_order.as_deref(),
+            Some(["history".to_string(), "estimate".to_string()].as_slice())
+        );
+        assert_eq!(board.menu_bar_visible, Some(false));
+        drop(board);
+
+        let (envelope, text) = sync_envelope(&user).unwrap();
+        assert_eq!(envelope.board.holdings[0].id(), "016843");
+        assert_eq!(envelope.board.appearance_theme, None);
+        assert_eq!(envelope.board.fund_column_order, None);
+        assert_eq!(envelope.board.hidden_fund_column_ids, None);
+        assert!(!text.contains("fundColumnOrder"));
+        assert!(!text.contains("hiddenFundColumnIDs"));
     }
 
     #[test]

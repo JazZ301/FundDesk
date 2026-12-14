@@ -123,6 +123,42 @@ describe("DashboardScreen", () => {
     expect(screen.queryByRole("button", { name: "表格视图" })).not.toBeInTheDocument();
   });
 
+  it("keeps amounts hidden after reopening the dashboard until shown again", () => {
+    const rows: FundRow[] = [{
+      code: "000001",
+      name: "测试基金",
+      kind: "指数型",
+      groups: [],
+      value: 1000,
+      estimateRate: 0.5,
+      dayProfit: 5,
+      estimateFresh: true,
+      hasObservation: false
+    }];
+    renderDashboard(rows);
+
+    fireEvent.click(screen.getByRole("button", { name: "隐藏金额" }));
+    expect(screen.getByRole("button", { name: "显示金额" })).toBeInTheDocument();
+    expect(screen.getAllByText("••••").length).toBeGreaterThan(0);
+
+    cleanup();
+    renderDashboard(rows);
+
+    expect(screen.getByRole("button", { name: "显示金额" })).toBeInTheDocument();
+    expect(screen.getAllByText("••••").length).toBeGreaterThan(0);
+    expect(localStorage.getItem("funddesk.mobile.hideMoney")).toBe("1");
+
+    fireEvent.click(screen.getByRole("button", { name: "显示金额" }));
+    expect(screen.getByText("¥1,000.00")).toBeInTheDocument();
+    expect(localStorage.getItem("funddesk.mobile.hideMoney")).toBe("0");
+
+    cleanup();
+    renderDashboard(rows);
+
+    expect(screen.getByRole("button", { name: "隐藏金额" })).toBeInTheDocument();
+    expect(screen.getByText("¥1,000.00")).toBeInTheDocument();
+  });
+
   it("does not offer temperature card generation for red observation funds", () => {
     renderDashboard([{
       code: "090010",

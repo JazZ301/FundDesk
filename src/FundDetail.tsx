@@ -287,7 +287,6 @@ export default function FundDetail({
   const platformName = navigator.userAgent.includes("Mac") ? "Mac" : "Windows 电脑";
   const snapshotNav = detail?.snapshot?.history?.at(-1);
   const detailNav = snapshotNav ?? navs.at(-1);
-  const detailEstimate = detail?.snapshot?.estimate ?? detail?.estimateSeries.at(-1);
   const isMoney = (detail?.kind ?? row?.kind ?? "").includes("货币");
   // 看板会定时刷新，详情页顶部优先使用看板行数据，打开期间也能跟着盘中估算更新。
   const quoteValue = row?.nav ?? detailNav?.value;
@@ -296,6 +295,10 @@ export default function FundDetail({
     : (isMoney ? detailNav?.annualizedRate : detailNav?.rate);
   const quoteDay = (row?.nav != null ? row.navDay : undefined) ?? detailNav?.day;
   const quoteSource = detailNav?.source ?? "最新净值";
+  const detailEstimate = [detail?.snapshot?.estimate, detail?.estimateSeries.at(-1)]
+    .find((candidate) => candidate && (
+      !candidate.baseDay || !detailNav?.day || candidate.baseDay === detailNav.day
+    ));
   const estimateValue = row?.estimateValue ?? detailEstimate?.value;
   const estimatePercent = row?.estimateValue != null
     ? row.estimateRate ?? detailEstimate?.percent

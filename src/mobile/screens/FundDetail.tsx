@@ -9,6 +9,7 @@ import {
   formatMoney,
   formatPercent,
   formatSigned,
+  SWIFT_EPOCH,
   type FundDetail,
   type Nav,
   type ThemeNews
@@ -25,7 +26,6 @@ import {
   BottomSheet,
   Button,
   Card,
-  Chip,
   Icon,
   Page,
   SectionTitle,
@@ -33,6 +33,15 @@ import {
 } from "../ui";
 
 const PERIODS = ["近1月", "近3月", "近6月", "近1年", "近3年", "近5年", "成立以来"];
+const PERIOD_LABELS: Record<string, string> = {
+  近1月: "1月",
+  近3月: "3月",
+  近6月: "6月",
+  近1年: "1年",
+  近3年: "3年",
+  近5年: "5年",
+  成立以来: "全部"
+};
 const MONTHS: Record<string, number | null> = {
   近1月: 1,
   近3月: 3,
@@ -190,12 +199,14 @@ export default function FundDetailScreen({ code }: { code: string }) {
     const points = detail?.history?.accumulated ?? [];
     const cutoff = cutoffDay(navs, period);
     if (!cutoff) return points;
-    const cutoffTime = new Date(`${cutoff}T00:00:00+08:00`).getTime() / 1000;
+    const cutoffTime = new Date(`${cutoff}T00:00:00+08:00`).getTime() / 1000 - SWIFT_EPOCH;
     return points.filter((point) => point.time >= cutoffTime);
   }, [detail?.history?.accumulated, navs, period]);
 
   const returnPoints = detail?.returns?.[period] ?? [];
   const estimateSeries = detail?.estimateSeries ?? [];
+  const periodShowYear = period === "成立以来" || (MONTHS[period] ?? 0) >= 12;
+  const periodAxisLabel = (value: string) => (periodShowYear ? value.slice(0, 7) : value.slice(5));
   const latestEstimate = estimateSeries.at(-1);
   const latestNav = navs.at(-1);
   const latestQuote = row?.estimateValue != null
@@ -403,8 +414,19 @@ export default function FundDetailScreen({ code }: { code: string }) {
                     title={tab === "history" ? "净值走势" : "区间累计收益"}
                     hint={tab === "history" ? `${filteredNavs.length} 个披露日` : period}
                   />
-                  <div className="m-chip-row">
-                    {PERIODS.map((item) => <Chip key={item} active={period === item} onClick={() => setPeriod(item)}>{item}</Chip>)}
+                  <div className="m-fund-period-tabs" role="tablist" aria-label="净值走势周期">
+                    {PERIODS.map((item) => (
+                      <button
+                        type="button"
+                        role="tab"
+                        key={item}
+                        aria-selected={period === item}
+                        className={period === item ? "active" : ""}
+                        onClick={() => setPeriod(item)}
+                      >
+                        {PERIOD_LABELS[item] ?? item}
+                      </button>
+                    ))}
                   </div>
                   {tab === "history" && (
                     <div className="m-segmented small">
@@ -414,23 +436,29 @@ export default function FundDetailScreen({ code }: { code: string }) {
                   )}
                   {tab === "history" && historyMode === "unit" && filteredNavs.length > 1 && (
                     <LineChart
-                      points={filteredNavs.map((nav) => ({ label: nav.day.slice(5), value: nav.value }))}
+                      points={filteredNavs.map((nav) => ({ label: nav.day, value: nav.value }))}
                       height={250}
                       digits={4}
+                      axisLabel={periodAxisLabel}
+                      maxTicks={periodShowYear ? 4 : 6}
                     />
                   )}
                   {tab === "history" && historyMode === "accumulated" && accumulatedPoints.length > 1 && (
                     <LineChart
-                      points={accumulatedPoints.map((point) => ({ label: formatChinaDateTime(point.time).slice(5, 10), value: point.value }))}
+                      points={accumulatedPoints.map((point) => ({ label: formatChinaDateTime(point.time).slice(0, 10), value: point.value }))}
                       height={250}
                       digits={4}
+                      axisLabel={periodAxisLabel}
+                      maxTicks={periodShowYear ? 4 : 6}
                     />
                   )}
                   {tab === "returns" && returnPoints.length > 1 && (
                     <LineChart
-                      points={returnPoints.map((point) => ({ label: formatChinaDateTime(point.time).slice(5, 10), value: point.value }))}
+                      points={returnPoints.map((point) => ({ label: formatChinaDateTime(point.time).slice(0, 10), value: point.value }))}
                       height={250}
                       digits={2}
+                      axisLabel={periodAxisLabel}
+                      maxTicks={periodShowYear ? 4 : 6}
                     />
                   )}
                   {((tab === "history" && filteredNavs.length <= 1 && accumulatedPoints.length <= 1)

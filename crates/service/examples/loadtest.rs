@@ -295,7 +295,8 @@ async fn run_case(
         market.clone(),
         QuoteHubConfig {
             snapshot_ttl: Duration::from_secs_f64(quote_ttl),
-            nav_ttl: Duration::from_secs(60 * 60),
+            nav_ttl: Duration::from_secs(4 * 60 * 60),
+            nav_force_dedupe: Duration::from_secs(10),
             etf_ttl: Duration::from_secs(25),
             futures_ttl: Duration::from_secs(10),
             failure_cooldown: Duration::from_secs(30),

@@ -188,6 +188,8 @@ fn metrics_and_portfolio_match_swift() {
 
     let health = EstimateHealth::new(&board, &["050025".to_string()].into_iter().collect(), now);
     let expected = &golden["metrics"]["health"];
+    // 2026-12-14 起，基准日与最新正式净值不一致的估算不再计入 fresh。
+    // fixture 由旧 Swift 口径的 fresh=2/stale=3 更新为 fresh=1/stale=4。
     assert_eq!(
         health.fresh_count,
         expected["fresh"].as_u64().unwrap() as usize

@@ -29,7 +29,7 @@ import {
 } from "../ui";
 
 export const MOBILE_VERSION = "1.1.0";
-export const WEB_BUILD = "2026.12.14.1";
+export const WEB_BUILD = "2026.12.14.8";
 
 export default function MeScreen() {
   const {
@@ -70,7 +70,7 @@ export default function MeScreen() {
     ? "当前离线，修改已保存在本机。联网后可以同步到云端。"
     : firstBackup
       ? "创建首个云端版本后，换设备或重新安装时可以恢复。"
-      : "持仓、分组和设置目前只保存在本机。换设备或清理浏览器前请同步。";
+      : "持仓和分组目前只保存在本机。换设备或清理浏览器前请同步；显示设置不会同步到桌面端。";
   const syncNote = draftRecoveryPending
     ? "先处理本机草稿，再决定是否同步。"
     : needsSync

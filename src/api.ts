@@ -391,6 +391,7 @@ export type FundRow = {
   estimateTime?: string;
   estimateTimestamp?: number;
   estimateMarketDay?: string;
+  estimateBaseDay?: string;
   estimateSource?: string;
   estimateFresh: boolean;
   dayProfit?: number;
@@ -480,10 +481,16 @@ export type Bootstrap = {
 export type IndexQuote = {
   index: string;
   value: number;
+  previousClose?: number;
+  open?: number;
+  high?: number;
+  low?: number;
   change: number;
   rate: number;
   timestamp: string;
   turnover?: number;
+  volume?: number;
+  amount?: number;
 };
 
 export type PlotPoint = { time: number; value: number };
@@ -499,6 +506,22 @@ export type IndexTrend = {
   points: PlotPoint[];
   previousClose?: number;
   volumes?: PlotPoint[];
+};
+
+export type IndexBar = {
+  day: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume?: number;
+  amount?: number;
+};
+
+export type IndexHistorySeries = {
+  bars: IndexBar[];
+  source: string;
+  interval: string;
 };
 
 export type Nav = {
@@ -1141,6 +1164,8 @@ export const api = {
   indexTrend: (index: string) => invoke<IndexTrend>("index_trend", { index }),
   indexHistory: (index: string, months: number, force: boolean) =>
     invoke<Nav[]>("index_history", { index, months, force }),
+  indexBars: (index: string, months: number, force: boolean) =>
+    invoke<IndexHistorySeries>("index_bars", { index, months, force }),
   searchFunds: (keyword: string) => invoke<{ code: string; name: string; kind: string }[]>("search_funds", { keyword }),
   addFund: (code: string, group: string | null = null) =>
     invoke<BoardView>("add_fund", { code, group }),
