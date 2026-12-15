@@ -21,7 +21,6 @@ import {
   AppBar,
   Banner,
   Card,
-  Chip,
   EmptyState,
   Icon,
   IconButton,
@@ -195,13 +194,7 @@ export default function MarketScreen() {
             {center?.flows?.source && <p className="m-chart-note">{center.flows.source} · 非交易时段显示最近数据</p>}
           </Card>
 
-          <div className="m-category-scroll">
-            {CATEGORIES.map((item) => (
-              <Chip key={item.value} active={category === item.value} onClick={() => setCategory(item.value)}>
-                {item.label}
-              </Chip>
-            ))}
-          </div>
+          <Segmented value={category} options={CATEGORIES} onChange={setCategory} />
 
           {category !== "overview" && (
             <Segmented value={period} options={PERIODS} onChange={setPeriod} />

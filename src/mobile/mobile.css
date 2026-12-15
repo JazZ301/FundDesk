@@ -480,24 +480,18 @@ button.m-card {
 }
 
 .m-chip.active {
-  border-color: transparent;
-  background: var(--brand);
-  color: #fff;
-  box-shadow: 0 6px 14px rgba(61, 99, 214, .2);
+  border-color: color-mix(in srgb, var(--brand) 48%, transparent);
+  background: color-mix(in srgb, var(--brand) 20%, var(--card));
+  color: var(--ink);
+  font-weight: 700;
 }
 
 .m-chip.active b {
-  background: #fff;
-  color: var(--brand-deep);
+  background: color-mix(in srgb, var(--brand) 26%, transparent);
+  color: var(--brand);
 }
 
-:root[data-theme="dark"] .m-segmented.blue button.active,
-:root[data-theme="dark"] .m-chip.active {
-  color: #071725;
-}
-
-:root[data-theme="dark"] .m-chip.active b {
-  background: rgba(255, 255, 255, .72);
+:root[data-theme="dark"] .m-segmented.blue button.active {
   color: #071725;
 }
 

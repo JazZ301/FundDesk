@@ -29,7 +29,7 @@ import {
 } from "../ui";
 
 export const MOBILE_VERSION = "1.1.0";
-export const WEB_BUILD = "2026.12.14.8";
+export const WEB_BUILD = "2026.12.15.2";
 
 export default function MeScreen() {
   const {
