@@ -199,8 +199,18 @@ impl FundMetrics {
                 .nth(1)
                 .filter(|previous| previous.day < nav.day && previous.annualized_rate.is_none())
                 .and_then(|previous| {
-                    nav.rate
-                        .map(|nav_rate| previous.value * nav_rate / Decimal::ONE_HUNDRED * shares)
+                    let nav_rate = nav.rate?;
+                    if nav.value > Decimal::ZERO && previous.value > Decimal::ZERO {
+                        // 涨跌幅通常只保留两位小数，直接乘 rate 会把舍入误差放大成几元甚至几十元。
+                        // 正常情况下用净值差计算精确收益；若与披露涨跌幅偏差超过舍入范围
+                        // （分红、拆分等导致净值口径变化），退回按披露涨跌幅计算。
+                        let implied =
+                            (nav.value - previous.value) / previous.value * Decimal::ONE_HUNDRED;
+                        if (implied - nav_rate).abs() <= Decimal::new(2, 2) {
+                            return Some((nav.value - previous.value) * shares);
+                        }
+                    }
+                    Some(previous.value * nav_rate / Decimal::ONE_HUNDRED * shares)
                 })
         };
         let latest_published_day = latest_published_day_profit
@@ -219,6 +229,10 @@ impl FundMetrics {
                 Some(profit) => published = Some(profit),
                 None => exclusion = Some(DayProfitExclusion::IncompletePublishedNav),
             }
+        } else if holding.fund.is_cross_border() && latest_published_day_profit.is_some() {
+            // QDII 净值按收益到账日确认（通常滞后一天）：当日收益按最新已确认净值日的
+            // 实际涨跌计，不拿目标 ETF 的盘中预测值替代。与养基宝/基金 App 的收益明细一致。
+            published = latest_published_day_profit;
         } else if snapshot
             .estimate
             .as_ref()
@@ -312,7 +326,9 @@ impl Portfolio {
                 portfolio.published_day_profit =
                     Some(portfolio.published_day_profit.unwrap_or_default() + profit);
                 portfolio.published_day_count += 1;
-                day_profit_days.insert(portfolio.day.clone());
+                if let Some(day) = &metrics.latest_published_day {
+                    day_profit_days.insert(day.clone());
+                }
             } else if let Some(profit) = metrics.estimated_day_profit {
                 portfolio.estimated_day_profit =
                     Some(portfolio.estimated_day_profit.unwrap_or_default() + profit);
@@ -585,6 +601,101 @@ mod tests {
             metrics.day_profit_exclusion,
             Some(DayProfitExclusion::MismatchedBase)
         );
+    }
+
+    #[test]
+    fn published_day_profit_uses_exact_nav_difference_over_rounded_rate() {
+        let now = timestamp("2026-12-15", "21:05").unwrap();
+        let mut holding = board_with_navs().holdings.remove(0);
+        holding.shares = Some(dec("140704.49"));
+        let snapshot = Snapshot {
+            history: vec![
+                nav("2026-12-11", "1.1378", "0.85"),
+                // 涨跌幅四舍五入为 0.03%，实际变化为 +0.0003（0.0264%）
+                nav("2026-12-15", "1.1381", "0.03"),
+            ],
+            ..Snapshot::default()
+        };
+
+        let metrics = FundMetrics::new(&holding, &snapshot, now);
+        assert_eq!(metrics.published_day_profit, Some(dec("42.211347")));
+        assert_eq!(metrics.latest_published_day.as_deref(), Some("2026-12-15"));
+        // 按两位小数的 0.03% 计算会得到 48.03，误差 5.82 元。
+        let rounded = dec("1.1378") * dec("0.03") / dec("100") * dec("140704.49");
+        assert!((rounded - dec("42.211347")).abs() > dec("5"));
+    }
+
+    #[test]
+    fn published_day_profit_falls_back_to_rate_when_nav_diff_looks_like_dividend() {
+        let now = timestamp("2026-12-15", "21:05").unwrap();
+        let mut holding = board_with_navs().holdings.remove(0);
+        holding.shares = Some(dec("100"));
+        let snapshot = Snapshot {
+            history: vec![
+                nav("2026-12-11", "1.2000", "0.0"),
+                // 除息日：净值下降但披露涨跌幅为正
+                nav("2026-12-15", "1.1000", "0.5"),
+            ],
+            ..Snapshot::default()
+        };
+
+        let metrics = FundMetrics::new(&holding, &snapshot, now);
+        assert_eq!(metrics.published_day_profit, Some(dec("0.600000")));
+    }
+
+    #[test]
+    fn qdii_day_profit_uses_latest_confirmed_nav_gain_instead_of_estimate() {
+        let now = timestamp("2026-12-15", "21:05").unwrap();
+        let mut board = board_with_navs();
+        board.holdings[0].fund.name = "易方达中证海外互联网50ETF联接(QDII)A".to_string();
+        board.holdings[0].fund.kind = "指数型-海外股票".to_string();
+        board.holdings[0].shares = Some(dec("142552.56"));
+        let snapshot = board.snapshots.get_mut("000001").unwrap();
+        snapshot.history = vec![
+            nav("2026-12-11", "0.7078", "0.51"),
+            nav("2026-12-14", "0.7123", "0.64"),
+        ];
+        snapshot.estimate = Some(Estimate {
+            timestamp: crate::swift::SwiftDate::from_utc(now - chrono::Duration::minutes(5)),
+            market_day: "2026-12-15".to_string(),
+            base_day: Some("2026-12-14".to_string()),
+            value: dec("0.7017"),
+            percent: dec("-1.4915"),
+        });
+
+        let metrics = FundMetrics::new(&board.holdings[0], snapshot, now);
+        // 12-14 已确认收益：0.0045 × 142552.56 = 641.49，而不是 12-15 的预测值 -1514。
+        assert_eq!(metrics.published_day_profit, Some(dec("641.48652")));
+        assert_eq!(metrics.estimated_day_profit, None);
+        assert_eq!(metrics.day_profit_exclusion, None);
+        assert_eq!(
+            metrics.display_day("2026-12-15", false).as_deref(),
+            Some("2026-12-14")
+        );
+        assert_eq!(metrics.display_day_profit(false), Some(dec("641.48652")));
+    }
+
+    #[test]
+    fn non_qdii_day_profit_still_uses_estimate_while_nav_is_pending() {
+        let now = timestamp("2026-12-15", "21:05").unwrap();
+        let mut board = board_with_navs();
+        board.holdings[0].shares = Some(dec("100"));
+        let snapshot = board.snapshots.get_mut("000001").unwrap();
+        snapshot.history = vec![
+            nav("2026-12-11", "1.0000", "0.1"),
+            nav("2026-12-14", "1.0100", "1.0"),
+        ];
+        snapshot.estimate = Some(Estimate {
+            timestamp: crate::swift::SwiftDate::from_utc(now - chrono::Duration::minutes(5)),
+            market_day: "2026-12-15".to_string(),
+            base_day: Some("2026-12-14".to_string()),
+            value: dec("1.0150"),
+            percent: dec("0.49505"),
+        });
+
+        let metrics = FundMetrics::new(&board.holdings[0], snapshot, now);
+        assert_eq!(metrics.estimated_day_profit, Some(dec("0.5000")));
+        assert_eq!(metrics.published_day_profit, None);
     }
 
     #[test]

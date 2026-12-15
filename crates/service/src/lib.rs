@@ -3825,7 +3825,8 @@ mod tests {
         );
         assert!((fresh_row.estimate_rate.unwrap() - 0.5616).abs() < 0.0001);
         assert!((fresh_row.value.unwrap() - 100898.70).abs() < 0.01);
-        assert!((fresh_row.day_profit.unwrap() - 566.60).abs() < 0.02);
+        // QDII 按最新已确认净值的实际涨跌计收益：(0.7078 - 0.7042) × 142552.56
+        assert!((fresh_row.day_profit.unwrap() - 513.19).abs() < 0.02);
 
         let _ = std::fs::remove_dir_all(directory);
     }
