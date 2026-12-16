@@ -4206,13 +4206,90 @@ button.m-card {
   gap: 14px;
 }
 
-.m-qr-card img {
+.m-qr-zoom {
+  display: block;
+  flex: 0 0 auto;
+  width: 108px;
+  height: 108px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  cursor: zoom-in;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.m-qr-zoom:active {
+  transform: scale(.97);
+}
+
+.m-qr-zoom img {
   width: 108px;
   height: 108px;
   flex: 0 0 auto;
   border-radius: 12px;
   object-fit: cover;
   background: #fff;
+  pointer-events: none;
+}
+
+.m-qr-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: calc(56px + env(safe-area-inset-top)) 18px calc(24px + env(safe-area-inset-bottom));
+  background: rgba(4, 10, 20, .78);
+  backdrop-filter: blur(6px);
+  animation: m-fade-in .16s ease;
+}
+
+.m-qr-lightbox img {
+  width: min(82vw, 420px);
+  height: auto;
+  max-height: 68vh;
+  object-fit: contain;
+  border-radius: 18px;
+  padding: 10px;
+  background: #fff;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, .35);
+}
+
+.m-qr-lightbox-close {
+  position: absolute;
+  top: calc(12px + env(safe-area-inset-top));
+  right: 14px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid rgba(255, 255, 255, .28);
+  border-radius: 50%;
+  background: rgba(8, 16, 28, .55);
+  color: #fff;
+}
+
+.m-qr-lightbox-caption {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  color: #fff;
+  text-align: center;
+}
+
+.m-qr-lightbox-caption b {
+  font-size: 14px;
+}
+
+.m-qr-lightbox-caption span {
+  color: rgba(255, 255, 255, .72);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .m-qr-card > div {
@@ -4236,6 +4313,13 @@ button.m-card {
   margin-top: 6px;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
+}
+
+.m-qr-card .m-qr-hint {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.5;
 }
 
 .m-qr-card .m-button {
@@ -6328,6 +6412,188 @@ button.m-card {
   text-align: center;
 }
 
+/* Share */
+.m-share-page {
+  gap: 13px;
+}
+
+.m-share-hero {
+  position: relative;
+  overflow: hidden;
+  padding: 18px 17px 17px;
+  border-radius: 21px;
+  color: #fff;
+  background:
+    radial-gradient(circle at 91% 6%, rgba(255, 255, 255, .22), transparent 35%),
+    linear-gradient(135deg, #4d70e4, #29479f);
+  box-shadow: 0 14px 30px rgba(41, 71, 159, .22);
+}
+
+.m-share-hero::after {
+  content: "";
+  position: absolute;
+  right: -56px;
+  bottom: -78px;
+  width: 178px;
+  height: 178px;
+  border: 24px solid rgba(255, 255, 255, .06);
+  border-radius: 50%;
+}
+
+.m-share-hero > * {
+  position: relative;
+  z-index: 1;
+}
+
+.m-share-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.m-share-logo {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border: 1px solid rgba(255, 255, 255, .15);
+  border-radius: 15px;
+  background: rgba(255, 255, 255, .13);
+}
+
+.m-share-brand > div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.m-share-brand > div span {
+  color: rgba(255, 255, 255, .68);
+  font-size: 9px;
+  font-weight: 650;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+}
+
+.m-share-brand > div strong {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.m-share-hero h2 {
+  margin: 17px 0 0;
+  font-size: 25px;
+  line-height: 1.22;
+  letter-spacing: -.02em;
+}
+
+.m-share-hero p {
+  margin: 8px 0 0;
+  color: rgba(255, 255, 255, .8);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.m-share-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 13px;
+}
+
+.m-share-tags span {
+  padding: 4px 8px;
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .095);
+  color: rgba(255, 255, 255, .9);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.m-share-message-card {
+  gap: 10px;
+}
+
+.m-share-message {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 13px;
+  background: var(--card-2);
+}
+
+.m-share-message strong {
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+.m-share-message p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.6;
+  user-select: text;
+}
+
+.m-share-message small {
+  color: var(--faint);
+  font-size: 9.5px;
+}
+
+.m-share-link-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  width: 100%;
+  min-height: 43px;
+  padding: 0 11px;
+  border: 1px solid color-mix(in srgb, var(--brand) 24%, var(--line));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--brand) 7%, var(--card));
+  color: var(--brand);
+  text-align: left;
+}
+
+.m-share-link-row span {
+  min-width: 0;
+  overflow: hidden;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.m-share-link-row svg {
+  flex: none;
+}
+
+.m-share-link-row:disabled {
+  opacity: .62;
+}
+
+.m-share-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.m-share-help {
+  margin: -2px 2px 0;
+  color: var(--faint);
+  font-size: 9.5px;
+  line-height: 1.65;
+}
+
+.m-share-help + .m-share-help {
+  margin-top: -8px;
+}
+
 @media (max-width: 350px) {
   .m-red-v2-metric-grid {
     grid-template-columns: 1fr;
@@ -6340,4 +6606,27 @@ button.m-card {
   .m-red-v2-score {
     font-size: 42px;
   }
+}
+
+/* iOS Safari / 主屏幕网页在聚焦字号小于 16px 的输入框时，会自动放大页面；
+   登录切到首页后不会自动还原，需要用户手动缩放。触屏 iOS 统一用 16px 从源头避免。 */
+@supports (-webkit-touch-callout: none) {
+  .m-field input,
+  .m-search-box input,
+  .m-form-row input,
+  .m-import-textarea {
+    font-size: 16px;
+  }
+}
+
+.m-storage-result {
+  margin: 0;
+  color: var(--brand);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.m-sheet pre {
+  user-select: text;
+  -webkit-user-select: text;
 }

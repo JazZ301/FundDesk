@@ -29,7 +29,7 @@ import {
 } from "../ui";
 
 export const MOBILE_VERSION = "1.1.0";
-export const WEB_BUILD = "2026.12.15.2";
+export const WEB_BUILD = "2026.12.16.6";
 
 export default function MeScreen() {
   const {
@@ -382,6 +382,12 @@ export default function MeScreen() {
 
           <SectionTitle title="交流与支持" />
           <div className="m-settings-group">
+            <ActionRow
+              icon="share"
+              title="分享给朋友"
+              subtitle="复制文案，或发送到微信、QQ 群"
+              onClick={() => push({ kind: "share" })}
+            />
             <ActionRow icon="chat" title="加入社群" subtitle="QQ 群与微信群" onClick={() => push({ kind: "community" })} />
             <ActionRow icon="heart" title="支持开发" subtitle="微信或支付宝赞赏" onClick={() => push({ kind: "support" })} />
           </div>

@@ -1111,6 +1111,20 @@ export const cloudApi = {
 };
 
 
+export type CleanupReport = {
+  removedTempFiles: number;
+  removedCacheFiles: number;
+  truncatedLogs: number;
+  freedBytes: number;
+};
+
+export type FrontendLogEntry = {
+  level?: string;
+  source?: string;
+  message: string;
+  detail?: string;
+};
+
 export const api = {
   readHoldingsImportFile: async () => {
     if (isNative) return tauriInvoke<string | null>("read_holdings_import_file");
@@ -1142,6 +1156,27 @@ export const api = {
   restoreRestorePoint: (id: string) => invoke<BoardView>("restore_restore_point", { id }),
   restoreBoardBackup: (text: string) => invoke<BoardView>("restore_board_backup", { text }),
   openDataDirectory: () => invoke<void>("open_data_directory"),
+  cleanupUselessFiles: () => invoke<CleanupReport>("cleanup_useless_files"),
+  readFrontendLog: () => invoke<string>("read_frontend_log"),
+  logFrontend: async (entries: FrontendLogEntry[]) => {
+    if (isNative) {
+      await tauriInvoke<void>("log_frontend", { entries });
+      return;
+    }
+    // 错误日志是旁路能力：未登录或网络异常时静默放弃，不能反过来触发登出或二次报错。
+    await fetch("/api/invoke", {
+      method: "POST",
+      credentials: "same-origin",
+      keepalive: true,
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "FundDesk",
+        "X-Device-Id": getDeviceId(),
+        ...getDeviceInfoHeaders()
+      },
+      body: JSON.stringify({ cmd: "log_frontend", args: { entries } })
+    }).catch(() => undefined);
+  },
   exportHoldingsBackup: async () => {
     if (isNative) return tauriInvoke<boolean>("export_holdings_backup");
     const text = await invoke<string>("holdings_backup_text");

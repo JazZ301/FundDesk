@@ -225,6 +225,7 @@ describe("mobile update UI", () => {
   });
 
   it("saves the community QR through the shared image API", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
     class FakeImage {
       onload: (() => void) | null = null;
       onerror: (() => void) | null = null;

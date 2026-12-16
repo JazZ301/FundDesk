@@ -69,6 +69,9 @@ pub struct AppState {
     futures_cache: Mutex<Option<(Instant, Vec<FuturesQuoteView>)>>,
     futures_fetch: tokio::sync::Mutex<()>,
     refresh: Mutex<BoardRefresh>,
+    /// 自动刷新触发的落盘时间。盘中报价每次刷新都在变，限制为最多每 60 秒写一次盘；
+    /// 用户主动修改（加删基金、改设置等）仍立即保存。
+    last_refresh_save: Mutex<Option<Instant>>,
 }
 
 #[derive(Default, Serialize)]
@@ -190,6 +193,7 @@ impl AppState {
             futures_cache: Mutex::default(),
             futures_fetch: tokio::sync::Mutex::default(),
             refresh: Mutex::default(),
+            last_refresh_save: Mutex::default(),
         }
     }
 }
@@ -1146,7 +1150,7 @@ pub async fn refresh_board(state: &AppState, manual: bool) -> BoardView {
                 }
             }
         }
-        if changed && state.save_on_refresh {
+        if changed && state.save_on_refresh && refresh_save_due(state) {
             let _ = state.storage.save(&board);
         }
     }
@@ -2890,6 +2894,43 @@ pub fn board_refresh_remaining(state: &AppState) -> Option<u64> {
     })
 }
 
+/// 自动刷新触发的落盘最小间隔；用户主动修改（加删基金、改设置等）不受此限制。
+const REFRESH_SAVE_MIN_INTERVAL: Duration = Duration::from_secs(60);
+
+fn refresh_save_due(state: &AppState) -> bool {
+    let mut last = state.last_refresh_save.lock().unwrap();
+    refresh_save_allowed(&mut last, Instant::now())
+}
+
+fn refresh_save_allowed(slot: &mut Option<Instant>, now: Instant) -> bool {
+    match *slot {
+        Some(at) if now.duration_since(at) < REFRESH_SAVE_MIN_INTERVAL => false,
+        _ => {
+            *slot = Some(now);
+            true
+        }
+    }
+}
+
+/// 清理可安全再生的无用文件（临时文件、过期研究缓存、过大日志）。
+pub fn cleanup_useless_files(state: &AppState) -> funddesk_core::storage::CleanupReport {
+    funddesk_core::storage::cleanup_useless_files(state.storage.directory())
+}
+
+/// 追加前端错误日志到数据目录 frontend.log，文件有大小上限。
+pub fn append_frontend_log(
+    state: &AppState,
+    entries: &[funddesk_core::storage::FrontendLogEntry],
+) -> Result<(), String> {
+    funddesk_core::storage::append_frontend_log(state.storage.directory(), entries)
+        .map_err(|error| error.to_string())
+}
+
+/// 读取数据目录 frontend.log 的最近内容（最多 16 KB），供 App 内“查看错误日志”使用。
+pub fn read_frontend_log(state: &AppState) -> String {
+    funddesk_core::storage::read_frontend_log(state.storage.directory(), 16 * 1024)
+}
+
 pub fn try_begin_refresh(state: &AppState, automatic: bool) -> bool {
     let interval = board_refresh_interval(state);
     let mut refresh = state.refresh.lock().unwrap();
@@ -2967,6 +3008,7 @@ mod tests {
             futures_cache: Mutex::default(),
             futures_fetch: tokio::sync::Mutex::default(),
             refresh: Mutex::default(),
+            last_refresh_save: Mutex::default(),
         };
         let view = save_menu_bar(
             &state,
@@ -3957,6 +3999,7 @@ mod tests {
             futures_cache: Mutex::default(),
             futures_fetch: tokio::sync::Mutex::default(),
             refresh: Mutex::default(),
+            last_refresh_save: Mutex::default(),
         };
         let observation = FundObservation {
             updated_day: "2026-11-30".into(),
@@ -3979,6 +4022,66 @@ mod tests {
             .unwrap_or_default()
             .contains_key(holding.id()));
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn refresh_save_is_throttled_to_one_per_minute() {
+        let start = Instant::now();
+        let mut slot = None;
+        assert!(refresh_save_allowed(&mut slot, start));
+        assert!(!refresh_save_allowed(
+            &mut slot,
+            start + std::time::Duration::from_secs(59)
+        ));
+        assert!(refresh_save_allowed(
+            &mut slot,
+            start + std::time::Duration::from_secs(60)
+        ));
+    }
+
+    #[test]
+    fn cleanup_and_frontend_log_round_trip() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-service-cleanup-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let state = AppState {
+            storage: BoardStorage::new(&directory),
+            market: MarketClient::new().unwrap(),
+            cache: ResearchCache::new(&directory),
+            board: Mutex::new(Board::default()),
+            save_on_refresh: true,
+            quote_ttl_seconds: 5.0,
+            quote_hub: None,
+            max_holdings: None,
+            catalog: Arc::default(),
+            custom_futures: Mutex::default(),
+            futures_hidden: Mutex::default(),
+            futures_order: Mutex::default(),
+            index_quotes: Mutex::default(),
+            index_refresh: tokio::sync::Mutex::default(),
+            futures_cache: Mutex::default(),
+            futures_fetch: tokio::sync::Mutex::default(),
+            refresh: Mutex::default(),
+            last_refresh_save: Mutex::default(),
+        };
+        append_frontend_log(
+            &state,
+            &[funddesk_core::storage::FrontendLogEntry {
+                level: "error".into(),
+                source: "react.render".into(),
+                message: "boom".into(),
+                detail: "stack".into(),
+            }],
+        )
+        .unwrap();
+        let log = std::fs::read_to_string(directory.join("frontend.log")).unwrap();
+        assert!(log.contains("boom"));
+        assert_eq!(read_frontend_log(&state), log);
+        let report = cleanup_useless_files(&state);
+        assert_eq!(report.removed_temp_files, 0);
+        assert!(std::fs::remove_dir_all(&directory).is_ok());
     }
 
     #[test]

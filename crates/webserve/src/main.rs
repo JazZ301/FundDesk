@@ -34,6 +34,7 @@ use tower_http::services::{ServeDir, ServeFile};
 
 mod auth;
 mod captcha;
+mod community_qr;
 mod redis;
 mod store;
 
@@ -1038,6 +1039,11 @@ struct RefreshArgs {
 }
 
 #[derive(Deserialize)]
+struct LogFrontendArgs {
+    entries: Vec<funddesk_core::storage::FrontendLogEntry>,
+}
+
+#[derive(Deserialize)]
 struct IndexArgs {
     index: String,
 }
@@ -1384,9 +1390,13 @@ async fn main() {
         .route("/api/sync/upload", post(sync_upload))
         .route("/api/sync/download", post(sync_download))
         .layer(DefaultBodyLimit::max(SYNC_REQUEST_MAX_BYTES));
+    let community_routes = Router::new()
+        .route("/api/community/qr", get(community_qr_info))
+        .route("/api/community/qr/image", get(community_qr_image));
     let api_routes = Router::new()
         .merge(auth_routes)
         .merge(sync_routes)
+        .merge(community_routes)
         .route("/api/session", post(session))
         .route(
             "/api/invoke",
@@ -1417,6 +1427,12 @@ async fn main() {
             .route(
                 "/internal/admin/registration-mode",
                 get(admin_registration_mode).post(admin_set_registration_mode),
+            )
+            .route(
+                "/internal/admin/community-qr",
+                get(admin_community_qr)
+                    .post(admin_set_community_qr)
+                    .delete(admin_delete_community_qr),
             )
             .route("/internal/admin/holdings/funds", get(admin_holding_funds))
             .route(
@@ -1478,7 +1494,9 @@ async fn api_not_found() -> (StatusCode, Json<Value>) {
 async fn api_security_headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if !headers.contains_key(header::CACHE_CONTROL) {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     response
 }
 
@@ -3485,6 +3503,215 @@ async fn admin_set_registration_mode(
     .into_response())
 }
 
+fn apply_community_qr_headers(response: &mut Response, cache_control: &'static str) {
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        axum::http::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("cross-origin"),
+    );
+}
+
+fn community_qr_missing_response(code: &'static str, message: &str) -> Response {
+    let mut response = (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "code": code, "message": message })),
+    )
+        .into_response();
+    apply_community_qr_headers(&mut response, "no-store");
+    response
+}
+
+async fn community_qr_info(State(ctx): State<Arc<Ctx>>) -> Response {
+    let now = chrono::Utc::now().timestamp();
+    let data_root = ctx.data_root.clone();
+    let view = tokio::task::spawn_blocking(move || {
+        let meta = community_qr::read_meta(&data_root);
+        let exists = community_qr::image_exists(&data_root);
+        community_qr::public_view(meta.as_ref(), exists, now)
+    })
+    .await
+    .unwrap_or_else(|_| community_qr::public_view(None, false, now));
+    let mut response = Json(view).into_response();
+    apply_community_qr_headers(&mut response, "no-store");
+    response
+}
+
+async fn community_qr_image(
+    State(ctx): State<Arc<Ctx>>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    let now = chrono::Utc::now().timestamp();
+    let data_root = ctx.data_root.clone();
+    let loaded = tokio::task::spawn_blocking(move || {
+        let Some(meta) = community_qr::read_meta(&data_root) else {
+            return Err(("qr_not_found", "尚未配置社群二维码。"));
+        };
+        if meta.expires_at_unix <= now {
+            return Err(("qr_expired", "社群二维码已过期。"));
+        }
+        match std::fs::read(community_qr::image_path(&data_root)) {
+            Ok(bytes) => Ok((meta, bytes)),
+            Err(_) => Err(("qr_not_found", "社群二维码图片不存在。")),
+        }
+    })
+    .await;
+    let (meta, bytes) = match loaded {
+        Ok(Ok(value)) => value,
+        Ok(Err((code, message))) => return community_qr_missing_response(code, message),
+        Err(_) => return community_qr_missing_response("qr_not_found", "社群二维码读取失败。"),
+    };
+    let etag = format!("\"{}\"", meta.version);
+    if let Some(value) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+    {
+        if value.split(',').any(|item| item.trim() == etag) {
+            let mut response = StatusCode::NOT_MODIFIED.into_response();
+            apply_community_qr_headers(&mut response, "public, max-age=31536000, immutable");
+            if let Ok(value) = HeaderValue::from_str(&etag) {
+                response.headers_mut().insert(header::ETAG, value);
+            }
+            return response;
+        }
+    }
+    let version_matches = query
+        .get("v")
+        .map(|value| value == &meta.version)
+        .unwrap_or(false);
+    let cache_control = if version_matches {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    let mut response = bytes.into_response();
+    if let Ok(value) = HeaderValue::from_str(&meta.content_type) {
+        response.headers_mut().insert(header::CONTENT_TYPE, value);
+    }
+    if let Ok(value) = HeaderValue::from_str(&etag) {
+        response.headers_mut().insert(header::ETAG, value);
+    }
+    apply_community_qr_headers(&mut response, cache_control);
+    response
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AdminCommunityQrReq {
+    image_base64: String,
+    #[serde(default)]
+    expires_at: Option<String>,
+    #[serde(default)]
+    ttl_days: Option<i64>,
+}
+
+fn community_qr_admin_view(
+    meta: Option<&community_qr::CommunityQrMeta>,
+    exists: bool,
+    now: i64,
+) -> Value {
+    let mut view = community_qr::public_view(meta, exists, now);
+    if let Some(meta) = meta.filter(|_| exists) {
+        view["updatedBy"] = json!(meta.updated_by);
+        view["sha256"] = json!(meta.sha256);
+        view["size"] = json!(meta.size);
+    }
+    view
+}
+
+async fn admin_community_qr(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+) -> Result<Response, AuthError> {
+    require_internal(&ctx, &headers)?;
+    let now = chrono::Utc::now().timestamp();
+    let data_root = ctx.data_root.clone();
+    let view = tokio::task::spawn_blocking(move || {
+        let meta = community_qr::read_meta(&data_root);
+        let exists = community_qr::image_exists(&data_root);
+        community_qr_admin_view(meta.as_ref(), exists, now)
+    })
+    .await
+    .map_err(|error| AuthError::internal(error.to_string()))?;
+    Ok(Json(view).into_response())
+}
+
+async fn admin_set_community_qr(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<AdminCommunityQrReq>,
+) -> Result<Response, AuthError> {
+    let actor = require_internal(&ctx, &headers)?;
+    let now = chrono::Utc::now().timestamp();
+    let (bytes, content_type) = community_qr::decode_upload(&req.image_base64)
+        .map_err(|error| AuthError::bad_request("invalid_qr_image", error))?;
+    let expires_at_unix =
+        community_qr::resolve_expiry(req.expires_at.as_deref(), req.ttl_days, now)
+            .map_err(|error| AuthError::bad_request("invalid_qr_expiry", error))?;
+    let sha256 = sha256_hex(&bytes);
+    let version = format!("{}-{}", now, &sha256[..12]);
+    let meta = community_qr::CommunityQrMeta {
+        version,
+        updated_at: community_qr::format_rfc3339(now),
+        updated_at_unix: now,
+        updated_by: actor.clone(),
+        content_type: content_type.to_string(),
+        sha256,
+        size: bytes.len(),
+        expires_at: community_qr::format_rfc3339(expires_at_unix),
+        expires_at_unix,
+    };
+    let save_root = ctx.data_root.clone();
+    let meta_for_save = meta.clone();
+    tokio::task::spawn_blocking(move || community_qr::save(&save_root, &meta_for_save, &bytes))
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?
+        .map_err(AuthError::internal)?;
+    if let Some(store) = &ctx.store {
+        store.audit(
+            &actor,
+            "更新社群二维码",
+            "community_qr",
+            &format!(
+                "version={} expires_at={} size={}",
+                meta.version, meta.expires_at, meta.size
+            ),
+            "",
+        );
+    }
+    Ok(Json(community_qr_admin_view(Some(&meta), true, now)).into_response())
+}
+
+async fn admin_delete_community_qr(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+) -> Result<Response, AuthError> {
+    let actor = require_internal(&ctx, &headers)?;
+    let data_root = ctx.data_root.clone();
+    let removed = tokio::task::spawn_blocking(move || community_qr::remove(&data_root))
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?
+        .map_err(AuthError::internal)?;
+    if removed {
+        if let Some(store) = &ctx.store {
+            store.audit(&actor, "删除社群二维码", "community_qr", "removed", "");
+        }
+    }
+    Ok(Json(json!({ "removed": removed })).into_response())
+}
+
 async fn admin_invites(
     State(ctx): State<Arc<Ctx>>,
     headers: HeaderMap,
@@ -3874,6 +4101,13 @@ async fn dispatch(ctx: &Ctx, user: &WebUser, cmd: &str, args: Value) -> Result<V
     match cmd {
         "bootstrap" => to_value(service::bootstrap(state)),
         "board_refresh_remaining" => to_value(service::board_refresh_remaining(state)),
+        "log_frontend" => {
+            let args: LogFrontendArgs = parse(args)?;
+            service::append_frontend_log(state, &args.entries)?;
+            Ok(Value::Null)
+        }
+        "read_frontend_log" => to_value(service::read_frontend_log(state)),
+        "cleanup_useless_files" => to_value(service::cleanup_useless_files(state)),
         "refresh_board" => to_value(refresh_all(ctx, user, true).await?),
         "indices" => {
             let args: RefreshArgs = parse(args)?;

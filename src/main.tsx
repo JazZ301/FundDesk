@@ -1,6 +1,10 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import ErrorBoundary from "./ErrorBoundary";
+import { describeError, installGlobalErrorLogging, reportFrontendError } from "./errorLog";
 import { bootstrapMobileTheme } from "./mobile/theme";
+
+installGlobalErrorLogging();
 
 const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
 const mobileTarget =
@@ -18,7 +22,9 @@ async function start() {
     const { default: MobileRoot } = await import("./mobile/MobileRoot");
     root.render(
       <React.StrictMode>
-        <MobileRoot />
+        <ErrorBoundary>
+          <MobileRoot />
+        </ErrorBoundary>
       </React.StrictMode>
     );
     void warmShellCache();
@@ -28,7 +34,9 @@ async function start() {
   const { default: App } = await import("./App");
   root.render(
     <React.StrictMode>
-      <App />
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
     </React.StrictMode>
   );
 }
@@ -60,4 +68,27 @@ async function warmShellCache() {
   }
 }
 
-void start();
+void start().catch((error) => {
+  // 入口脚本或按需加载资源失败时，React 还没接管页面，也要给出可见提示并记录日志。
+  reportFrontendError("bootstrap", error);
+  const { message } = describeError(error);
+  root.render(
+    <div
+      role="alert"
+      style={{
+        minHeight: "100vh",
+        display: "grid",
+        placeItems: "center",
+        padding: "24px",
+        textAlign: "center",
+        fontFamily: '"PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif'
+      }}
+    >
+      <div>
+        <h1 style={{ fontSize: "18px", margin: "0 0 12px" }}>页面加载失败</h1>
+        <p style={{ fontSize: "13px", opacity: 0.7, margin: "0 0 16px" }}>{message}</p>
+        <button type="button" onClick={() => window.location.reload()}>重新加载</button>
+      </div>
+    </div>
+  );
+});

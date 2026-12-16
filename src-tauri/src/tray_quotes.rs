@@ -1,102 +1,113 @@
 //! macOS 菜单栏报价：按设置顺序组合「上证」、点位数、涨跌点数、涨跌幅和当日持仓收益。
+//!
+//! 直接给 NSStatusBarButton 设置带颜色的 attributedTitle（系统原生文本渲染），
+//! 不在菜单栏状态项里塞自定义 NSView 子控件——后者在 macOS 上会让系统反复
+//! 快照渲染整个状态项，主线程持续高占用。
 
 use std::cell::RefCell;
 
 use objc2::rc::Retained;
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly};
+use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSColor, NSFont, NSFontAttributeName,
-    NSForegroundColorAttributeName, NSStatusBarButton, NSTextField, NSView, NSWindowOrderingMode,
+    NSAttributedStringNSStringDrawing, NSColor, NSFont, NSFontAttributeName,
+    NSForegroundColorAttributeName, NSStatusBarButton,
 };
-use objc2_foundation::{NSMutableAttributedString, NSPoint, NSRange, NSRect, NSSize, NSString};
+use objc2_foundation::{NSAttributedString, NSMutableAttributedString, NSRange, NSString};
 use tauri::tray::TrayIcon;
 use tauri::Wry;
 
-const PAD_X: f64 = 3.0;
-const GAP: f64 = 1.0;
-/// 数字字形比中文字形矮，下移 1pt 让两者的底部落在同一基线。
-const NUMBER_Y_OFFSET: f64 = 1.0;
+const PAD_X: f64 = 4.0;
 
 thread_local! {
-    static CONTAINER: RefCell<Option<Retained<NSView>>> = const { RefCell::new(None) };
+    static LAST_ROWS: RefCell<Option<Rows>> = const { RefCell::new(None) };
+    static LAST_VISIBLE: RefCell<Option<bool>> = const { RefCell::new(None) };
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Segment {
     pub text: String,
     /// 1 上涨、-1 下跌、0 平盘。
     pub tone: i8,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Rows {
     pub prefix: Option<String>,
     pub segments: Vec<Segment>,
 }
 
-fn ensure_container(button: &NSStatusBarButton, mtm: MainThreadMarker) -> Retained<NSView> {
-    if let Some(container) = CONTAINER.with(|slot| slot.borrow().clone()) {
-        if unsafe { container.superview() }.is_some() {
-            return container;
-        }
-    }
-
-    let container = NSView::initWithFrame(NSView::alloc(mtm), button.bounds());
-    container.setWantsLayer(true);
-    container.setClipsToBounds(true);
-    container.setAutoresizingMask(
-        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
-    );
-
-    button.setTitle(&NSString::from_str(""));
-    // 菜单栏按钮的点击区域由 tray-icon 的覆盖视图处理，显示层放在它下面。
-    match button.subviews().into_iter().last() {
-        Some(target) => button.addSubview_positioned_relativeTo(
-            &container,
-            NSWindowOrderingMode::Below,
-            Some(&target),
-        ),
-        None => button.addSubview(&container),
-    }
-    CONTAINER.with(|slot| *slot.borrow_mut() = Some(container.clone()));
-    container
-}
-
-fn make_label(text: &str, tone: i8, mtm: MainThreadMarker) -> Retained<NSTextField> {
-    let caption = NSString::from_str(text);
-    let title =
-        NSMutableAttributedString::initWithString(NSMutableAttributedString::alloc(), &caption);
-    let font = NSFont::menuBarFontOfSize(0.0);
-    let color = match tone {
+fn tone_color(tone: i8) -> Retained<NSColor> {
+    match tone {
         1 => NSColor::systemRedColor(),
         -1 => NSColor::systemGreenColor(),
         _ => NSColor::labelColor(),
-    };
-    unsafe {
-        title.addAttribute_value_range(
-            NSFontAttributeName,
-            &font,
-            NSRange::new(0, caption.length()),
-        );
-        title.addAttribute_value_range(
-            NSForegroundColorAttributeName,
-            &color,
-            NSRange::new(0, caption.length()),
-        );
+    }
+}
+
+fn build_title(rows: &Rows) -> Retained<NSMutableAttributedString> {
+    let mut pieces: Vec<(&str, i8)> = Vec::new();
+    if let Some(prefix) = rows.prefix.as_deref() {
+        pieces.push((prefix, 0));
+    }
+    for segment in &rows.segments {
+        pieces.push((segment.text.as_str(), segment.tone));
     }
 
-    let label = NSTextField::labelWithString(&NSString::from_str(""), mtm);
-    label.setFont(Some(&font));
-    label.setDrawsBackground(false);
-    label.setBordered(false);
-    label.setAttributedStringValue(&title);
-    label
+    let title = NSMutableAttributedString::initWithString(
+        NSMutableAttributedString::alloc(),
+        &NSString::from_str(""),
+    );
+    let font = NSFont::menuBarFontOfSize(0.0);
+    for (index, (text, tone)) in pieces.iter().enumerate() {
+        let piece = if index == 0 && rows.prefix.is_some() {
+            format!("{text} ")
+        } else if index > 0 {
+            format!(" {text}")
+        } else {
+            text.to_string()
+        };
+        let caption = NSString::from_str(&piece);
+        let part = NSAttributedString::initWithString(NSAttributedString::alloc(), &caption);
+        let attributed = NSMutableAttributedString::initWithAttributedString(
+            NSMutableAttributedString::alloc(),
+            &part,
+        );
+        let color = tone_color(*tone);
+        unsafe {
+            attributed.addAttribute_value_range(
+                NSFontAttributeName,
+                &font,
+                NSRange::new(0, caption.length()),
+            );
+            attributed.addAttribute_value_range(
+                NSForegroundColorAttributeName,
+                &color,
+                NSRange::new(0, caption.length()),
+            );
+        }
+        title.appendAttributedString(&attributed);
+    }
+    title
+}
+
+fn apply_on_button(
+    button: &NSStatusBarButton,
+    item: &objc2_app_kit::NSStatusItem,
+    title: &NSAttributedString,
+) {
+    let size = NSAttributedStringNSStringDrawing::size(title);
+    button.setAttributedTitle(title);
+    item.setLength((size.width + PAD_X * 2.0).ceil());
 }
 
 pub fn set_visible(tray: &TrayIcon<Wry>, visible: bool) {
     let _ = tray.with_inner_tray_icon(move |icon| {
         if let Some(item) = icon.ns_status_item() {
+            if LAST_VISIBLE.with(|last| *last.borrow() == Some(visible)) {
+                return;
+            }
             item.setVisible(visible);
+            LAST_VISIBLE.with(|last| *last.borrow_mut() = Some(visible));
         }
     });
 }
@@ -113,71 +124,12 @@ pub fn apply(tray: &TrayIcon<Wry>, rows: &Rows) {
         let Some(button) = item.button(mtm) else {
             return;
         };
-        let container = ensure_container(&button, mtm);
-
-        for subview in container.subviews().iter() {
-            subview.removeFromSuperview();
+        // 内容没变就完全不碰 AppKit 控件，避免触发系统重绘菜单栏快照。
+        if LAST_ROWS.with(|last| last.borrow().as_ref() == Some(&rows)) {
+            return;
         }
-
-        let prefix = rows.prefix.as_deref().map(|text| make_label(text, 0, mtm));
-        let labels = rows
-            .segments
-            .iter()
-            .map(|segment| make_label(&segment.text, segment.tone, mtm))
-            .collect::<Vec<_>>();
-
-        for label in prefix.iter().chain(labels.iter()) {
-            container.addSubview(label);
-            label.sizeToFit();
-        }
-
-        let prefix_width = prefix
-            .as_ref()
-            .map(|label| label.frame().size.width)
-            .unwrap_or(0.0);
-        let label_height = prefix
-            .iter()
-            .chain(labels.iter())
-            .map(|label| label.frame().size.height)
-            .fold(0.0_f64, f64::max);
-
-        let mut width = PAD_X * 2.0 + prefix_width;
-        if !labels.is_empty() {
-            if prefix.is_some() {
-                width += GAP;
-            }
-            width += labels
-                .iter()
-                .map(|label| label.frame().size.width)
-                .sum::<f64>();
-            width += GAP * labels.len().saturating_sub(1) as f64;
-        }
-        item.setLength(width.ceil());
-
-        let bounds = button.bounds();
-        for sibling in button.subviews().iter() {
-            if !std::ptr::eq(&*sibling, &*container) {
-                sibling.setFrame(bounds);
-            }
-        }
-        container.setFrame(bounds);
-
-        let y = (bounds.size.height - label_height) / 2.0;
-        let mut x = PAD_X;
-        if let Some(label) = &prefix {
-            label.setFrame(NSRect::new(
-                NSPoint::new(x, y),
-                NSSize::new(prefix_width, label_height),
-            ));
-            x += prefix_width + GAP;
-        }
-        for label in &labels {
-            let label_width = label.frame().size.width;
-            label.setFrame(NSRect::new(
-                NSPoint::new(x, y - NUMBER_Y_OFFSET),
-                NSSize::new(label_width, label_height),
-            ));
-            x += label_width + GAP;
-        }
+        let title = build_title(&rows);
+        apply_on_button(&button, &item, &title);
+        LAST_ROWS.with(|last| *last.borrow_mut() = Some(rows));
     });
 }

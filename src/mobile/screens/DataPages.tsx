@@ -10,6 +10,15 @@ import {
   type RestorePoint
 } from "../../api";
 import { parseHoldingsImport } from "../../holdingsImport";
+import {
+  APP_SHARE_BODY,
+  APP_SHARE_COPY,
+  APP_SHARE_TITLE,
+  APP_SHARE_URL,
+  copyTextToClipboard,
+  shareApp,
+  systemShareSupported
+} from "../../appShare";
 import { useOptionalAuth } from "../auth";
 import {
   formatCloudBytes,
@@ -19,6 +28,7 @@ import {
   syncToCloud
 } from "../cloudSync";
 import { clearDraft } from "../cache";
+import { formatCleanupReport } from "../../cleanup";
 import { useMobile } from "../context";
 import { MOBILE_REFRESH_SECONDS } from "../config";
 import { RELEASE_NOTES, RELEASE_NOTES_TAG, WEB_RELEASE_NOTES } from "../releaseNotes";
@@ -48,6 +58,8 @@ import alipayQr from "../../assets/support-alipay.jpg";
 import wechatQr from "../../assets/support-wechat.jpg";
 import communityQqQr from "../../assets/community-qq.webp";
 import communityWechatQr from "../../assets/community-wechat.webp";
+import { formatCommunityQrExpiry } from "../../communityQr";
+import { useCommunityQr } from "../../useCommunityQr";
 
 type BusyAction =
   | "full"
@@ -57,6 +69,8 @@ type BusyAction =
   | "sync"
   | "latest"
   | "cloud"
+  | "cleanup"
+  | "log"
   | "";
 
 export function DataScreen() {
@@ -65,6 +79,7 @@ export function DataScreen() {
     back,
     push,
     updateBoard,
+    toast,
     syncNoticeVersion,
     draftRecoveryPending
   } = useMobile();
@@ -72,6 +87,9 @@ export function DataScreen() {
   const [busy, setBusy] = useState<BusyAction>("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [storageNotice, setStorageNotice] = useState("");
+  const [logText, setLogText] = useState("");
+  const [logOpen, setLogOpen] = useState(false);
   const [preview, setPreview] = useState<BoardBackupPreview | null>(null);
   const [points, setPoints] = useState<RestorePoint[]>([]);
   const [loadingPoints, setLoadingPoints] = useState(true);
@@ -294,6 +312,39 @@ export function DataScreen() {
             </Card>
           )}
 
+          <SectionTitle title="存储清理" hint="只清理无用文件" />
+          <Card className="m-storage-card">
+            <p>清理残留临时文件、超过 30 天的研究缓存和过大的应用日志。不会删除持仓、看板、备份文件、恢复点或数据源设置。</p>
+            <div className="m-storage-meta">
+              <Button
+                disabled={Boolean(busy)}
+                onClick={() => void run("cleanup", async () => {
+                  setStorageNotice("");
+                  const report = await api.cleanupUselessFiles();
+                  setStorageNotice(formatCleanupReport(report));
+                })}
+              >
+                {busy === "cleanup" ? "正在清理…" : "清理无用文件"}
+              </Button>
+              <Button
+                disabled={Boolean(busy)}
+                onClick={() => void run("log", async () => {
+                  const text = (await api.readFrontendLog()).trim();
+                  if (!text) {
+                    setStorageNotice("暂无错误记录。");
+                    return;
+                  }
+                  setStorageNotice("");
+                  setLogText(text);
+                  setLogOpen(true);
+                })}
+              >
+                {busy === "log" ? "正在读取…" : "查看错误日志"}
+              </Button>
+            </div>
+            {storageNotice && <p className="m-storage-result" role="status">{storageNotice}</p>}
+          </Card>
+
           {auth && !isNative && (
             <>
               <SectionTitle
@@ -464,6 +515,28 @@ export function DataScreen() {
         <div className="m-button-row">
           <Button onClick={() => setRestoreId("")}>取消</Button>
           <Button variant="primary" disabled={Boolean(busy) || draftRecoveryPending} onClick={restorePoint}>确认恢复</Button>
+        </div>
+      </BottomSheet>
+
+      <BottomSheet
+        open={logOpen}
+        onClose={() => setLogOpen(false)}
+        title="最近错误日志"
+        subtitle="最近 16 KB，保存在本机 frontend.log"
+      >
+        <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: "12px", lineHeight: 1.5, maxHeight: "45vh", overflow: "auto" }}>
+          {logText}
+        </pre>
+        <div className="m-button-row" style={{ marginTop: "12px" }}>
+          <Button
+            icon="copy"
+            onClick={() => void (async () => {
+              const copied = await copyTextToClipboard(logText);
+              toast(copied ? "错误日志已复制" : "复制失败，请长按日志手动复制");
+            })()}
+          >
+            复制日志
+          </Button>
         </div>
       </BottomSheet>
 
@@ -952,14 +1025,20 @@ export function DisclaimerScreen() {
 export function CommunityScreen() {
   const { back, toast } = useMobile();
   const [savingQr, setSavingQr] = useState<"wechat" | "qq" | "">("");
+  const [zoomedQr, setZoomedQr] = useState<"wechat" | "qq" | "">("");
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const remoteQr = useCommunityQr();
+  const groupQr = remoteQr.imageUrl;
   const channels = [
     {
       id: "wechat" as const,
       label: "微信号",
       value: "jzq301",
-      image: communityWechatQr,
-      title: "微信交流",
-      hint: "用微信扫一扫添加好友，或搜索微信号。添加好友后会邀请你进群。"
+      image: groupQr ?? communityWechatQr,
+      title: groupQr ? "微信群" : "微信交流",
+      hint: groupQr
+        ? `微信扫一扫加入微信群；群二维码有效期至 ${formatCommunityQrExpiry(remoteQr.expiresAt)}，过期可添加微信号拉群。`
+        : "用微信扫一扫添加好友，或搜索微信号。添加好友后会邀请你进群。"
     },
     {
       id: "qq" as const,
@@ -970,6 +1049,26 @@ export function CommunityScreen() {
       hint: "用手机 QQ 扫码，或在 QQ「找群」中搜索群号。"
     }
   ];
+
+  const zoomed = channels.find((channel) => channel.id === zoomedQr) ?? null;
+
+  useEffect(() => {
+    if (!zoomed) return;
+    const previousFocus = document.activeElement as HTMLElement | null;
+    const previousOverflow = document.body.style.overflow;
+    // 锁定底层页面滚动，避免在浮层上滑动时带动社群页。
+    document.body.style.overflow = "hidden";
+    closeButtonRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setZoomedQr("");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = previousOverflow;
+      previousFocus?.focus?.();
+    };
+  }, [zoomed]);
 
   const copy = async (channel: (typeof channels)[number]) => {
     try {
@@ -1015,11 +1114,19 @@ export function CommunityScreen() {
         <div className="m-container">
           {channels.map((channel) => (
             <Card className="m-qr-card" key={channel.id}>
-              <img src={channel.image} alt={`${channel.title}二维码`} />
+              <button
+                type="button"
+                className="m-qr-zoom"
+                onClick={() => setZoomedQr(channel.id)}
+                aria-label={`放大查看${channel.title}二维码`}
+              >
+                <img src={channel.image} alt={`${channel.title}二维码`} />
+              </button>
               <div>
                 <b>{channel.title}</b>
                 <span>{channel.label}</span>
                 <strong>{channel.value}</strong>
+                <p className="m-qr-hint">{channel.hint}</p>
                 <Button icon="copy" onClick={() => void copy(channel)}>复制{channel.label}</Button>
                 <Button
                   icon="download"
@@ -1031,8 +1138,163 @@ export function CommunityScreen() {
               </div>
             </Card>
           ))}
-          <p className="m-chart-note">手机不能直接识别自己屏幕上的二维码，可保存对应图片后从相册识别。</p>
+          <p className="m-chart-note">点击二维码可放大查看；手机不能直接识别自己屏幕上的二维码，可保存对应图片后从相册识别。</p>
           <Banner icon="info">社群只用于使用交流和问题反馈，不提供荐股、代客理财或交易服务。</Banner>
+        </div>
+      </div>
+      {zoomed && (
+        <div
+          className="m-qr-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${zoomed.title}二维码大图`}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setZoomedQr("");
+          }}
+        >
+          <button
+            ref={closeButtonRef}
+            type="button"
+            className="m-qr-lightbox-close"
+            onClick={() => setZoomedQr("")}
+            aria-label="关闭二维码预览"
+          >
+            <Icon name="close" size={20} />
+          </button>
+          <img src={zoomed.image} alt={`${zoomed.title}二维码大图`} />
+          <div className="m-qr-lightbox-caption">
+            <b>{zoomed.title}</b>
+            <span>{zoomed.value}</span>
+          </div>
+        </div>
+      )}
+    </Page>
+  );
+}
+
+export function ShareScreen() {
+  const { back, toast } = useMobile();
+  const [busy, setBusy] = useState<"share" | "message" | "link" | "">("");
+  const [status, setStatus] = useState<{ text: string; error?: boolean } | null>(null);
+
+  const run = async (action: Exclude<typeof busy, "">, task: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(action);
+    try {
+      await task();
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const copyMessage = () => run("message", async () => {
+    const copied = await copyTextToClipboard(APP_SHARE_COPY);
+    setStatus(copied
+      ? { text: "分享文案已复制。打开微信或 QQ 群，粘贴并发送即可。" }
+      : { text: "复制失败，请长按上方分享文案手动复制。", error: true });
+    toast(copied ? "分享文案已复制" : "复制失败，请手动选择文案");
+  });
+
+  const copyLink = () => run("link", async () => {
+    const copied = await copyTextToClipboard(APP_SHARE_URL);
+    setStatus(copied
+      ? { text: "官网链接已复制。" }
+      : { text: "复制失败，请长按官网地址手动复制。", error: true });
+    toast(copied ? "官网链接已复制" : "复制失败，请手动选择链接");
+  });
+
+  const openSystemShare = () => run("share", async () => {
+    const result = await shareApp();
+    if (result === "shared") {
+      setStatus({ text: "系统分享已打开。请选择微信或 QQ，再选择好友或群聊。" });
+      return;
+    }
+    if (result === "cancelled") return;
+    const copied = await copyTextToClipboard(APP_SHARE_COPY);
+    if (copied) {
+      setStatus({ text: "当前环境未能直接打开系统分享，已复制分享文案。打开微信或 QQ 群粘贴发送即可。" });
+      toast("已复制分享文案");
+    } else {
+      setStatus({ text: "系统分享未打开，复制也失败了。请长按上方分享文案手动复制。", error: true });
+      toast("请手动选择分享文案");
+    }
+  });
+
+  return (
+    <Page>
+      <AppBar title="分享给朋友" subtitle="复制文案，或发送到微信、QQ 群" onBack={back} compact />
+      <div className="m-scroll">
+        <div className="m-container m-share-page">
+          <section className="m-share-hero">
+            <div className="m-share-brand">
+              <span className="m-share-logo"><Icon name="dashboard" size={28} /></span>
+              <div>
+                <span>FundDesk</span>
+                <strong>基金看板</strong>
+              </div>
+            </div>
+            <h2>把基金看板<br />分享给朋友</h2>
+            <p>持仓、行情与观察工具，一处查看。</p>
+            <div className="m-share-tags" aria-label="主要功能">
+              <span>持仓记录</span>
+              <span>行情中心</span>
+              <span>红利观察</span>
+              <span>期货走势</span>
+            </div>
+          </section>
+
+          <Card className="m-share-message-card">
+            <SectionTitle title="分享文案" hint="已包含官网链接" />
+            <div className="m-share-message">
+              <strong>{APP_SHARE_TITLE}</strong>
+              <p>{APP_SHARE_BODY}</p>
+              <small>电脑版与手机网页版：</small>
+            </div>
+            <button
+              type="button"
+              className="m-share-link-row"
+              disabled={Boolean(busy)}
+              aria-label="复制官网链接"
+              onClick={() => void copyLink()}
+            >
+              <span>{APP_SHARE_URL}</span>
+              <Icon name="copy" size={17} />
+            </button>
+          </Card>
+
+          <div className="m-share-actions">
+            <Button
+              variant="primary"
+              block
+              icon="share"
+              disabled={Boolean(busy)}
+              onClick={() => void openSystemShare()}
+            >
+              {busy === "share" ? "正在打开…" : "分享到微信、QQ 等"}
+            </Button>
+            <Button
+              block
+              icon="copy"
+              disabled={Boolean(busy)}
+              onClick={() => void copyMessage()}
+            >
+              {busy === "message" ? "正在复制…" : "复制分享文案"}
+            </Button>
+          </div>
+
+          {status && (
+            <Banner tone={status.error ? "error" : "success"} icon={status.error ? "warning" : "check"}>
+              {status.text}
+            </Banner>
+          )}
+
+          <p className="m-share-help">
+            系统分享会打开手机自带的分享面板，选择微信或 QQ 后再选择好友或群聊。
+            {systemShareSupported()
+              ? "如果没有出现目标应用，可以复制文案后直接粘贴发送。"
+              : "当前环境可能不支持系统分享，按钮会自动改为复制分享文案。"}
+          </p>
+          <p className="m-share-help">分享内容只有官网地址和介绍，不会包含你的持仓或账号信息。</p>
         </div>
       </div>
     </Page>

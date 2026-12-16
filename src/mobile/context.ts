@@ -20,6 +20,7 @@ export type Route =
   | { kind: "version-notes" }
   | { kind: "disclaimer" }
   | { kind: "community" }
+  | { kind: "share" }
   | { kind: "support" }
   | { kind: "guide" };
 

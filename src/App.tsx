@@ -26,15 +26,19 @@ import MarketCenter from "./MarketCenter";
 import { useVisibleRefresh } from "./useVisibleRefresh";
 import FuturesView from "./Futures";
 import HoldingsDataImport from "./HoldingsDataImport";
+import StorageCleanup from "./StorageCleanup";
 import UsageGuide from "./UsageGuide";
 import UpdatePanel, { ProjectLinks, useAppUpdater } from "./UpdatePanel";
 import { MobileWebCard } from "./mobileWeb";
+import ShareAppDialog from "./ShareAppDialog";
 import { tapOwnerToolsTrigger, useOwnerTools } from "./ownerTools";
 import { indexForFund } from "./redIndexMatch";
 import alipayQr from "./assets/support-alipay.jpg";
 import wechatQr from "./assets/support-wechat.jpg";
 import communityQqQr from "./assets/community-qq.webp";
 import communityWechatQr from "./assets/community-wechat.webp";
+import { formatCommunityQrExpiry } from "./communityQr";
+import { useCommunityQr } from "./useCommunityQr";
 
 type Section = "all" | "holding" | "macd" | "red" | "market" | "futures";
 type MarketReturnSection = Exclude<Section, "market">;
@@ -73,7 +77,9 @@ const ICONS = {
   chat: "M21 11a8 8 0 0 1-8 8H7l-4 2v-6a8 8 0 0 1 8-12h2a8 8 0 0 1 8 8zM8 11h.01M12 11h.01M16 11h.01",
   heart: "M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.6l-1-1a5.5 5.5 0 0 0-7.8 7.8l1 1L12 21l7.8-7.6 1-1a5.5 5.5 0 0 0 0-7.8z",
   phone: "M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2",
-  cloud: "M7 18a4 4 0 0 1-.6-7.95A6 6 0 0 1 18 10.5 3.75 3.75 0 0 1 17 18z"
+  cloud: "M7 18a4 4 0 0 1-.6-7.95A6 6 0 0 1 18 10.5 3.75 3.75 0 0 1 17 18z",
+  share: "M12 3v12m0-12 4 4m-4-4-4 4M5 12v8h14v-8",
+  storage: "M12 3c4.4 0 8 1.3 8 3s-3.6 3-8 3-8-1.3-8-3 3.6-3 8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"
 };
 
 function Icon({ name }: { name: keyof typeof ICONS }) {
@@ -1405,7 +1411,7 @@ const SETTINGS_TABS: {
   { id: "community", label: "加入社群", hint: "微信群与 QQ 群", icon: "chat" },
   { id: "support", label: "支持开发", hint: "赞赏与鼓励", icon: "heart" },
   { id: "about", label: "关于", hint: "移动端与项目链接", icon: "info" },
-  { id: "update", label: "版本与更新", hint: "检查与安装", icon: "refresh" },
+  { id: "update", label: "版本与存储", hint: "更新与清理", icon: "refresh" },
   { id: "disclaimer", label: "免责声明", hint: "使用风险", icon: "shield" }
 ];
 
@@ -1431,13 +1437,26 @@ const COMMUNITY_CHANNELS = {
 };
 
 function CommunitySettings() {
+  const remoteQr = useCommunityQr();
+  const groupQr = remoteQr.imageUrl;
+  const wechat = groupQr
+    ? {
+        label: "微信群",
+        title: "扫码加入微信群",
+        account: "jzq301",
+        accountLabel: "微信号",
+        qr: groupQr,
+        hint: `群二维码有效期至 ${formatCommunityQrExpiry(remoteQr.expiresAt)}，过期可加微信号拉群`
+      }
+    : COMMUNITY_CHANNELS.wechat;
+  const channels = { wechat, qq: COMMUNITY_CHANNELS.qq };
   return (
     <section className="settings-card settings-community">
       <h3><span className="settings-icon"><Icon name="chat" /></span>加入社群</h3>
       <p>欢迎交流使用体验、反馈问题和提出功能建议。</p>
       <div className="community-qr-grid">
-        {(Object.keys(COMMUNITY_CHANNELS) as (keyof typeof COMMUNITY_CHANNELS)[]).map((id) => (
-          <CommunityContact id={id} channel={COMMUNITY_CHANNELS[id]} key={id} />
+        {(Object.keys(channels) as (keyof typeof channels)[]).map((id) => (
+          <CommunityContact id={id} channel={channels[id]} key={id} />
         ))}
       </div>
       <p className="community-search-note">
@@ -1805,7 +1824,12 @@ function SettingsDialog({
                 <ProjectLinks />
               </>
             )}
-            {tab === "update" && <UpdatePanel updater={updater} />}
+            {tab === "update" && (
+              <>
+                <UpdatePanel updater={updater} />
+                <StorageCleanup icon={<Icon name="storage" />} />
+              </>
+            )}
             {tab === "disclaimer" && (
               <section className="settings-card settings-disclaimer">
                 <h3><span className="settings-icon"><Icon name="shield" /></span>免责声明</h3>
@@ -1908,6 +1932,7 @@ export default function App() {
     if (funds.length) setTemperatureDialog((current) => current ?? { funds, initialCode });
   };
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const guideButtonRef = useRef<HTMLButtonElement>(null);
   const [query, setQuery] = useState("");
@@ -2348,6 +2373,18 @@ export default function App() {
             <Icon name="settings" />
             <span>设置</span>
           </button>
+          <button
+            type="button"
+            className={`sidebar-settings${shareOpen ? " active" : ""}`}
+            aria-haspopup="dialog"
+            onClick={(event) => {
+              event.currentTarget.focus();
+              setShareOpen(true);
+            }}
+          >
+            <Icon name="share" />
+            <span>分享应用</span>
+          </button>
           <div className="sidebar-divider" aria-hidden="true" />
           <button type="button" className="guide-entry" aria-haspopup="dialog"
             ref={guideButtonRef} onClick={(event) => { event.currentTarget.focus(); setGuideOpen(true); }}>
@@ -2538,6 +2575,7 @@ export default function App() {
           } : undefined}
         />
       )}
+      {shareOpen && <ShareAppDialog onClose={() => setShareOpen(false)} />}
       {settingsTab && board && (
         <SettingsDialog
           board={board}

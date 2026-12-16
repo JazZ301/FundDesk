@@ -184,6 +184,14 @@ describe("MeScreen sync reminder", () => {
     expect(screen.queryByRole("button", { name: /注销/ })).not.toBeInTheDocument();
   });
 
+  it("opens the app sharing page from the communication section", () => {
+    const context = renderMe(authValue(syncStatus(4, false)));
+
+    fireEvent.click(screen.getByRole("button", { name: /分享给朋友/ }));
+
+    expect(context.push).toHaveBeenCalledWith({ kind: "share" });
+  });
+
   it("asks the user to resolve a pending local draft before syncing", () => {
     const open = vi.fn();
     renderMe(authValue(syncStatus(4, false)), {

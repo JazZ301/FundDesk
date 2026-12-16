@@ -38,6 +38,7 @@ import {
   DisclaimerScreen,
   GuideScreen,
   ImportScreen,
+  ShareScreen,
   SupportScreen,
   VersionNotesScreen
 } from "./screens/DataPages";
@@ -690,6 +691,8 @@ export default function MobileApp() {
         return <DisclaimerScreen />;
       case "community":
         return <CommunityScreen />;
+      case "share":
+        return <ShareScreen />;
       case "support":
         return <SupportScreen />;
       case "guide":

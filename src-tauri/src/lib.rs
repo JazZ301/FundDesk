@@ -56,6 +56,26 @@ fn board_refresh_remaining(state: State<'_, AppState>) -> Option<u64> {
     service::board_refresh_remaining(&state)
 }
 
+/// 前端错误日志：写入数据目录 frontend.log（文件有大小上限），便于黑屏等问题事后定位。
+#[tauri::command]
+fn log_frontend(
+    state: State<'_, AppState>,
+    entries: Vec<funddesk_core::storage::FrontendLogEntry>,
+) {
+    let _ = service::append_frontend_log(&state, &entries);
+}
+
+#[tauri::command]
+fn read_frontend_log(state: State<'_, AppState>) -> String {
+    service::read_frontend_log(&state)
+}
+
+/// 清理无用文件（临时文件、过期缓存、过大日志），不触碰看板与备份数据。
+#[tauri::command]
+fn cleanup_useless_files(state: State<'_, AppState>) -> funddesk_core::storage::CleanupReport {
+    service::cleanup_useless_files(&state)
+}
+
 #[tauri::command]
 async fn refresh_board(app: AppHandle) {
     run_board_refresh(&app, true).await;
@@ -1198,6 +1218,9 @@ pub fn run() {
         bootstrap,
         refresh_board,
         board_refresh_remaining,
+        log_frontend,
+        read_frontend_log,
+        cleanup_useless_files,
         indices,
         asian_indices,
         red_index_valuation,
@@ -1260,6 +1283,9 @@ pub fn run() {
         bootstrap,
         refresh_board,
         board_refresh_remaining,
+        log_frontend,
+        read_frontend_log,
+        cleanup_useless_files,
         indices,
         asian_indices,
         red_index_valuation,

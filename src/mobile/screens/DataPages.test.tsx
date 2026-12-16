@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   api,
@@ -9,6 +9,7 @@ import {
 } from "../../api";
 import { AuthContext, type AuthContextValue } from "../auth";
 import { MobileContext, type MobileContextValue } from "../context";
+import { clearCommunityQrCache } from "../../communityQr";
 import { CommunityScreen, DataScreen } from "./DataPages";
 
 function boardView(): BoardView {
@@ -120,7 +121,7 @@ function renderDataScreen(
       </MobileContext.Provider>
     </AuthContext.Provider>
   );
-  return { auth, updateBoard };
+  return { auth, updateBoard, toast: context.toast };
 }
 
 describe("DataScreen cloud backup", () => {
@@ -268,15 +269,74 @@ describe("DataScreen cloud backup", () => {
     expect(screen.getByText(/另一台设备已同步到版本 5/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "恢复云端最新版" })).toBeEnabled();
   });
+
+  it("keeps storage cleanup and log reading feedback on their own buttons", async () => {
+    let resolveLog!: (value: string) => void;
+    let resolveCleanup!: (value: {
+      removedTempFiles: number;
+      removedCacheFiles: number;
+      truncatedLogs: number;
+      freedBytes: number;
+    }) => void;
+    vi.spyOn(api, "readFrontendLog").mockReturnValue(new Promise((resolve) => { resolveLog = resolve; }));
+    vi.spyOn(api, "cleanupUselessFiles").mockReturnValue(new Promise((resolve) => { resolveCleanup = resolve; }));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const { toast } = renderDataScreen();
+
+    const cleanupButton = await screen.findByRole("button", { name: "清理无用文件" });
+    const card = cleanupButton.closest(".m-storage-card") as HTMLElement;
+    fireEvent.click(within(card).getByRole("button", { name: "查看错误日志" }));
+
+    // 读取日志期间：日志按钮显示「正在读取…」，清理按钮不能变成「正在清理…」。
+    expect(within(card).getByRole("button", { name: "正在读取…" })).toBeDisabled();
+    expect(within(card).getByRole("button", { name: "清理无用文件" })).toBeDisabled();
+    expect(within(card).queryByRole("button", { name: "正在清理…" })).not.toBeInTheDocument();
+
+    resolveLog("2026-12-16T09:00:00Z [error] [window.error] boom\n");
+    expect(await screen.findByText("最近错误日志")).toBeInTheDocument();
+    expect(screen.getByText(/boom/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "复制日志" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("boom")));
+    expect(toast).toHaveBeenCalledWith("错误日志已复制");
+
+    fireEvent.click(screen.getByRole("button", { name: /关闭/ }));
+    fireEvent.click(within(card).getByRole("button", { name: "清理无用文件" }));
+    expect(within(card).getByRole("button", { name: "正在清理…" })).toBeDisabled();
+    expect(within(card).getByRole("button", { name: "查看错误日志" })).toBeDisabled();
+
+    resolveCleanup({ removedTempFiles: 2, removedCacheFiles: 3, truncatedLogs: 1, freedBytes: 456789 });
+    // 结果必须出现在清理卡片内，而不是只出现在页面顶部。
+    await waitFor(() => {
+      expect(within(card).getByRole("status")).toHaveTextContent(
+        "已清理 2 个残留临时文件、3 个过期缓存、1 个过大日志已精简，释放 446.1 KB。"
+      );
+    });
+    expect(within(card).getByRole("button", { name: "清理无用文件" })).toBeEnabled();
+  });
+
+  it("reports no error log inside the storage card instead of the top banner", async () => {
+    vi.spyOn(api, "readFrontendLog").mockResolvedValue("  \n ");
+    renderDataScreen();
+
+    const cleanupButton = await screen.findByRole("button", { name: "清理无用文件" });
+    const card = cleanupButton.closest(".m-storage-card") as HTMLElement;
+    fireEvent.click(within(card).getByRole("button", { name: "查看错误日志" }));
+
+    expect(await within(card).findByRole("status")).toHaveTextContent("暂无错误记录。");
+    expect(screen.queryByText("最近错误日志")).not.toBeInTheDocument();
+  });
 });
 
 describe("CommunityScreen", () => {
   afterEach(() => {
     cleanup();
+    clearCommunityQrCache();
   });
 
-  it("shows WeChat above QQ instead of switching between channels", () => {
-    const context: MobileContextValue = {
+  function mobileContext(): MobileContextValue {
+    return {
       board: boardView(),
       indices: { quotes: [], checkedAt: null, failed: false, incomplete: false },
       asianIndices: [],
@@ -296,6 +356,11 @@ describe("CommunityScreen", () => {
       draftRecoveryPending: false,
       openDraftRecovery: vi.fn()
     };
+  }
+
+  it("shows WeChat above QQ instead of switching between channels", () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+    const context = mobileContext();
     render(
       <MobileContext.Provider value={context}>
         <CommunityScreen />
@@ -308,5 +373,71 @@ describe("CommunityScreen", () => {
     expect(screen.getByRole("button", { name: "复制微信号" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "复制QQ 群号" })).toBeInTheDocument();
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
+  });
+
+  it("shows the remote WeChat group QR with its expiry date", async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/api/community/qr")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            available: true,
+            expired: false,
+            version: "v1",
+            ttlSeconds: 2 * 24 * 3600,
+            imageUrl: "/api/community/qr/image?v=v1"
+          })
+        } as unknown as Response;
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "image/png" }),
+        arrayBuffer: async () => png.buffer
+      } as unknown as Response;
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(fetcher as unknown as typeof fetch);
+    const context = mobileContext();
+    render(
+      <MobileContext.Provider value={context}>
+        <CommunityScreen />
+      </MobileContext.Provider>
+    );
+
+    expect(await screen.findByText("微信群")).toBeInTheDocument();
+    const image = screen.getByAltText("微信群二维码");
+    expect(image.getAttribute("src")).toMatch(/^data:image\/png;base64,/);
+    expect(screen.getByText(/群二维码有效期至/)).toBeInTheDocument();
+  });
+
+  it("opens an enlarged QR preview on tap and closes it", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+    const context = mobileContext();
+    render(
+      <MobileContext.Provider value={context}>
+        <CommunityScreen />
+      </MobileContext.Provider>
+    );
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "放大查看微信交流二维码" }));
+    const dialog = screen.getByRole("dialog", { name: "微信交流二维码大图" });
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByAltText("微信交流二维码大图")).toBeInTheDocument();
+    // 浮层打开时锁住底层滚动并把焦点放到关闭按钮。
+    expect(document.body.style.overflow).toBe("hidden");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "关闭二维码预览" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭二维码预览" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(document.body.style.overflow).toBe("");
+
+    fireEvent.click(screen.getByRole("button", { name: "放大查看基金看板交流群二维码" }));
+    expect(screen.getByRole("dialog", { name: "基金看板交流群二维码大图" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });

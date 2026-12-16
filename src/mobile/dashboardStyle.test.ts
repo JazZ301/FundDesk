@@ -40,3 +40,14 @@ describe("mobile filter chips", () => {
     );
   });
 });
+
+describe("iOS input zoom guard", () => {
+  it("keeps mobile text inputs at 16px on iOS to prevent focus auto-zoom", () => {
+    const block = css.match(/@supports \(-webkit-touch-callout: none\) \{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(block).toContain(".m-field input");
+    expect(block).toContain(".m-search-box input");
+    expect(block).toContain(".m-form-row input");
+    expect(block).toContain(".m-import-textarea");
+    expect(block).toContain("font-size: 16px");
+  });
+});
