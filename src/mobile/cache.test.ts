@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { BoardView } from "../api";
+import type { AuthPayload, BoardView } from "../api";
 import {
   DRAFT_CLEARED_EVENT,
   cacheScope,
@@ -7,8 +7,10 @@ import {
   clearDraft,
   readDraft,
   readMobileCache,
+  readStoredSession,
   writeDraft,
-  writeMobileCache
+  writeMobileCache,
+  writeStoredSession
 } from "./cache";
 
 function board(): BoardView {
@@ -116,5 +118,44 @@ describe("mobile cache", () => {
     expect(readDraft(1)).toBeNull();
     expect(listener).toHaveBeenCalledOnce();
     window.removeEventListener(DRAFT_CLEARED_EVENT, listener);
+  });
+
+  it("stores the session summary for optimistic startup and clears it with account data", () => {
+    const payload: AuthPayload = {
+      mustChangePassword: false,
+      user: {
+        id: 1,
+        phoneMasked: "138****0000",
+        mustChangePassword: false,
+        status: 1,
+        createdAt: "2026-12-01T10:00:00",
+        lastLoginAt: null,
+        lastSyncAt: "2026-12-17T09:30:00"
+      },
+      sync: {
+        version: 4,
+        syncedAt: "2026-12-17T09:30:00",
+        syncedAtUnix: 1765935000,
+        dirty: false,
+        funds: 2,
+        bytes: 2048,
+        snapshotCount: 3
+      }
+    };
+    writeStoredSession(payload);
+    expect(readStoredSession()?.user.phoneMasked).toBe("138****0000");
+    expect(readStoredSession()?.sync.version).toBe(4);
+
+    writeMobileCache(cacheScope(1), board(), null, 0, 4);
+    clearAllMobileCaches();
+    expect(readStoredSession()).toBeNull();
+    expect(readMobileCache(cacheScope(1))).toBeNull();
+  });
+
+  it("ignores malformed or incomplete stored sessions", () => {
+    localStorage.setItem("funddesk.mobile.session.v1", "{bad json");
+    expect(readStoredSession()).toBeNull();
+    localStorage.setItem("funddesk.mobile.session.v1", JSON.stringify({ user: { id: 1 } }));
+    expect(readStoredSession()).toBeNull();
   });
 });

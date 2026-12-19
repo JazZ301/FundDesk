@@ -53,6 +53,7 @@ pub struct Account {
 #[derive(Clone, Debug)]
 pub struct SessionRow {
     pub id: u64,
+    #[allow(dead_code)]
     pub user_id: u64,
     pub device_hash: String,
 }
@@ -112,12 +113,6 @@ pub struct AppSetting {
     pub updated_by: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SaveSyncOutcome {
-    Saved(u64),
-    Conflict(u64),
-}
-
 const DEVICE_UPSERT_SQL: &str = "INSERT INTO app_devices (device_hash, user_id, \
     first_seen_at, last_seen_at, user_agent, ip_hash, device_model, os_name, os_version, \
     app_version, ip) VALUES (?, ?, NOW(3), NOW(3), ?, ?, ?, ?, ?, ?, ?) \
@@ -134,9 +129,17 @@ impl Store {
     pub fn connect(url: &str) -> Result<Self, String> {
         let options = mysql::Opts::from_url(url).map_err(|error| error.to_string())?;
         let options = mysql::OptsBuilder::from_opts(options)
-            .init(vec!["SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci"]);
+            .init(vec!["SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci"])
+            .pool_opts(
+                mysql::PoolOpts::default()
+                    .with_constraints(mysql::PoolConstraints::new(2, 32).expect("valid pool")),
+            );
         let pool = Pool::new(options).map_err(|error| error.to_string())?;
         Ok(Self { pool })
+    }
+
+    pub(crate) fn pool(&self) -> Pool {
+        self.pool.clone()
     }
 
     pub fn ensure_schema(&self) -> Result<(), String> {
@@ -241,6 +244,7 @@ impl Store {
                 (),
             )
             .map_err(|error| format!("回填注册 IP 限额失败：{error}"))?;
+        crate::sip_store::ensure_schema(&mut connection)?;
         Ok(())
     }
 
@@ -277,6 +281,26 @@ impl Store {
                 (hash, board, board.len()),
             )
             .map_err(|error| error.to_string())
+    }
+
+    /// 乐观写回看板：只有库里的内容仍是读取时的 `expected` 才更新，
+    /// 避免后台回填（例如补净值快照）覆盖并发同步写入的新持仓。
+    pub fn save_board_if_unchanged(
+        &self,
+        hash: &str,
+        expected: &str,
+        board: &str,
+    ) -> Result<bool, String> {
+        let mut connection = self.pool.get_conn().map_err(|error| error.to_string())?;
+        connection
+            .exec_drop(
+                "UPDATE web_users SET board_json = ?, board_bytes = ?, \
+                 updated_at = CURRENT_TIMESTAMP(3) \
+                 WHERE BINARY token_hash = BINARY ? AND BINARY board_json = BINARY ?",
+                (board, board.len(), hash, expected),
+            )
+            .map_err(|error| error.to_string())?;
+        Ok(connection.affected_rows() > 0)
     }
 
     pub fn hashes(&self) -> Result<Vec<String>, String> {
@@ -619,6 +643,14 @@ impl Store {
             .map_err(|error| error.to_string())
     }
 
+    /// 一次查询取回会话、账号与设备停用状态，避免每个鉴权请求串行查 3 次数据库。
+    pub fn auth_lookup(&self, token_hash: &str) -> Result<Option<AuthLookup>, String> {
+        let mut connection = self.pool.get_conn().map_err(|error| error.to_string())?;
+        connection
+            .exec_first::<AuthLookup, _, _>(&auth_lookup_select(), (token_hash,))
+            .map_err(|error| error.to_string())
+    }
+
     pub fn record_device(&self, user_id: u64, device: &DeviceInfo) -> Result<(), String> {
         let mut connection = self.pool.get_conn().map_err(|error| error.to_string())?;
         connection
@@ -843,90 +875,6 @@ impl Store {
         tx.commit().map_err(|error| error.to_string())
     }
 
-    pub fn save_sync(
-        &self,
-        user_id: u64,
-        board_key: &str,
-        board_json: &str,
-        files: &[(String, String)],
-        base_version: Option<u64>,
-        force: bool,
-        payload: &[u8],
-        payload_bytes: usize,
-        payload_sha256: &str,
-        keep_versions: u64,
-    ) -> Result<SaveSyncOutcome, String> {
-        let mut tx = self
-            .pool
-            .start_transaction(TxOpts::default())
-            .map_err(|error| error.to_string())?;
-        let current_version = tx
-            .exec_first::<u64, _, _>(
-                "SELECT board_version FROM app_users WHERE id = ? FOR UPDATE",
-                (user_id,),
-            )
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| "账号不存在。".to_string())?;
-        if !force {
-            if let Some(base) = base_version {
-                if base != current_version {
-                    return Ok(SaveSyncOutcome::Conflict(current_version));
-                }
-            }
-        }
-        let version = current_version.saturating_add(1);
-        tx.exec_drop(
-            "INSERT INTO web_users (token_hash, board_json, board_bytes) VALUES (?, ?, ?) \
-             ON DUPLICATE KEY UPDATE board_json = VALUES(board_json), \
-             board_bytes = VALUES(board_bytes), updated_at = NOW(3), last_seen_at = NOW(3)",
-            (board_key, board_json, board_json.len()),
-        )
-        .map_err(|error| error.to_string())?;
-        tx.exec_drop(
-            "DELETE FROM web_user_files WHERE BINARY token_hash = BINARY ?",
-            (board_key,),
-        )
-        .map_err(|error| error.to_string())?;
-        for (name, content) in files {
-            tx.exec_drop(
-                "INSERT INTO web_user_files (token_hash, name, content) VALUES (?, ?, ?) \
-                 ON DUPLICATE KEY UPDATE content = VALUES(content), \
-                 updated_at = CURRENT_TIMESTAMP(3)",
-                (board_key, name, content),
-            )
-            .map_err(|error| error.to_string())?;
-        }
-        tx.exec_drop(
-            "INSERT INTO app_snapshots (user_id, version, payload, payload_bytes, \
-             payload_sha256, source, created_at) VALUES (?, ?, ?, ?, ?, 'web', NOW(3)) \
-             ON DUPLICATE KEY UPDATE payload = VALUES(payload), \
-             payload_bytes = VALUES(payload_bytes), payload_sha256 = VALUES(payload_sha256), \
-             created_at = VALUES(created_at)",
-            (
-                user_id,
-                version,
-                payload,
-                payload_bytes as u64,
-                payload_sha256,
-            ),
-        )
-        .map_err(|error| error.to_string())?;
-        let cutoff = version.saturating_sub(keep_versions.saturating_sub(1));
-        tx.exec_drop(
-            "DELETE FROM app_snapshots WHERE user_id = ? AND version < ?",
-            (user_id, cutoff.max(1)),
-        )
-        .map_err(|error| error.to_string())?;
-        tx.exec_drop(
-            "UPDATE app_users SET board_version = ?, last_sync_at = NOW(3), \
-             last_sync_hash = ?, updated_at = NOW(3) WHERE id = ?",
-            (version, payload_sha256, user_id),
-        )
-        .map_err(|error| error.to_string())?;
-        tx.commit().map_err(|error| error.to_string())?;
-        Ok(SaveSyncOutcome::Saved(version))
-    }
-
     pub fn snapshot_count(&self, user_id: u64) -> Result<u64, String> {
         let mut connection = self.pool.get_conn().map_err(|error| error.to_string())?;
         connection
@@ -1015,7 +963,7 @@ impl Store {
             .map_err(|error| error.to_string())
     }
 
-    pub fn delete_account(&self, user_id: u64) -> Result<Option<String>, String> {
+    pub fn delete_account(&self, user_id: u64, actor: &str) -> Result<Option<String>, String> {
         let mut tx = self
             .pool
             .start_transaction(TxOpts::default())
@@ -1029,6 +977,42 @@ impl Store {
         let Some(board_key) = board_key else {
             return Ok(None);
         };
+        let sip_plan_count: u64 = tx
+            .exec_first(
+                "SELECT COUNT(*) FROM sip_plans WHERE user_id = ?",
+                (user_id,),
+            )
+            .map_err(|error| error.to_string())?
+            .unwrap_or(0);
+        let sip_batch_count: u64 = tx
+            .exec_first(
+                "SELECT COUNT(*) FROM sip_batches WHERE user_id = ?",
+                (user_id,),
+            )
+            .map_err(|error| error.to_string())?
+            .unwrap_or(0);
+        let sip_job_count: u64 = tx
+            .exec_first(
+                "SELECT COUNT(*) FROM sip_batch_jobs WHERE user_id = ?",
+                (user_id,),
+            )
+            .map_err(|error| error.to_string())?
+            .unwrap_or(0);
+        let sip_baseline_count: u64 = tx
+            .exec_first(
+                "SELECT COUNT(*) FROM sip_manual_baselines WHERE user_id = ?",
+                (user_id,),
+            )
+            .map_err(|error| error.to_string())?
+            .unwrap_or(0);
+        let sip_watermark: u64 = tx
+            .exec_first(
+                "SELECT COALESCE(MAX(committed_watermark), 0) FROM sip_account_state \
+                 WHERE user_id = ?",
+                (user_id,),
+            )
+            .map_err(|error| error.to_string())?
+            .unwrap_or(0);
         tx.exec_drop("DELETE FROM app_sessions WHERE user_id = ?", (user_id,))
             .map_err(|error| error.to_string())?;
         tx.exec_drop("DELETE FROM app_devices WHERE user_id = ?", (user_id,))
@@ -1036,6 +1020,34 @@ impl Store {
         tx.exec_drop("DELETE FROM app_login_logs WHERE user_id = ?", (user_id,))
             .map_err(|error| error.to_string())?;
         tx.exec_drop("DELETE FROM app_snapshots WHERE user_id = ?", (user_id,))
+            .map_err(|error| error.to_string())?;
+        tx.exec_drop("DELETE FROM sip_job_events WHERE user_id = ?", (user_id,))
+            .map_err(|error| error.to_string())?;
+        tx.exec_drop("DELETE FROM sip_batch_jobs WHERE user_id = ?", (user_id,))
+            .map_err(|error| error.to_string())?;
+        tx.exec_drop("DELETE FROM sip_batches WHERE user_id = ?", (user_id,))
+            .map_err(|error| error.to_string())?;
+        tx.exec_drop(
+            "DELETE FROM sip_manual_baselines WHERE user_id = ?",
+            (user_id,),
+        )
+        .map_err(|error| error.to_string())?;
+        tx.exec_drop(
+            "DELETE FROM sip_account_state WHERE user_id = ?",
+            (user_id,),
+        )
+        .map_err(|error| error.to_string())?;
+        tx.exec_drop(
+            "DELETE FROM sip_plan_status_changes WHERE user_id = ?",
+            (user_id,),
+        )
+        .map_err(|error| error.to_string())?;
+        tx.exec_drop(
+            "DELETE FROM sip_plan_versions WHERE user_id = ?",
+            (user_id,),
+        )
+        .map_err(|error| error.to_string())?;
+        tx.exec_drop("DELETE FROM sip_plans WHERE user_id = ?", (user_id,))
             .map_err(|error| error.to_string())?;
         tx.exec_drop(
             "UPDATE app_invites SET used_by_user_id = NULL WHERE used_by_user_id = ?",
@@ -1054,13 +1066,25 @@ impl Store {
             (&board_key,),
         )
         .map_err(|error| error.to_string())?;
+        let actor: String = actor.chars().take(64).collect();
+        let target = format!("user#{user_id}");
+        let detail = format!(
+            "停止并清理定投计划 {sip_plan_count} 个、批次 {sip_batch_count} 个、\
+             任务 {sip_job_count} 个、手动底稿 {sip_baseline_count} 条、账号水位 {sip_watermark}"
+        );
+        tx.exec_drop(
+            "INSERT INTO app_audit (actor, action, target, detail, ip_hash, created_at) \
+             VALUES (?, '注销定投计划', ?, ?, '', CURRENT_TIMESTAMP(3))",
+            (actor.as_str(), target.as_str(), detail.as_str()),
+        )
+        .map_err(|error| error.to_string())?;
         tx.commit().map_err(|error| error.to_string())?;
         Ok(Some(board_key))
     }
 }
 
-fn account_select() -> &'static str {
-    "SELECT a.id, a.phone, a.password_hash, a.board_key, a.status, a.must_change_password, \
+const ACCOUNT_COLUMNS: &str =
+    "a.id, a.phone, a.password_hash, a.board_key, a.status, a.must_change_password, \
      a.board_version, a.last_sync_hash, a.failed_attempts, a.consent_version, \
      DATE_FORMAT(a.temp_password_expires_at, '%Y-%m-%dT%H:%i:%s') AS temp_password_expires_at, \
      DATE_FORMAT(a.last_sync_at, '%Y-%m-%dT%H:%i:%s') AS last_sync_at, \
@@ -1070,8 +1094,112 @@ fn account_select() -> &'static str {
      COALESCE(w.board_bytes, 0) AS board_bytes, \
      (a.locked_until IS NOT NULL AND a.locked_until > NOW(3)) AS locked, \
      (a.temp_password_expires_at IS NOT NULL AND a.temp_password_expires_at <= NOW(3)) AS temp_expired, \
-     CAST(UNIX_TIMESTAMP(a.last_sync_at) AS SIGNED) AS last_sync_at_unix \
-     FROM app_users a LEFT JOIN web_users w ON BINARY w.token_hash = BINARY a.board_key"
+     CAST(UNIX_TIMESTAMP(a.last_sync_at) AS SIGNED) AS last_sync_at_unix";
+
+fn account_select() -> String {
+    format!(
+        "SELECT {ACCOUNT_COLUMNS} \
+         FROM app_users a LEFT JOIN web_users w ON BINARY w.token_hash = BINARY a.board_key"
+    )
+}
+
+#[derive(Clone, Debug)]
+pub struct AuthLookup {
+    pub session: SessionRow,
+    pub account: Account,
+    pub device_disabled: bool,
+    pub sip_revision: u64,
+}
+
+fn auth_lookup_select() -> String {
+    format!(
+        "SELECT s.id, s.user_id, s.device_hash, {ACCOUNT_COLUMNS}, \
+         EXISTS(SELECT 1 FROM app_devices d JOIN app_users da ON da.id = d.user_id \
+                WHERE d.device_hash = s.device_hash AND da.status <> 1) AS device_disabled, \
+         COALESCE((SELECT sas.projection_revision FROM sip_account_state sas \
+                   WHERE sas.user_id = s.user_id), 0) AS sip_revision \
+         FROM app_sessions s \
+         JOIN app_users a ON a.id = s.user_id \
+         LEFT JOIN web_users w ON BINARY w.token_hash = BINARY a.board_key \
+         WHERE s.token_hash = ? AND s.revoked_at IS NULL AND s.expires_at > NOW(3) LIMIT 1"
+    )
+}
+
+impl FromRow for AuthLookup {
+    fn from_row_opt(row: mysql::Row) -> Result<Self, mysql::FromRowError> {
+        let session = SessionRow {
+            id: row
+                .get::<u64, _>(0)
+                .ok_or_else(|| mysql::FromRowError(row.clone()))?,
+            user_id: row
+                .get::<u64, _>(1)
+                .ok_or_else(|| mysql::FromRowError(row.clone()))?,
+            device_hash: row
+                .get::<String, _>(2)
+                .ok_or_else(|| mysql::FromRowError(row.clone()))?,
+        };
+        let account =
+            account_from_row_at(&row, 3).ok_or_else(|| mysql::FromRowError(row.clone()))?;
+        let device_disabled = row
+            .get::<i64, _>(3 + 19)
+            .map(|value| value != 0)
+            .ok_or_else(|| mysql::FromRowError(row.clone()))?;
+        let sip_revision = row
+            .get::<u64, _>(3 + 20)
+            .ok_or_else(|| mysql::FromRowError(row.clone()))?;
+        Ok(Self {
+            session,
+            account,
+            device_disabled,
+            sip_revision,
+        })
+    }
+}
+
+fn account_from_row_at(row: &mysql::Row, offset: usize) -> Option<Account> {
+    macro_rules! field {
+        ($index:expr, $ty:ty) => {
+            row.get::<$ty, _>(offset + $index)?
+        };
+    }
+    let id = field!(0, u64);
+    let phone = field!(1, String);
+    let password_hash = field!(2, String);
+    let board_key = field!(3, String);
+    let status = field!(4, i8);
+    let must_change_password = field!(5, i8);
+    let board_version = field!(6, u64);
+    let last_sync_hash = field!(7, String);
+    let failed_attempts = field!(8, u32);
+    let consent_version = field!(9, String);
+    let last_sync_at = field!(11, Option<String>);
+    let last_sync_at_unix = field!(18, Option<i64>);
+    let locked_until = field!(12, Option<String>);
+    let last_login_at = field!(13, Option<String>);
+    let created_at = field!(14, String);
+    let board_bytes = field!(15, u64);
+    let locked = field!(16, i64);
+    let temp_expired = field!(17, i64);
+    Some(Account {
+        id,
+        phone,
+        password_hash,
+        board_key,
+        status,
+        must_change_password: must_change_password != 0,
+        temp_password_expired: temp_expired != 0,
+        board_version,
+        last_sync_at,
+        last_sync_at_unix,
+        last_sync_hash,
+        failed_attempts,
+        locked: locked != 0,
+        locked_until,
+        last_login_at,
+        created_at,
+        consent_version,
+        board_bytes,
+    })
 }
 
 fn friendly_duplicate(error: String) -> String {
@@ -1084,50 +1212,7 @@ fn friendly_duplicate(error: String) -> String {
 
 impl FromRow for Account {
     fn from_row_opt(row: mysql::Row) -> Result<Self, mysql::FromRowError> {
-        macro_rules! field {
-            ($index:expr, $ty:ty) => {
-                row.get::<$ty, _>($index)
-                    .ok_or_else(|| mysql::FromRowError(row.clone()))?
-            };
-        }
-        let id = field!(0, u64);
-        let phone = field!(1, String);
-        let password_hash = field!(2, String);
-        let board_key = field!(3, String);
-        let status = field!(4, i8);
-        let must_change_password = field!(5, i8);
-        let board_version = field!(6, u64);
-        let last_sync_hash = field!(7, String);
-        let failed_attempts = field!(8, u32);
-        let consent_version = field!(9, String);
-        let last_sync_at = field!(11, Option<String>);
-        let last_sync_at_unix = field!(18, Option<i64>);
-        let locked_until = field!(12, Option<String>);
-        let last_login_at = field!(13, Option<String>);
-        let created_at = field!(14, String);
-        let board_bytes = field!(15, u64);
-        let locked = field!(16, i64);
-        let temp_expired = field!(17, i64);
-        Ok(Self {
-            id,
-            phone,
-            password_hash,
-            board_key,
-            status,
-            must_change_password: must_change_password != 0,
-            temp_password_expired: temp_expired != 0,
-            board_version,
-            last_sync_at,
-            last_sync_at_unix,
-            last_sync_hash,
-            failed_attempts,
-            locked: locked != 0,
-            locked_until,
-            last_login_at,
-            created_at,
-            consent_version,
-            board_bytes,
-        })
+        account_from_row_at(&row, 0).ok_or_else(|| mysql::FromRowError(row.clone()))
     }
 }
 
@@ -1277,7 +1362,7 @@ const SCHEMA: &[&str] = &[
      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci",
     "CREATE TABLE IF NOT EXISTS app_settings (\
      name VARCHAR(64) NOT NULL, \
-     value VARCHAR(64) NOT NULL, \
+     value TEXT NOT NULL, \
      updated_at DATETIME(3) NOT NULL, \
      updated_by VARCHAR(64) NOT NULL DEFAULT '', \
      PRIMARY KEY (name)\

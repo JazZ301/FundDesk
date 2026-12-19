@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyMobileTheme,
   bootstrapMobileTheme,
+  MOBILE_THEME_CHANGE_EVENT,
   MOBILE_THEME_STORAGE_KEY,
   normalizeMobileTheme,
   readStoredMobileTheme,
@@ -146,6 +147,14 @@ describe("mobile theme", () => {
     expect(readStoredMobileTheme()).toBe("light");
     storeMobileTheme("unknown");
     expect(readStoredMobileTheme()).toBe("system");
+  });
+
+  it("notifies listeners after storing a theme setting", () => {
+    const listener = vi.fn();
+    window.addEventListener(MOBILE_THEME_CHANGE_EVENT, listener);
+    storeMobileTheme("dark");
+    expect(listener).toHaveBeenCalledOnce();
+    window.removeEventListener(MOBILE_THEME_CHANGE_EVENT, listener);
   });
 
   it("normalizes legacy and missing settings to system", () => {

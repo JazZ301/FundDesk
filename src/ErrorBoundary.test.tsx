@@ -29,7 +29,7 @@ describe("ErrorBoundary", () => {
     expect(screen.getByRole("alert")).toBeInTheDocument();
     expect(screen.getByText("页面遇到错误")).toBeInTheDocument();
     expect(screen.getByText("详情页数据异常")).toBeInTheDocument();
-    expect(screen.getByText(/我的 → 数据与备份 → 查看错误日志/)).toBeInTheDocument();
+    expect(screen.getByText(/我的 → 帮助与关于 → 查看错误日志/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "重新加载" })).toBeInTheDocument();
     await waitFor(() => {
       expect(api.logFrontend).toHaveBeenCalled();

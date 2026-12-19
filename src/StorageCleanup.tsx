@@ -28,7 +28,7 @@ export default function StorageCleanup({ icon }: { icon: ReactNode }) {
       <h3 id="storage-cleanup-title">
         <span className="settings-icon">{icon}</span>清理无用文件
       </h3>
-      <p className="hint">只清理残留的临时文件、超过 30 天的研究缓存和过大的应用日志；不会删除持仓、看板、备份文件、恢复点或数据源设置。</p>
+      <p className="hint">只清理残留的临时文件、超过 30 天的研究缓存和过大的应用日志；不会删除持仓、看板、备份文件或数据源设置。</p>
       <div className="section-actions">
         <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => void run("cleanup", async () => {
           // 清理成功后旧的日志内容不再代表当前磁盘状态，先收起避免误导。

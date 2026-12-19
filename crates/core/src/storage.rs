@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 pub const DATA_DIR_NAME: &str = "FundDeskDesktop";
@@ -21,6 +22,17 @@ pub const LOG_KEEP_BYTES: usize = 128 * 1024;
 pub const FRONTEND_LOG_MAX_BYTES: u64 = 256 * 1024;
 pub const CACHE_DIR_NAME: &str = "research-v1";
 pub const FRONTEND_LOG_NAME: &str = "frontend.log";
+
+static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn temp_path(path: &Path) -> PathBuf {
+    let seq = TEMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "board.json".to_string());
+    path.with_file_name(format!("{name}.{}.{seq}.tmp", std::process::id()))
+}
 
 /// 一次清理的结果，用于前端展示释放了多少空间。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -105,10 +117,6 @@ impl BoardStorage {
         self.directory.join("board.backup.json")
     }
 
-    pub fn restore_directory(&self) -> PathBuf {
-        self.directory.join("restore-points")
-    }
-
     pub fn catalog_path(&self) -> PathBuf {
         self.directory.join("catalog.json")
     }
@@ -154,14 +162,14 @@ impl BoardStorage {
         if self.backup_due() {
             if let Ok(previous) = fs::read(&path) {
                 if serde_json::from_slice::<Board>(&previous).is_ok() {
-                    let temp = self.backup_path().with_extension("json.tmp");
+                    let temp = temp_path(&self.backup_path());
                     write_durable(&temp, &previous)?;
                     fs::rename(&temp, self.backup_path())?;
                 }
             }
         }
 
-        let temp = path.with_extension("json.tmp");
+        let temp = temp_path(&path);
         write_durable(&temp, &encoded)?;
         fs::rename(&temp, &path)?;
         Ok(())
@@ -384,7 +392,7 @@ fn copy_contents(source: &Path, target: &Path) -> std::io::Result<()> {
 
 /// 只清理可安全再生的无用文件：残留临时文件、过期研究缓存、过大的应用日志。
 /// 不会触碰 board.json、board.backup.json、catalog.json、data-sources.json、
-/// restore-points、futures-*.json、用户备份或任何未知文件。
+/// 旧版本遗留的 restore-points、futures-*.json、用户备份或任何未知文件。
 pub fn cleanup_useless_files(directory: &Path) -> CleanupReport {
     cleanup_useless_files_at(directory, SystemTime::now())
 }
@@ -403,6 +411,18 @@ pub fn cleanup_useless_files_at(directory: &Path, now: SystemTime) -> CleanupRep
         if let Some(freed) = remove_stale_regular_file(&path, now) {
             report.removed_temp_files += 1;
             report.freed_bytes += freed;
+        }
+    }
+    if let Ok(entries) = fs::read_dir(directory) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if is_board_write_temp_name(&name) {
+                if let Some(freed) = remove_stale_regular_file(&entry.path(), now) {
+                    report.removed_temp_files += 1;
+                    report.freed_bytes += freed;
+                }
+            }
         }
     }
 
@@ -470,6 +490,13 @@ fn remove_stale_regular_file(path: &Path, now: SystemTime) -> Option<u64> {
     }
     let size = meta.len();
     fs::remove_file(path).ok().map(|_| size)
+}
+
+fn is_board_write_temp_name(name: &str) -> bool {
+    name != "board.json.tmp"
+        && name != "board.backup.json.tmp"
+        && (name.starts_with("board.json.") || name.starts_with("board.backup.json."))
+        && name.ends_with(".tmp")
 }
 
 /// 追加前端错误日志；超过上限时回收到最近一段，返回是否发生了回收。
@@ -699,7 +726,7 @@ mod tests {
         // 刚创建/正在写入的临时文件必须保留，避免和并发保存或缓存写入打架。
         assert!(root.join("frontend.log.tmp").is_file());
         assert!(cache.join("fresh.json.def.tmp").is_file());
-        // 必须保留：看板、备份、目录、设置、恢复点、未知文件和最近缓存。
+        // 必须保留：看板、备份、目录、设置、旧版恢复点目录、未知文件和最近缓存。
         for name in [
             "board.json",
             "board.backup.json",
@@ -761,6 +788,30 @@ mod tests {
         assert!(fs::read_to_string(storage.board_path())
             .unwrap()
             .contains("light"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_saves_do_not_collide_on_temp_files() {
+        let root = temp_root("concurrent-save");
+        let storage = std::sync::Arc::new(BoardStorage::new(&root));
+        let mut handles = Vec::new();
+        for index in 0..8 {
+            let storage = storage.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut board = Board::default();
+                for round in 0..20 {
+                    board.appearance_theme = Some(format!("theme-{index}-{round}"));
+                    storage.save(&board).expect("concurrent save");
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("save thread");
+        }
+        let board: Board =
+            serde_json::from_slice(&fs::read(storage.board_path()).unwrap()).unwrap();
+        assert!(board.appearance_theme.is_some());
         fs::remove_dir_all(root).unwrap();
     }
 }

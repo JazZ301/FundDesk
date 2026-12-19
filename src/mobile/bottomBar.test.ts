@@ -22,6 +22,7 @@ describe("mobile bottom bars", () => {
     expect(block(".m-tabbar {")).toContain("overflow: hidden");
     expect(block(".m-tab {")).toMatch(/min-width:\s*0/);
     expect(block(".m-button-row > .m-button {")).toMatch(/min-width:\s*0/);
-    expect(block(".m-quick-actions .m-button {")).toMatch(/min-width:\s*0/);
+    expect(block(".m-directory-row {")).toMatch(/min-width:\s*0/);
+    expect(block(".m-directory-row {")).toContain("width: 100%");
   });
 });

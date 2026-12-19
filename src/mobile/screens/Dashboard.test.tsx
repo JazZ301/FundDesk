@@ -91,7 +91,7 @@ describe("DashboardScreen", () => {
     cleanup();
   });
 
-  it("starts an empty board with add and import actions instead of empty summary cards", () => {
+  it("starts an empty board with only the add action instead of empty summary cards", () => {
     const { push } = renderDashboard();
 
     expect(screen.getByText("从第一只基金开始")).toBeInTheDocument();
@@ -100,6 +100,7 @@ describe("DashboardScreen", () => {
     expect(screen.queryByRole("button", { name: "表格视图" })).not.toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "看板筛选" })).not.toBeInTheDocument();
 
+    expect(screen.queryByRole("button", { name: "导入备份" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "添加基金" }));
     expect(push).toHaveBeenCalledWith({ kind: "add-fund" });
   });

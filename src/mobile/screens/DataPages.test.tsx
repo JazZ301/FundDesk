@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  api,
   authApi,
   type AuthPayload,
   type BoardView,
@@ -10,7 +9,7 @@ import {
 import { AuthContext, type AuthContextValue } from "../auth";
 import { MobileContext, type MobileContextValue } from "../context";
 import { clearCommunityQrCache } from "../../communityQr";
-import { CommunityScreen, DataScreen } from "./DataPages";
+import { CommunityScreen, DataScreen, SupportScreen } from "./DataPages";
 
 function boardView(): BoardView {
   return {
@@ -50,12 +49,12 @@ function boardView(): BoardView {
   };
 }
 
-function syncStatus(version: number): SyncStatus {
+function syncStatus(version: number, dirty = false): SyncStatus {
   return {
     version,
     syncedAt: "2026-12-12T15:00:00",
     syncedAtUnix: 1_765_520_400,
-    dirty: false,
+    dirty,
     funds: 2,
     bytes: 2048,
     snapshotCount: 5
@@ -124,10 +123,33 @@ function renderDataScreen(
   return { auth, updateBoard, toast: context.toast };
 }
 
+function mobileContext(): MobileContextValue {
+  return {
+    board: boardView(),
+    indices: { quotes: [], checkedAt: null, failed: false, incomplete: false },
+    asianIndices: [],
+    loading: false,
+    refreshing: false,
+    error: "",
+    updateBoard: vi.fn(),
+    refresh: vi.fn(async () => {}),
+    push: vi.fn(),
+    back: vi.fn(),
+    selectTab: vi.fn(),
+    toast: vi.fn(),
+    syncNoticeVersion: 0,
+    syncReminderDismissed: false,
+    dismissSyncReminder: vi.fn(),
+    showSyncReminder: vi.fn(),
+    draftRecoveryPending: false,
+    openDraftRecovery: vi.fn()
+  };
+}
+
+
 describe("DataScreen cloud backup", () => {
   beforeEach(() => {
     localStorage.clear();
-    vi.spyOn(api, "restorePoints").mockResolvedValue([]);
     vi.spyOn(authApi, "syncSnapshots").mockResolvedValue({
       snapshots: [
         { version: 4, bytes: 4096, createdAt: "2026-12-12 15:00:00" },
@@ -153,18 +175,33 @@ describe("DataScreen cloud backup", () => {
     expect(await screen.findByText("版本 4 · 最新")).toBeInTheDocument();
   });
 
-  it("blocks sync and restore while a local draft is pending", async () => {
-    renderDataScreen(authValue(syncStatus(4)), { draftRecoveryPending: true });
+  it("blocks sync and restore while a local draft is pending and opens draft recovery here", async () => {
+    const openDraftRecovery = vi.fn();
+    renderDataScreen(authValue(syncStatus(4)), { draftRecoveryPending: true, openDraftRecovery });
 
     expect(await screen.findByText(/本机有未同步草稿待处理/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "先处理草稿" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "恢复云端最新版" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "处理" }));
+    expect(openDraftRecovery).toHaveBeenCalledOnce();
   });
 
-  it("restores a selected cloud version and saves it as a new version", async () => {
+  it("previews a cloud version before restoring it and only restores after confirmation", async () => {
     const restored = boardView();
     const restoredSync = syncStatus(5);
-    vi.spyOn(authApi, "syncSnapshotRestore").mockResolvedValue({
+    const preview = vi.spyOn(authApi, "syncSnapshotPreview").mockResolvedValue({
+      version: 3,
+      createdAt: "2026-12-12 14:00:00",
+      bytes: 2048,
+      funds: 2,
+      holdingFunds: 1,
+      futures: [{ symbol: "VX", title: "VIX 恐慌指数期货" }, { symbol: "S", title: "美国大豆" }],
+      items: [
+        { code: "005693", name: "广发中证军工ETF联接C", shares: "10000.00", costPerShare: "0.9500", groups: ["macd"] },
+        { code: "000001", name: "华夏成长", shares: null, costPerShare: null, groups: [] }
+      ]
+    });
+    const restore = vi.spyOn(authApi, "syncSnapshotRestore").mockResolvedValue({
       board: restored,
       sync: restoredSync,
       restoredVersion: 3,
@@ -173,54 +210,63 @@ describe("DataScreen cloud backup", () => {
     const { auth, updateBoard } = renderDataScreen();
 
     fireEvent.click(await screen.findByText("版本 3"));
-    expect(await screen.findByText("恢复云端备份？")).toBeInTheDocument();
+    expect(preview).toHaveBeenCalledWith(3);
+    expect(await screen.findByText("云端备份预览")).toBeInTheDocument();
+    expect(await screen.findByText("广发中证军工ETF联接C")).toBeInTheDocument();
+    expect(screen.getByText(/份额 10000.00 · 成本 0.9500/)).toBeInTheDocument();
+    expect(screen.getByText(/仅自选/)).toBeInTheDocument();
+    expect(screen.getByText("VIX 恐慌指数期货")).toBeInTheDocument();
+    expect(screen.getByText("美国大豆")).toBeInTheDocument();
+    expect(screen.getByText("含持仓")).toBeInTheDocument();
+    expect(screen.getByText("1 只")).toBeInTheDocument();
+    expect(restore).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "确认恢复" }));
 
     await waitFor(() => {
-      expect(authApi.syncSnapshotRestore).toHaveBeenCalledWith(3, 4);
+      expect(restore).toHaveBeenCalledWith(3, 4);
       expect(updateBoard).toHaveBeenCalledWith(restored);
       expect(auth.setSync).toHaveBeenCalledWith(restoredSync);
     });
     expect(await screen.findByText("已恢复云端版本 3，并保存为新版本 5。")).toBeInTheDocument();
   });
 
-  it("restores a file into the workspace without auto-uploading", async () => {
-    const restored = boardView();
-    vi.spyOn(api, "readBoardBackup").mockResolvedValue({
-      text: "{\"version\":4,\"board\":{}}",
-      funds: 2,
-      includesSettings: true,
-      includesSnapshots: true
-    });
-    vi.spyOn(api, "restoreBoardBackup").mockResolvedValue(restored);
-    const syncUpload = vi.spyOn(authApi, "syncUpload").mockResolvedValue({ sync: syncStatus(5) });
-    const { auth, updateBoard } = renderDataScreen();
+  it("shows a retryable error when a cloud version preview fails to load", async () => {
+    const preview = vi.spyOn(authApi, "syncSnapshotPreview").mockRejectedValue(new Error("network"));
+    const restore = vi.spyOn(authApi, "syncSnapshotRestore");
+    renderDataScreen();
 
-    fireEvent.click(screen.getByRole("button", { name: /选择备份文件并预览/ }));
-    expect(await screen.findByText("恢复预览")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "确认覆盖并恢复" }));
-
-    await waitFor(() => {
-      expect(api.restoreBoardBackup).toHaveBeenCalledOnce();
-      expect(updateBoard).toHaveBeenCalledWith(restored);
-    });
-    expect(syncUpload).not.toHaveBeenCalled();
-    expect(auth.setSync).not.toHaveBeenCalled();
-    expect(await screen.findByText(
-      "文件备份已恢复到当前工作区，尚未保存到云端。请点击「同步到云端」。"
-    )).toBeInTheDocument();
+    fireEvent.click(await screen.findByText("版本 3"));
+    expect(await screen.findByText("云端备份预览")).toBeInTheDocument();
+    expect(await screen.findByText(/network/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重新读取" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "确认恢复" })).not.toBeInTheDocument();
+    expect(restore).not.toHaveBeenCalled();
+    expect(preview).toHaveBeenCalledTimes(1);
   });
 
   it("reports a failed read instead of claiming there are no backups", async () => {
     vi.spyOn(authApi, "syncSnapshots").mockRejectedValue(new Error("network"));
-    vi.spyOn(api, "restorePoints").mockRejectedValue(new Error("network"));
     renderDataScreen();
 
     expect(await screen.findByText("云端备份读取失败")).toBeInTheDocument();
-    expect(await screen.findByText("恢复前备份读取失败")).toBeInTheDocument();
     expect(screen.queryByText("还没有云端备份")).not.toBeInTheDocument();
-    expect(screen.queryByText("还没有恢复前备份")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "重新读取" })).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "重新读取" })).toHaveLength(1);
+    expect(screen.queryByText("恢复前备份")).not.toBeInTheDocument();
+  });
+
+  it("keeps only cloud restore on mobile without local import or export", async () => {
+    renderDataScreen();
+
+    expect(await screen.findByText("版本 4 · 最新")).toBeInTheDocument();
+    expect(screen.queryByText("导入与恢复")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /选择备份文件并预览/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /粘贴或导入持仓表格/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("导出")).not.toBeInTheDocument();
+    expect(screen.queryByText("完整备份")).not.toBeInTheDocument();
+    expect(screen.queryByText("便携备份")).not.toBeInTheDocument();
+    expect(screen.queryByText("持仓表格")).not.toBeInTheDocument();
+    expect(screen.queryByText("AI 导入模板")).not.toBeInTheDocument();
+    expect(screen.getByText("恢复云端最新版")).toBeInTheDocument();
   });
 
   it("keeps the last known list and warns when a refresh fails", async () => {
@@ -270,62 +316,12 @@ describe("DataScreen cloud backup", () => {
     expect(screen.getByRole("button", { name: "恢复云端最新版" })).toBeEnabled();
   });
 
-  it("keeps storage cleanup and log reading feedback on their own buttons", async () => {
-    let resolveLog!: (value: string) => void;
-    let resolveCleanup!: (value: {
-      removedTempFiles: number;
-      removedCacheFiles: number;
-      truncatedLogs: number;
-      freedBytes: number;
-    }) => void;
-    vi.spyOn(api, "readFrontendLog").mockReturnValue(new Promise((resolve) => { resolveLog = resolve; }));
-    vi.spyOn(api, "cleanupUselessFiles").mockReturnValue(new Promise((resolve) => { resolveCleanup = resolve; }));
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
-    const { toast } = renderDataScreen();
-
-    const cleanupButton = await screen.findByRole("button", { name: "清理无用文件" });
-    const card = cleanupButton.closest(".m-storage-card") as HTMLElement;
-    fireEvent.click(within(card).getByRole("button", { name: "查看错误日志" }));
-
-    // 读取日志期间：日志按钮显示「正在读取…」，清理按钮不能变成「正在清理…」。
-    expect(within(card).getByRole("button", { name: "正在读取…" })).toBeDisabled();
-    expect(within(card).getByRole("button", { name: "清理无用文件" })).toBeDisabled();
-    expect(within(card).queryByRole("button", { name: "正在清理…" })).not.toBeInTheDocument();
-
-    resolveLog("2026-12-16T09:00:00Z [error] [window.error] boom\n");
-    expect(await screen.findByText("最近错误日志")).toBeInTheDocument();
-    expect(screen.getByText(/boom/)).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "复制日志" }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("boom")));
-    expect(toast).toHaveBeenCalledWith("错误日志已复制");
-
-    fireEvent.click(screen.getByRole("button", { name: /关闭/ }));
-    fireEvent.click(within(card).getByRole("button", { name: "清理无用文件" }));
-    expect(within(card).getByRole("button", { name: "正在清理…" })).toBeDisabled();
-    expect(within(card).getByRole("button", { name: "查看错误日志" })).toBeDisabled();
-
-    resolveCleanup({ removedTempFiles: 2, removedCacheFiles: 3, truncatedLogs: 1, freedBytes: 456789 });
-    // 结果必须出现在清理卡片内，而不是只出现在页面顶部。
-    await waitFor(() => {
-      expect(within(card).getByRole("status")).toHaveTextContent(
-        "已清理 2 个残留临时文件、3 个过期缓存、1 个过大日志已精简，释放 446.1 KB。"
-      );
-    });
-    expect(within(card).getByRole("button", { name: "清理无用文件" })).toBeEnabled();
-  });
-
-  it("reports no error log inside the storage card instead of the top banner", async () => {
-    vi.spyOn(api, "readFrontendLog").mockResolvedValue("  \n ");
+  it("keeps storage cleanup on the help page instead of data and backup", async () => {
     renderDataScreen();
 
-    const cleanupButton = await screen.findByRole("button", { name: "清理无用文件" });
-    const card = cleanupButton.closest(".m-storage-card") as HTMLElement;
-    fireEvent.click(within(card).getByRole("button", { name: "查看错误日志" }));
-
-    expect(await within(card).findByRole("status")).toHaveTextContent("暂无错误记录。");
-    expect(screen.queryByText("最近错误日志")).not.toBeInTheDocument();
+    expect(await screen.findByText("手机号账号 · 云端数据")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "清理无用文件" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "查看错误日志" })).not.toBeInTheDocument();
   });
 });
 
@@ -335,28 +331,6 @@ describe("CommunityScreen", () => {
     clearCommunityQrCache();
   });
 
-  function mobileContext(): MobileContextValue {
-    return {
-      board: boardView(),
-      indices: { quotes: [], checkedAt: null, failed: false, incomplete: false },
-      asianIndices: [],
-      loading: false,
-      refreshing: false,
-      error: "",
-      updateBoard: vi.fn(),
-      refresh: vi.fn(async () => {}),
-      push: vi.fn(),
-      back: vi.fn(),
-      selectTab: vi.fn(),
-      toast: vi.fn(),
-      syncNoticeVersion: 0,
-      syncReminderDismissed: false,
-      dismissSyncReminder: vi.fn(),
-      showSyncReminder: vi.fn(),
-      draftRecoveryPending: false,
-      openDraftRecovery: vi.fn()
-    };
-  }
 
   it("shows WeChat above QQ instead of switching between channels", () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
@@ -437,6 +411,39 @@ describe("CommunityScreen", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "放大查看基金看板交流群二维码" }));
     expect(screen.getByRole("dialog", { name: "基金看板交流群二维码大图" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+});
+
+describe("SupportScreen", () => {
+  it("renders both payment QR cards with zoom buttons and a working enlarged preview", () => {
+    const context = mobileContext();
+    render(
+      <MobileContext.Provider value={context}>
+        <SupportScreen />
+      </MobileContext.Provider>
+    );
+
+    expect(screen.getByAltText("微信赞赏二维码")).toBeInTheDocument();
+    expect(screen.getByAltText("支付宝赞赏二维码")).toBeInTheDocument();
+    expect(screen.getByText("微信赞赏")).toBeInTheDocument();
+    expect(screen.getByText("支付宝赞赏")).toBeInTheDocument();
+    // 二维码应包在 m-qr-zoom 里，CSS 才能把它固定成 108px 缩略图，避免把文字挤成竖排。
+    expect(screen.getByAltText("微信赞赏二维码").closest("button")).toHaveClass("m-qr-zoom");
+    expect(screen.getByAltText("支付宝赞赏二维码").closest("button")).toHaveClass("m-qr-zoom");
+
+    fireEvent.click(screen.getByRole("button", { name: "放大查看微信赞赏二维码" }));
+    const dialog = screen.getByRole("dialog", { name: "微信赞赏二维码大图" });
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByAltText("微信赞赏二维码大图")).toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "关闭二维码预览" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭二维码预览" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "放大查看支付宝赞赏二维码" }));
+    expect(screen.getByRole("dialog", { name: "支付宝赞赏二维码大图" })).toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });

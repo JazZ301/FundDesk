@@ -6,7 +6,8 @@ import { MobileContext, type MobileContextValue } from "../context";
 import type { NativeUpdateController, NativeUpdateState } from "../nativeUpdate";
 import { useNativeUpdate } from "../nativeUpdate";
 import { AboutScreen, CommunityScreen, VersionNotesScreen } from "./DataPages";
-import MeScreen, { WEB_BUILD } from "./Me";
+import { HelpScreen } from "./Hubs";
+import { WEB_BUILD } from "./Me";
 
 function boardView(): BoardView {
   return {
@@ -114,12 +115,12 @@ describe("mobile update UI", () => {
     document.querySelectorAll("script[data-test-entry]").forEach((script) => script.remove());
   });
 
-  it("marks the about row with a red update badge", () => {
+  it("shows the web build on the help hub instead of a native update badge", () => {
     const update = updateController({ phase: "ready", version: "1.1.2" });
-    renderWithUpdate(<MeScreen />, update);
+    renderWithUpdate(<HelpScreen />, update);
 
-    expect(screen.getByText("发现 1.1.2，点击更新")).toBeInTheDocument();
-    expect(screen.getByLabelText("有新版本")).toHaveClass("m-update-dot");
+    expect(screen.getByText(`版本 ${WEB_BUILD} · 网页版`)).toBeInTheDocument();
+    expect(screen.queryByLabelText("有新版本")).not.toBeInTheDocument();
   });
 
   it("does not expose the native update controller on web", () => {

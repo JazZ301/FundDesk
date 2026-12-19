@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   api,
   formatError,
+  formatDataTime,
   formatMoney,
   formatPercent,
   formatSigned,
@@ -16,6 +17,7 @@ import {
 import { CandleChart, FuturesIntradayChart, LineChart, MacdChart } from "../../chart";
 import { futuresSession } from "../../futuresSession";
 import { MOBILE_REFRESH_SECONDS } from "../config";
+import { useMobile } from "../context";
 import { readCached } from "../readCache";
 import {
   ActionRow,
@@ -28,7 +30,7 @@ import {
   Icon,
   IconButton,
   Page,
-  Segmented,
+  SectionTitle,
   Spinner
 } from "../ui";
 
@@ -82,6 +84,7 @@ function quoteTime(value: number) {
 }
 
 export default function FuturesScreen() {
+  const { push } = useMobile();
   const [quotes, setQuotes] = useState<FuturesQuote[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -91,7 +94,6 @@ export default function FuturesScreen() {
   const [suggestions, setSuggestions] = useState<FuturesSuggestion[]>([]);
   const [searching, setSearching] = useState(false);
   const [actionQuote, setActionQuote] = useState<FuturesQuote | null>(null);
-  const [detailQuote, setDetailQuote] = useState<FuturesQuote | null>(null);
 
   const load = useCallback(async (manual = false) => {
     if (manual) setRefreshing(true);
@@ -213,7 +215,12 @@ export default function FuturesScreen() {
                 type="button"
                 className="m-futures-row"
                 key={quote.instrument}
-                onClick={() => setDetailQuote(quote)}
+                onClick={() => push({
+                  kind: "futures",
+                  symbol: quote.instrument,
+                  title: quote.title || futuresTitle(quote.instrument),
+                  quote
+                })}
               >
                 <span className="m-futures-name">
                   <b>{quote.title || futuresTitle(quote.instrument)}</b>
@@ -289,7 +296,12 @@ export default function FuturesScreen() {
               onClick={() => {
                 const selected = actionQuote;
                 setActionQuote(null);
-                setDetailQuote(selected);
+                push({
+                  kind: "futures",
+                  symbol: selected.instrument,
+                  title: selected.title || futuresTitle(selected.instrument),
+                  quote: selected
+                });
               }}
             />
             <ActionRow icon="up" title="上移排序" onClick={() => void moveQuote(-1)} />
@@ -299,108 +311,237 @@ export default function FuturesScreen() {
         )}
       </BottomSheet>
 
-      <FuturesDetailOverlay quote={detailQuote} onClose={() => setDetailQuote(null)} />
     </Page>
   );
 }
 
-function FuturesDetailOverlay({ quote, onClose }: { quote: FuturesQuote | null; onClose: () => void }) {
+export function FuturesDetailScreen({
+  symbol,
+  title: initialTitle,
+  quote: initialQuote
+}: {
+  symbol: string;
+  title?: string;
+  quote?: FuturesQuote;
+}) {
+  const { back } = useMobile();
   const [detail, setDetail] = useState<FuturesDetail | null>(null);
   const [tab, setTab] = useState<DetailTab>("intraday");
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
-    if (!quote) return;
     let active = true;
     setLoading(true);
-    setDetail(null);
     readCached(
-      `mobile:futures-detail:${quote.instrument}`,
+      `mobile:futures-detail:${symbol}`,
       30 * 1000,
-      () => api.futuresDetail(quote.instrument)
+      () => api.futuresDetail(symbol),
+      { force: refreshTick > 0 }
     )
-      .then((value) => { if (active) setDetail(value); })
+      .then((value) => {
+        if (!active) return;
+        setDetail(value);
+        setError("");
+      })
       .catch((reason) => { if (active) setError(formatError(reason)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [quote]);
+  }, [symbol, refreshTick]);
 
+  const current = detail?.quote ?? initialQuote;
+  const title = detail?.title || initialTitle || current?.title || futuresTitle(symbol);
+  const kind = current?.kind || futuresKind(symbol);
+  const changeValue = change(current);
+  const changeRate = rate(current);
+  const amplitudeValue = amplitude(current);
   const session = detail?.intraday ? futuresSession(detail.intraday) : undefined;
-  const bars = tab === "weekly" ? detail?.weekly ?? [] : tab === "monthly" ? detail?.monthly ?? [] : detail?.daily ?? [];
-  const candles = bars.slice(-120).map((bar) => ({
-    label: swiftDate(bar.day).toLocaleDateString("zh-CN", { timeZone: "Asia/Shanghai" }),
+  const intradayPoints = session?.points ?? [];
+  const barSource = tab === "weekly" ? detail?.weekly : tab === "monthly" ? detail?.monthly : detail?.daily;
+  const candles = useMemo(() => (barSource ?? []).slice(-120).map((bar) => ({
+    label: swiftDate(bar.day).toLocaleDateString("zh-CN", {
+      timeZone: "Asia/Shanghai",
+      year: "2-digit",
+      month: "2-digit",
+      day: "2-digit"
+    }),
     open: bar.open,
     close: bar.close,
     low: bar.low,
     high: bar.high
-  }));
+  })), [barSource]);
   const fivePoints = useMemo(() => detail?.five?.sessions.flatMap((item) =>
     item.prices.map((value) => ({
       label: swiftDate(item.day).toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" }),
       value
     }))
   ) ?? [], [detail?.five]);
-  const macdValues = tab === "five"
-    ? fivePoints.map((point) => point.value)
-    : candles.map((candle) => candle.close);
+  const macdValues = tab === "intraday"
+    ? intradayPoints.map((point) => point.value)
+    : tab === "five"
+      ? fivePoints.map((point) => point.value)
+      : candles.map((candle) => candle.close);
+  const labels = tab === "intraday"
+    ? intradayPoints.map((point) => formatDataTime(point.time))
+    : tab === "five"
+      ? fivePoints.map((point) => point.label)
+      : candles.map((candle) => candle.label);
   const macd = computeMacd(macdValues);
-  const labels = tab === "five" ? fivePoints.map((point) => point.label) : candles.map((candle) => candle.label);
-
-  if (!quote) return null;
-  const current = detail?.quote ?? quote;
+  const tabLabel = DETAIL_TABS.find((item) => item.value === tab)?.label ?? "分时";
+  const chartHint = tab === "intraday"
+    ? intradayPoints.length ? `${intradayPoints.length} 个分钟点` : ""
+    : tab === "five"
+      ? detail?.five?.isMinuteSeries
+        ? "近五个交易日分钟走势"
+        : detail?.five ? "近五个交易日日线 · 分钟数据暂不可用" : ""
+      : candles.length ? `最近 ${candles.length} 根` : "";
 
   return (
-    <BottomSheet
-      open={Boolean(quote)}
-      onClose={onClose}
-      title={detail?.title || current.title || futuresTitle(current.instrument)}
-      subtitle={`${current.instrument} · ${futuresKind(current.instrument)}`}
-    >
-      {loading && <Spinner label="正在读取期货详情…" />}
-      {error && <Banner tone="error">{error}</Banner>}
-      <div className="m-futures-detail-hero">
-        <div>
-          <span>最新价</span>
-          <strong>{formatMoney(current.price)}</strong>
-          <b className={tone(change(current))}>{formatPercent(rate(current))}</b>
-        </div>
-        <small>{quoteTime(current.time)} · 参考 {formatMoney(current.reference)}</small>
-        <div className="m-futures-stat-grid">
-          <div><span>今开</span><b>{formatMoney(current.open)}</b></div>
-          <div><span>最高</span><b>{formatMoney(current.high)}</b></div>
-          <div><span>最低</span><b>{formatMoney(current.low)}</b></div>
-          <div><span>振幅</span><b>{amplitude(current) == null ? "—" : `${amplitude(current)!.toFixed(2)}%`}</b></div>
-          <div><span>持仓</span><b>{formatMoney(current.openInterest)}</b></div>
+    <Page className="m-futures-detail-page">
+      <AppBar
+        title={title}
+        subtitle={`${symbol} · ${kind}`}
+        onBack={back}
+        compact
+        actions={
+          <IconButton
+            icon="refresh"
+            label="刷新期货详情"
+            onClick={() => setRefreshTick((value) => value + 1)}
+            disabled={loading}
+            primary
+          />
+        }
+      />
+      <div className="m-scroll">
+        <div className="m-container m-futures-detail-container">
+          {error && <Banner tone="error">{error}</Banner>}
+          {current ? (
+            <section className={`m-quote-terminal m-futures-terminal ${tone(changeValue)}`}>
+              <div className="m-quote-terminal-head">
+                <span className="m-quote-pill">{kind}</span>
+                <span>{symbol}</span>
+                <em>行情快照</em>
+              </div>
+              <div className="m-quote-main">
+                <strong>{formatMoney(current.price)}</strong>
+                <div>
+                  <b>{formatSigned(changeValue)}</b>
+                  <b>{formatPercent(changeRate)}</b>
+                </div>
+              </div>
+              <p className="m-quote-time">
+                {`报价 ${quoteTime(current.time)} 北京时间`}
+                <span>·</span>
+                新浪财经
+              </p>
+              <dl className="m-quote-metrics m-futures-metrics">
+                <div><dt>今开</dt><dd>{formatMoney(current.open)}</dd></div>
+                <div><dt>最高</dt><dd className="up">{formatMoney(current.high)}</dd></div>
+                <div><dt>最低</dt><dd className="down">{formatMoney(current.low)}</dd></div>
+                <div><dt>参考价</dt><dd>{formatMoney(current.reference)}</dd></div>
+                <div><dt>振幅</dt><dd>{amplitudeValue == null ? "—" : `${amplitudeValue.toFixed(2)}%`}</dd></div>
+                <div><dt>持仓量</dt><dd>{formatMoney(current.openInterest, 0)}</dd></div>
+              </dl>
+            </section>
+          ) : loading && (
+            <Spinner label="正在读取期货详情…" />
+          )}
+
+          <div className="m-chart-tabs m-futures-chart-tabs" role="tablist" aria-label="期货图表周期">
+            {DETAIL_TABS.map((item) => (
+              <button
+                type="button"
+                role="tab"
+                key={item.value}
+                aria-selected={tab === item.value}
+                className={tab === item.value ? "active" : ""}
+                onClick={() => setTab(item.value)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <Card className="m-chart-card m-futures-chart-card">
+            <SectionTitle
+              title={`${tabLabel}走势`}
+              hint={chartHint}
+              action={current
+                ? <span className={tone(changeValue)}>{formatPercent(changeRate)}</span>
+                : undefined}
+            />
+            {loading && !detail && <Spinner label="正在读取期货详情…" />}
+            {detail && tab === "intraday" && (
+              <>
+                <FuturesIntradayChart trend={detail.intraday} session={session} loading={loading} />
+                {macd.dif.length > 2 && (
+                  <>
+                    <div className="m-macd-readout">
+                      <span>DIF <b>{macd.dif.at(-1)?.toFixed(3)}</b></span>
+                      <span>DEA <b>{macd.dea.at(-1)?.toFixed(3)}</b></span>
+                      <span>柱 <b className={tone(macd.histogram.at(-1))}>{macd.histogram.at(-1)?.toFixed(3)}</b></span>
+                    </div>
+                    <MacdChart labels={labels} {...macd} height={150} session={session} />
+                  </>
+                )}
+              </>
+            )}
+            {detail && tab === "five" && (
+              fivePoints.length > 1
+                ? (
+                  <>
+                    <LineChart points={fivePoints} height={260} baseline={detail.five?.reference} />
+                    {macd.dif.length > 2 && (
+                      <>
+                        <div className="m-macd-readout">
+                          <span>DIF <b>{macd.dif.at(-1)?.toFixed(3)}</b></span>
+                          <span>DEA <b>{macd.dea.at(-1)?.toFixed(3)}</b></span>
+                          <span>柱 <b className={tone(macd.histogram.at(-1))}>{macd.histogram.at(-1)?.toFixed(3)}</b></span>
+                        </div>
+                        <MacdChart labels={labels} {...macd} height={150} />
+                      </>
+                    )}
+                  </>
+                )
+                : <div className="m-inline-loading">五日走势暂不可用。</div>
+            )}
+            {detail && (tab === "daily" || tab === "weekly" || tab === "monthly") && (
+              candles.length > 0
+                ? (
+                  <>
+                    <CandleChart candles={candles} height={300} />
+                    {macd.dif.length > 2 && (
+                      <>
+                        <div className="m-macd-readout">
+                          <span>DIF <b>{macd.dif.at(-1)?.toFixed(3)}</b></span>
+                          <span>DEA <b>{macd.dea.at(-1)?.toFixed(3)}</b></span>
+                          <span>柱 <b className={tone(macd.histogram.at(-1))}>{macd.histogram.at(-1)?.toFixed(3)}</b></span>
+                        </div>
+                        <MacdChart labels={labels} {...macd} height={150} />
+                      </>
+                    )}
+                  </>
+                )
+                : <div className="m-inline-loading">暂无 K 线数据。</div>
+            )}
+            {!detail && !loading && !error && <div className="m-inline-loading">期货图表暂不可用。</div>}
+          </Card>
+
+          {detail && detail.errors.length > 0 && (
+            <Banner tone="warn">{detail.errors.map((message) => formatError(message)).join("；")}</Banner>
+          )}
+
+          <Card className="m-market-note">
+            <Icon name="info" size={18} />
+            <div>
+              <b>新浪财经 · 北京时间</b>
+              <p>报价可能延迟；分时与 K 线来自公开数据源，缺失时不补造数据。</p>
+            </div>
+          </Card>
         </div>
       </div>
-      <Segmented value={tab} options={DETAIL_TABS} onChange={setTab} blue />
-      {detail && (
-        <Card className="m-chart-card">
-          {tab === "intraday" && (
-            <FuturesIntradayChart trend={detail.intraday} session={session} loading={loading} />
-          )}
-          {tab === "five" && (
-            fivePoints.length > 1
-              ? <LineChart points={fivePoints} height={260} baseline={detail.five?.reference} />
-              : <div className="m-inline-loading">五日走势暂不可用。</div>
-          )}
-          {(tab === "daily" || tab === "weekly" || tab === "monthly") && (
-            candles.length ? <CandleChart candles={candles} height={300} /> : <div className="m-inline-loading">暂无 K 线数据。</div>
-          )}
-          {macd.dif.length > 2 && (
-            <>
-              <div className="m-macd-readout">
-                <span>DIF <b>{macd.dif.at(-1)?.toFixed(3)}</b></span>
-                <span>DEA <b>{macd.dea.at(-1)?.toFixed(3)}</b></span>
-                <span>柱 <b className={tone(macd.histogram.at(-1))}>{macd.histogram.at(-1)?.toFixed(3)}</b></span>
-              </div>
-              <MacdChart labels={labels} {...macd} height={150} session={tab === "intraday" ? session : undefined} />
-            </>
-          )}
-          {detail.errors.length > 0 && <Banner tone="warn">{detail.errors.join("；")}</Banner>}
-        </Card>
-      )}
-    </BottomSheet>
+    </Page>
   );
 }

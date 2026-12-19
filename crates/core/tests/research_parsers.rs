@@ -43,6 +43,8 @@ fn decodes_fund_profile() {
     assert_eq!(profile.cumulative_nav, Some(dec("1.5955")));
     assert_eq!(profile.subscription.as_deref(), Some("开放申购"));
     assert_eq!(profile.redemption.as_deref(), Some("开放赎回"));
+    assert_eq!(profile.original_fee.as_deref(), Some("0.00%"));
+    assert_eq!(profile.purchase_fee.as_deref(), Some("0.00%"));
     assert_eq!(profile.recent.len(), 4);
     assert_eq!(profile.recent[0].period, "近1月");
     assert_eq!(profile.recent[0].rate, dec("-4.63"));

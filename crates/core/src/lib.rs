@@ -15,6 +15,7 @@ pub mod red_index;
 pub mod research;
 pub mod scheduler;
 pub mod search;
+pub mod sip;
 pub mod sources;
 pub mod storage;
 pub mod swift;

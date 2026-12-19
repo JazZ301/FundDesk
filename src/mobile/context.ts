@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { BoardView, IndexQuote, IndexRefresh } from "../api";
+import type { BoardView, FuturesQuote, IndexQuote, IndexRefresh } from "../api";
 import type { NativeUpdateController } from "./nativeUpdate";
 
 export type TabId = "dashboard" | "market" | "futures" | "me";
@@ -9,12 +9,15 @@ export type Route =
   | { kind: "fund"; code: string }
   | { kind: "stock"; symbol: string; title: string }
   | { kind: "index"; code: string }
+  | { kind: "futures"; symbol: string; title?: string; quote?: FuturesQuote }
   | { kind: "red-index"; selected?: string }
   | { kind: "table" }
   | { kind: "add-fund"; group?: "macd" | "red" }
   | { kind: "holding"; code: string }
   | { kind: "data" }
-  | { kind: "import" }
+  | { kind: "account" }
+  | { kind: "help" }
+  | { kind: "social" }
   | { kind: "appearance" }
   | { kind: "about" }
   | { kind: "version-notes" }
@@ -22,7 +25,11 @@ export type Route =
   | { kind: "community" }
   | { kind: "share" }
   | { kind: "support" }
-  | { kind: "guide" };
+  | { kind: "guide" }
+  | { kind: "sip-plans" }
+  | { kind: "sip-plan-new"; fundCode?: string }
+  | { kind: "sip-plan-detail"; planId: string }
+  | { kind: "sip-batch-detail"; planId: string; effectiveDate: string };
 
 export type MobileContextValue = {
   board: BoardView;

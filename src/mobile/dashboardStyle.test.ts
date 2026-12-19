@@ -51,3 +51,13 @@ describe("iOS input zoom guard", () => {
     expect(block).toContain("font-size: 16px");
   });
 });
+
+describe("QR support cards on mobile", () => {
+  it("keeps bare QR images at thumbnail size so the text column isn't squeezed", () => {
+    const image = rule(".m-qr-card > img");
+    expect(image).toContain("flex: 0 0 auto");
+    expect(image).toContain("width: 108px");
+    expect(image).toContain("height: 108px");
+    expect(rule(".m-qr-card > div")).toContain("min-width: 0");
+  });
+});

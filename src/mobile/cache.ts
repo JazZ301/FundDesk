@@ -1,8 +1,11 @@
-import type { BoardView, IndexQuote, IndexRefresh } from "../api";
+import type { AuthPayload, BoardView, IndexQuote, IndexRefresh } from "../api";
+import { MOBILE_STORED_SESSION_KEY } from "../shared/storageKeys";
 import { clearReadCache } from "./readCache";
+import { SIP_CACHE_PREFIX } from "./sipCache";
 
 const CACHE_PREFIX = "funddesk.mobile.cache.v2:";
 const DRAFT_PREFIX = "funddesk.mobile.draft.v1:";
+const SESSION_KEY = MOBILE_STORED_SESSION_KEY;
 const LEGACY_USER_KEY = "funddesk.mobile.user.v1";
 
 export const DRAFT_CLEARED_EVENT = "funddesk:draft-cleared";
@@ -119,14 +122,59 @@ export function clearMobileCache(scope: string) {
 export function clearAllMobileCaches() {
   try {
     clearReadCache();
+    localStorage.removeItem(SESSION_KEY);
     for (let index = localStorage.length - 1; index >= 0; index -= 1) {
       const key = localStorage.key(index);
-      if (key?.startsWith(CACHE_PREFIX)) {
+      if (key?.startsWith(CACHE_PREFIX) || key?.startsWith(SIP_CACHE_PREFIX)) {
         localStorage.removeItem(key);
       }
     }
   } catch {
     // ignore
+  }
+}
+
+function validStoredSession(value: unknown): value is AuthPayload {
+  if (!value || typeof value !== "object") return false;
+  const payload = value as Partial<AuthPayload>;
+  const user = payload.user as Partial<AuthPayload["user"]> | undefined;
+  const sync = payload.sync as Partial<AuthPayload["sync"]> | undefined;
+  return Boolean(
+    user
+    && typeof user === "object"
+    && typeof user.id === "number"
+    && Number.isFinite(user.id)
+    && typeof user.phoneMasked === "string"
+    && sync
+    && typeof sync === "object"
+    && typeof sync.version === "number"
+    && Number.isFinite(sync.version)
+    && typeof sync.dirty === "boolean"
+  );
+}
+
+/// 仅保存渲染所需的账号摘要（不含令牌，令牌仍在 HttpOnly Cookie 中），
+/// 用于启动时先展示上次的看板和状态，再后台向服务端校验会话。
+export function readStoredSession(): AuthPayload | null {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    return validStoredSession(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeStoredSession(payload: AuthPayload) {
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify({
+      user: payload.user,
+      sync: payload.sync,
+      mustChangePassword: Boolean(payload.mustChangePassword)
+    }));
+  } catch {
+    // 隐私模式或存储已满时忽略，下次仍以服务端校验结果为准。
   }
 }
 

@@ -10,8 +10,10 @@ import {
   type RedIndexBoard
 } from "../../api";
 import { useMobile } from "../context";
+import { useMobileHideMoney } from "../hideMoney";
 import { loadRedIndex } from "../redIndexCache";
 import { MOBILE_REFRESH_SECONDS } from "../config";
+import { SipEntryCard } from "../SipEntryCard";
 import {
   ActionRow,
   AppBar,
@@ -31,8 +33,6 @@ import {
 
 type Filter = "all" | "holding" | "macd" | "red";
 type RedView = "funds" | "indices";
-
-const HIDE_MONEY_KEY = "funddesk.mobile.hideMoney";
 
 const FILTERS: { id: Filter; label: string }[] = [
   { id: "all", label: "全部自选" },
@@ -211,7 +211,7 @@ export default function DashboardScreen() {
     return value === "holding" || value === "macd" || value === "red" ? value : "all";
   });
   const [redView, setRedView] = useState<RedView>("funds");
-  const [hidden, setHidden] = useState(() => localStorage.getItem(HIDE_MONEY_KEY) === "1");
+  const [hidden, setHidden] = useMobileHideMoney();
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [actionFund, setActionFund] = useState<FundRow | null>(null);
@@ -239,11 +239,7 @@ export default function DashboardScreen() {
   };
 
   const toggleHidden = () => {
-    setHidden((value) => {
-      const next = !value;
-      localStorage.setItem(HIDE_MONEY_KEY, next ? "1" : "0");
-      return next;
-    });
+    setHidden();
   };
 
   const openActions = (row: FundRow) => {
@@ -293,7 +289,7 @@ export default function DashboardScreen() {
         title="基金看板"
         subtitle={hasAnyFunds
           ? `每 ${MOBILE_REFRESH_SECONDS} 秒更新 · ${board.updatedAt.slice(11, 16)}`
-          : "添加基金或导入持仓开始使用"}
+          : "添加基金开始使用"}
         actions={hasAnyFunds ? (
           <>
             <IconButton icon={hidden ? "eyeOff" : "eye"} label={hidden ? "显示金额" : "隐藏金额"} onClick={toggleHidden} />
@@ -318,14 +314,16 @@ export default function DashboardScreen() {
       >
         <div className="m-container">
           {!hasAnyFunds ? (
-            <EmptyState
-              title="从第一只基金开始"
-              body="添加基金，或在「数据与备份」选择备份文件恢复。行情与净值只用于展示，不连接交易账户。"
-              icon="dashboard"
-            >
-              <Button variant="primary" icon="plus" onClick={() => push({ kind: "add-fund" })}>添加基金</Button>
-              <Button icon="download" onClick={() => push({ kind: "data" })}>导入备份</Button>
-            </EmptyState>
+            <>
+              <EmptyState
+                title="从第一只基金开始"
+                body="添加基金开始记录，桌面端同步到云端后可在「数据与备份」恢复。行情与净值只用于展示，不连接交易账户。"
+                icon="dashboard"
+              >
+                <Button variant="primary" icon="plus" onClick={() => push({ kind: "add-fund" })}>添加基金</Button>
+              </EmptyState>
+              <SipEntryCard />
+            </>
           ) : (
             <>
           <section className="m-hero" aria-label="全部持仓汇总">
@@ -344,6 +342,8 @@ export default function DashboardScreen() {
               <span>{summary.dayProfitDay ?? "等待行情"}</span>
             </div>
           </section>
+
+          <SipEntryCard />
 
           <div className="m-metric-grid">
             <div className="m-metric-card">
@@ -413,14 +413,13 @@ export default function DashboardScreen() {
               {!loading && rows.length === 0 && (
                 <EmptyState
                   title={filter === "holding" ? "还没有持仓" : observation ? "观察组还是空的" : "当前分组没有基金"}
-                  body="可以添加基金、编辑持仓，或在「数据与备份」选择备份文件恢复。"
+                  body="可以添加基金、编辑持仓。"
                   icon="dashboard"
                 >
                   <Button variant="primary" icon="plus" onClick={() => push({
                     kind: "add-fund",
                     group: filter === "macd" || filter === "red" ? filter : undefined
                   })}>添加基金</Button>
-                  <Button icon="download" onClick={() => push({ kind: "data" })}>导入备份</Button>
                 </EmptyState>
               )}
               <div className="m-fund-list">

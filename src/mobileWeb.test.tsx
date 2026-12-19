@@ -13,7 +13,9 @@ const openUrlMock = vi.mocked(openUrl);
 
 function account(version = 3): CloudAccountView {
   return {
+    userId: 1,
     phoneMasked: "138****0000",
+    status: 1,
     mustChangePassword: false,
     sync: {
       version,

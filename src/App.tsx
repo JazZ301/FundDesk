@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import Modal from "./Modal";
 import { listen } from "@tauri-apps/api/event";
+import { startCloudAutoSyncScheduler } from "./cloudAutoSync";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   api,
@@ -30,6 +31,7 @@ import StorageCleanup from "./StorageCleanup";
 import UsageGuide from "./UsageGuide";
 import UpdatePanel, { ProjectLinks, useAppUpdater } from "./UpdatePanel";
 import { MobileWebCard } from "./mobileWeb";
+import PcSipWorkspace, { type PcSipAccountIndicator } from "./pc/PcSipWorkspace";
 import ShareAppDialog from "./ShareAppDialog";
 import { tapOwnerToolsTrigger, useOwnerTools } from "./ownerTools";
 import { indexForFund } from "./redIndexMatch";
@@ -40,8 +42,8 @@ import communityWechatQr from "./assets/community-wechat.webp";
 import { formatCommunityQrExpiry } from "./communityQr";
 import { useCommunityQr } from "./useCommunityQr";
 
-type Section = "all" | "holding" | "macd" | "red" | "market" | "futures";
-type MarketReturnSection = Exclude<Section, "market">;
+type Section = "all" | "holding" | "macd" | "red" | "market" | "futures" | "sip";
+type MarketReturnSection = Exclude<Section, "market" | "sip">;
 type FundGroup = "macd" | "red";
 type SortKey =
   | "estimateRate"
@@ -59,6 +61,7 @@ const ICONS = {
   red: "M2 5h20v14H2z M5 8h14v8H5z M14 12a2 4 0 1 1-4 0 2 4 0 1 1 4 0",
   market: "M3 21h18M5 17v-6h2v6zm6 0V5h2v12zm6 0V8h2v9z",
   futures: "M2 12h2l2-5 2 10 2-15 2 20 2-16 2 12 2-9 2 3h2",
+  sip: "M4 6h16v14H4zM8 3v5M16 3v5M4 10h16M8 14h3v3H8z",
   settings: "M3 6h10m4 0h4M3 12h4m4 0h10M3 18h12m4 0h2M13 4h4v4h-4zM7 10h4v4H7zM15 16h4v4h-4z",
   trend: "M3 3v18h18M5 15l5-5 4 4 7-8m-5 0h5v5",
   refresh: "M20 7a9 9 0 1 0 1 8M20 2v6h-6",
@@ -93,7 +96,8 @@ const SECTIONS: { id: Section; label: string }[] = [
   { id: "macd", label: "MACD 观察" },
   { id: "red", label: "红利观察" },
   { id: "market", label: "行情中心" },
-  { id: "futures", label: "期货" }
+  { id: "futures", label: "期货" },
+  { id: "sip", label: "定投计划" }
 ];
 
 const FUND_GROUPS: { id: FundGroup; label: string }[] = [
@@ -1908,6 +1912,7 @@ export function BoardRefreshButton({ interval, refreshing, onRefresh }: {
 export default function App() {
   const updater = useAppUpdater();
   const ownerTools = useOwnerTools();
+  useEffect(() => startCloudAutoSyncScheduler(), []);
   const [board, setBoard] = useState<BoardView | null>(null);
   const [booting, setBooting] = useState(true);
   const [bootAttempt, setBootAttempt] = useState(0);
@@ -1920,6 +1925,8 @@ export default function App() {
   const requestingIndices = useRef(false);
   const [section, setSection] = useState<Section>("all");
   const [returnSection, setReturnSection] = useState<MarketReturnSection>("all");
+  const lastLocalSection = useRef<Exclude<Section, "sip">>("all");
+  const [sipAccount, setSipAccount] = useState<PcSipAccountIndicator | null>(null);
   const [selectedIndex, setSelectedIndex] = useState<string | null>(null);
   const [indexOpenedFromBoard, setIndexOpenedFromBoard] = useState(false);
   const [detailCode, setDetailCode] = useState<string | null>(null);
@@ -1948,6 +1955,16 @@ export default function App() {
   const tableScrollLeft = useRef(0);
   const indexStripScrollLeft = useRef(0);
   const restoreBoardScroll = useRef(false);
+
+  useEffect(() => {
+    if (section !== "sip") lastLocalSection.current = section;
+  }, [section]);
+
+  const goLocalWorkspace = useCallback(() => {
+    restoreBoardScroll.current = true;
+    setDetailCode(null);
+    setSection(lastLocalSection.current);
+  }, []);
 
   const rememberBoardScroll = useCallback(() => {
     const main = mainRef.current;
@@ -2006,7 +2023,7 @@ export default function App() {
 
   const openShanghaiIndex = useCallback(() => {
     rememberBoardScroll();
-    if (section !== "market") setReturnSection(section);
+    if (section !== "market" && section !== "sip") setReturnSection(section);
     setIndexOpenedFromBoard(true);
     setSelectedIndex("sh000001");
     setSection("market");
@@ -2317,12 +2334,35 @@ export default function App() {
     );
   }
 
+  const workspaceTitle = section === "sip" ? "定投查看" : "本地账套";
+  const workspaceLines =
+    section === "sip"
+      ? ["移动端账号", "云端只读查看"]
+      : !sipAccount?.phoneMasked
+        ? ["仅本机 · 免账号"]
+        : sipAccount.phase === "reauth"
+          ? ["登录已失效", "本地数据仍免账号"]
+          : sipAccount.phase === "disabled"
+            ? ["账号已停用", "本地数据仍免账号"]
+            : [`已登录 ${sipAccount.phoneMasked}`, "本地数据仍仅本机"];
+
   return (
     <div className="app">
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-mark"><Icon name="trend" /></span>
           <strong>基金看板</strong>
+        </div>
+        <div className="sidebar-workspace" aria-label="当前工作区">
+          <span className="sidebar-workspace-dot" aria-hidden="true" />
+          <span>
+            <strong>{workspaceTitle}</strong>
+            <small>
+              {workspaceLines.map((line) => (
+                <span key={line}>{line}</span>
+              ))}
+            </small>
+          </span>
         </div>
         <nav>
           {SECTIONS.map((item) => {
@@ -2338,7 +2378,7 @@ export default function App() {
                 aria-current={section === item.id ? "page" : undefined}
                 onClick={() => {
                   setDetailCode(null);
-                  if (section !== "market") setReturnSection(section);
+                  if (section !== "market" && section !== "sip") setReturnSection(section);
                   setSection(item.id);
                   if (item.id === "market") selectMarketIndex(null);
                 }}
@@ -2396,7 +2436,12 @@ export default function App() {
       </aside>
 
       <main ref={mainRef} className={`main${showBoard && !detailCode ? " board-main" : ""}${detailCode ? " detail-main" : ""}`}>
-        {detailCode ? (
+        {section === "sip" ? (
+          <PcSipWorkspace
+            onGoLocal={goLocalWorkspace}
+            onAccountStateChange={setSipAccount}
+          />
+        ) : detailCode ? (
           <FundDetail
             code={detailCode}
             row={detailRow}

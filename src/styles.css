@@ -9305,3 +9305,59 @@ select {
     justify-self: center;
   }
 }
+
+.cloud-auto-sync {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line, rgba(15, 23, 42, 0.12));
+  border-radius: 10px;
+  background: var(--panel-soft, rgba(248, 250, 252, 0.8));
+}
+
+.cloud-auto-sync-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cloud-auto-sync-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--muted, #64748b);
+  background: var(--chip, rgba(15, 23, 42, 0.06));
+}
+
+.cloud-auto-sync-status {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.cloud-auto-sync-conflict {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid rgba(180, 83, 9, 0.35);
+  border-radius: 8px;
+  background: rgba(255, 247, 237, 0.9);
+  color: #7c2d12;
+  font-size: 13px;
+}
+
+.cloud-auto-sync-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted, #64748b);
+  line-height: 1.5;
+}
+
+.cloud-auto-sync-actions span {
+  flex: 1 1 260px;
+}

@@ -120,7 +120,7 @@ export function LineChart({
     return {
       animation: false,
       backgroundColor: "transparent",
-      grid: { left: 54, right: 26, top: 20, bottom: 34 },
+      grid: { left: 4, right: 6, top: 20, bottom: 34, containLabel: true },
       tooltip: {
         trigger: "axis",
         backgroundColor: palette.tooltip,
@@ -605,8 +605,8 @@ export function IndexHistoryChart({
         }
       },
       grid: [
-        { left: 54, right: 22, top: 28, bottom: hasVolume ? 106 : 38 },
-        ...(hasVolume ? [{ left: 54, right: 22, bottom: 22, height: 64 }] : [])
+        { left: 4, right: 6, top: 28, bottom: hasVolume ? 106 : 38, containLabel: true },
+        ...(hasVolume ? [{ left: 4, right: 6, bottom: 22, height: 64, containLabel: true }] : [])
       ],
       xAxis: [
         {
@@ -804,7 +804,7 @@ export function FuturesIntradayChart({
     });
     return {
       animation: false,
-      grid: { left: 73, right: baseline === undefined ? 32 : 73, top: 28, bottom: 32 },
+      grid: { left: 50, right: baseline === undefined ? 14 : 44, top: 28, bottom: 28 },
       tooltip: {
         trigger: "axis",
         confine: true,
@@ -831,13 +831,13 @@ export function FuturesIntradayChart({
         splitLine: { show: true, lineStyle: { color: palette.line, type: "dashed" } }
       },
       yAxis: [
-        { ...priceAxis, name: "价格", nameGap: 12, nameTextStyle: { color: palette.muted },
-          axisLabel: { color: colors, formatter: (price: number) => formatMoney(price) },
+        { ...priceAxis, name: "价格", nameGap: 10, nameTextStyle: { color: palette.muted, fontSize: 10 },
+          axisLabel: { color: colors, fontSize: 10, margin: 4, formatter: (price: number) => formatMoney(price) },
           splitLine: { lineStyle: { color: palette.line, opacity: 0.7 } } },
         ...(baseline === undefined ? [] : [{
-          ...priceAxis, name: "涨跌幅", position: "right" as const, nameGap: 12,
-          nameTextStyle: { color: palette.muted }, splitLine: { show: false },
-          axisLabel: { color: colors, formatter: (price: number) => {
+          ...priceAxis, name: "涨跌幅", position: "right" as const, nameGap: 10,
+          nameTextStyle: { color: palette.muted, fontSize: 10 }, splitLine: { show: false },
+          axisLabel: { color: colors, fontSize: 10, margin: 4, formatter: (price: number) => {
             const change = percent(price) ?? 0;
             return formatPercent(Math.abs(change) < 0.005 ? 0 : change);
           } }
@@ -1105,7 +1105,7 @@ export function CandleChart({ candles, height = 320 }: { candles: CandlePoint[];
     return {
       animation: false,
       backgroundColor: "transparent",
-      grid: { left: 62, right: 20, top: 20, bottom: 44 },
+      grid: { left: 4, right: 6, top: 20, bottom: 40, containLabel: true },
       tooltip: {
         trigger: "axis",
         axisPointer: { type: "cross" },
@@ -1201,7 +1201,7 @@ export function MacdChart({
     return {
       animation: false,
       backgroundColor: "transparent",
-      grid: { left: session ? 73 : 56, right: session ? 73 : 18, top: 20, bottom: 28 },
+      grid: { left: session ? 50 : 46, right: session ? 44 : 12, top: 20, bottom: 26 },
       tooltip: {
         trigger: "axis",
         backgroundColor: palette.tooltip,
@@ -1213,14 +1213,14 @@ export function MacdChart({
         data: labels,
         axisLine: { lineStyle: { color: palette.line } },
         axisTick: { show: false },
-        axisLabel: { color: palette.muted, fontSize: 9, interval: Math.max(Math.floor(labels.length / 5) - 1, 0) }
+        axisLabel: { color: palette.muted, fontSize: 10, interval: Math.max(Math.floor(labels.length / 5) - 1, 0) }
       },
       yAxis: {
         type: "value",
         axisLine: { show: false },
         axisTick: { show: false },
         splitLine: { lineStyle: { color: palette.line, opacity: 0.6 } },
-        axisLabel: { color: palette.muted, fontSize: 9 }
+        axisLabel: { color: palette.muted, fontSize: 10, margin: 4 }
       },
       series: [
         {

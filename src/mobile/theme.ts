@@ -2,6 +2,7 @@ export type MobileTheme = "light" | "dark";
 export type MobileThemeSetting = MobileTheme | "system";
 
 export const MOBILE_THEME_STORAGE_KEY = "funddesk.mobile.theme.v1";
+export const MOBILE_THEME_CHANGE_EVENT = "funddesk:mobile-theme-change";
 
 export function normalizeMobileTheme(value: string | null | undefined): MobileThemeSetting {
   return value === "light" || value === "dark" ? value : "system";
@@ -32,13 +33,14 @@ export function readStoredMobileTheme(): MobileThemeSetting {
 }
 
 export function storeMobileTheme(setting: string | null | undefined) {
+  const normalized = normalizeMobileTheme(setting);
   try {
-    window.localStorage.setItem(
-      MOBILE_THEME_STORAGE_KEY,
-      normalizeMobileTheme(setting)
-    );
+    window.localStorage.setItem(MOBILE_THEME_STORAGE_KEY, normalized);
   } catch {
-    // 隐私模式禁用本地存储时，主题仍由当前看板设置驱动。
+    // 隐私模式禁用本地存储时，主题仍由当前会话状态驱动。
+  }
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    window.dispatchEvent(new CustomEvent(MOBILE_THEME_CHANGE_EVENT, { detail: normalized }));
   }
 }
 

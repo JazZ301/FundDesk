@@ -364,25 +364,25 @@ export function IndexDetailScreen({ code }: { code: string }) {
       />
       <div className="m-scroll">
         <div className="m-container m-index-detail-container">
-          <section className={`m-index-terminal ${tone(change)}`}>
-            <div className="m-index-terminal-head">
-              <span className="m-index-market-pill">{market}</span>
+          <section className={`m-quote-terminal ${tone(change)}`}>
+            <div className="m-quote-terminal-head">
+              <span className="m-quote-pill">{market}</span>
               <span>{codeLabel}</span>
               <em>行情快照</em>
             </div>
-            <div className="m-index-main-quote">
+            <div className="m-quote-main">
               <strong>{value != null ? formatMoney(value) : "—"}</strong>
               <div>
                 <b>{change != null ? formatSigned(change) : "—"}</b>
                 <b>{formatPercent(rate)}</b>
               </div>
             </div>
-            <p className="m-index-quote-time">
+            <p className="m-quote-time">
               {quoteTime}
               <span>·</span>
               {source}
             </p>
-            <dl className="m-index-metrics">
+            <dl className="m-quote-metrics">
               <div><dt>今开</dt><dd>{open != null ? formatMoney(open) : "—"}</dd></div>
               <div><dt>最高</dt><dd className="up">{high != null ? formatMoney(high) : "—"}</dd></div>
               <div><dt>最低</dt><dd className="down">{low != null ? formatMoney(low) : "—"}</dd></div>
@@ -393,7 +393,7 @@ export function IndexDetailScreen({ code }: { code: string }) {
               <div><dt>涨跌点</dt><dd className={tone(change)}>{change != null ? formatSigned(change) : "—"}</dd></div>
             </dl>
           </section>
-          <div className="m-index-chart-tabs" role="tablist" aria-label="指数走势类型">
+          <div className="m-chart-tabs" role="tablist" aria-label="指数走势类型">
             <button type="button" role="tab" aria-selected={mode === "intraday"}
               className={mode === "intraday" ? "active" : ""} onClick={() => setMode("intraday")}>
               分时
@@ -404,7 +404,7 @@ export function IndexDetailScreen({ code }: { code: string }) {
             </button>
           </div>
           {mode === "intraday" && (
-            <Card className="m-chart-card m-index-chart-card">
+            <Card className="m-chart-card">
               <SectionTitle
                 title="分时走势"
                 hint={points.length ? `${points.length} 个分钟点 · 量能` : ""}
@@ -416,7 +416,7 @@ export function IndexDetailScreen({ code }: { code: string }) {
             </Card>
           )}
           {mode === "history" && (
-            <Card className="m-chart-card m-index-chart-card">
+            <Card className="m-chart-card">
               <SectionTitle
                 title="历史 K 线"
                 hint={bars.length ? `${bars.length} 根 · ${history?.interval === "week" ? "周线" : history?.interval === "month" ? "月线" : "日线"}` : ""}

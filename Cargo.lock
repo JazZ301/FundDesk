@@ -1528,7 +1528,7 @@ dependencies = [
 
 [[package]]
 name = "funddesk"
-version = "1.0.43"
+version = "1.0.46"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -1612,6 +1612,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "tower",
  "tower-http",
  "uuid",
 ]
@@ -5716,6 +5717,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2 0.6.5",
  "tokio-macros",
  "windows-sys 0.61.2",

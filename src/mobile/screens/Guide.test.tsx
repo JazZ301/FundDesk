@@ -79,8 +79,11 @@ describe("GuideScreen web copy", () => {
     renderGuide();
 
     expect(screen.getByText("六步了解网页版")).toBeInTheDocument();
-    expect(screen.getByText("同步与备份")).toBeInTheDocument();
+    expect(screen.getByText("云端恢复")).toBeInTheDocument();
+    expect(screen.getByText("同步到云端")).toBeInTheDocument();
+    expect(screen.getByText(/点击云端版本先预览，确认后才恢复/)).toBeInTheDocument();
     expect(screen.getByText(/点击「同步到云端」才写入账号/)).toBeInTheDocument();
+    expect(screen.getByText(/移动端不提供导入导出/)).toBeInTheDocument();
     expect(screen.queryByText(/FundDesk Android/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Android 选择文件恢复/)).not.toBeInTheDocument();
   });

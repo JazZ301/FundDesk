@@ -1,4 +1,5 @@
 pub mod quote_hub;
+pub mod sip_nav;
 pub mod temperature;
 
 pub use quote_hub::{QuoteHub, QuoteHubConfig, QuoteSnapshot};
@@ -41,6 +42,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 #[cfg(mobile)]
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
@@ -827,6 +829,73 @@ pub fn build_view(
         data_dir: storage.directory().display().to_string(),
         updated_at: now_text(),
     }
+}
+
+/// 云端账号只读看板：用公开最新净值补齐持有金额，不修改本地账本或快照缓存。
+///
+/// 云端同步 payload 只保存持仓（代码、份额、成本），不含净值快照；
+/// 这里并发拉取各基金公开历史净值写入克隆看板的快照，再按与桌面看板相同的口径计算视图。
+/// 单个基金失败或整体超时只影响对应行的金额，不影响其余字段展示。
+pub async fn cloud_board_view(state: &AppState, board: &Board) -> BoardView {
+    const CLOUD_BOARD_NAV_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
+    let mut hydrated = board.clone();
+    if !board.holdings.is_empty() {
+        let semaphore = Arc::new(Semaphore::new(4));
+        let mut tasks = JoinSet::new();
+        for holding in board.holdings.clone() {
+            let code = holding.id().to_string();
+            let fund = holding.fund.clone();
+            let market = state.market.clone();
+            let cache = state.cache.clone();
+            let quote_hub = state.quote_hub.clone();
+            let semaphore = semaphore.clone();
+            tasks.spawn(async move {
+                let _permit = semaphore.acquire_owned().await.ok();
+                let navs = if let Some(hub) = &quote_hub {
+                    hub.nav_history(&fund, false).await
+                } else {
+                    let lock = fetch_lock(&format!("fund-nav/{}", fund.code));
+                    let _guard = lock.lock().await;
+                    cached_nav_history(&cache, &fund, false, async {
+                        market
+                            .nav_history(&fund, 20)
+                            .await
+                            .map_err(|error| error.to_string())
+                    })
+                    .await
+                    .ok()
+                    .map(|(navs, _)| navs)
+                };
+                (code, navs)
+            });
+        }
+        let deadline = tokio::time::Instant::now() + CLOUD_BOARD_NAV_TIMEOUT;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                tasks.abort_all();
+                break;
+            }
+            match tokio::time::timeout(remaining, tasks.join_next()).await {
+                Ok(Some(Ok((code, Some(navs))))) => {
+                    hydrated
+                        .snapshots
+                        .entry(code)
+                        .or_default()
+                        .merge_history(&navs);
+                }
+                Ok(Some(Ok(_))) | Ok(Some(Err(_))) => {}
+                Ok(None) => break,
+                Err(_) => {
+                    tasks.abort_all();
+                    break;
+                }
+            }
+        }
+    }
+    let mut view = build_view(&hydrated, &state.storage, chrono::Utc::now());
+    view.data_dir.clear();
+    view
 }
 
 pub fn bootstrap(state: &AppState) -> BootstrapView {
@@ -2041,6 +2110,88 @@ pub async fn fund_disclosure(state: &AppState, code: &str) -> Result<FundDisclos
             .map_err(|error| error.to_string())
     })
     .await
+}
+
+/// 定投「预计费率」采用的公开申购费率来源。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FundFeeSource {
+    /// 公开优惠申购费率（基金概况 RATE，通常与支付宝等平台的折扣费率一致）。
+    Purchase,
+    /// 基金公司原申购费率（基金概况 SOURCERATE）。
+    Original,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FundFeeRateView {
+    pub code: String,
+    /// 公开优惠申购费率原文，例如 "0.12%"。
+    pub purchase_fee: Option<String>,
+    /// 基金公司原申购费率原文，例如 "1.20%"。
+    pub original_fee: Option<String>,
+    /// 定投「预计费率」可直接填写的小数比率，例如 "0.0012"；无公开费率时为 None。
+    pub fee_rate: Option<String>,
+    /// feeRate 采用的费率来源。
+    pub fee_source: Option<FundFeeSource>,
+}
+
+fn percent_text_to_ratio(raw: &str) -> Option<Decimal> {
+    let text = raw.trim().trim_end_matches('%').trim();
+    if text.is_empty() {
+        return None;
+    }
+    let percent = Decimal::from_str(text).ok()?;
+    if percent < Decimal::ZERO {
+        return None;
+    }
+    let ratio = (percent / Decimal::from(100)).round_dp(6).normalize();
+    if ratio < Decimal::ONE {
+        Some(ratio)
+    } else {
+        None
+    }
+}
+
+pub fn fund_fee_rate_from_profile(code: &str, profile: &FundProfile) -> FundFeeRateView {
+    let purchase = profile
+        .purchase_fee
+        .as_deref()
+        .and_then(percent_text_to_ratio);
+    let original = profile
+        .original_fee
+        .as_deref()
+        .and_then(percent_text_to_ratio);
+    let (ratio, source) = match (purchase, original) {
+        (Some(ratio), _) => (Some(ratio), Some(FundFeeSource::Purchase)),
+        (None, Some(ratio)) => (Some(ratio), Some(FundFeeSource::Original)),
+        (None, None) => (None, None),
+    };
+    FundFeeRateView {
+        code: code.to_string(),
+        purchase_fee: profile.purchase_fee.clone(),
+        original_fee: profile.original_fee.clone(),
+        fee_rate: ratio.map(|value| value.to_string()),
+        fee_source: source,
+    }
+}
+
+/// 公开申购费率查询：不要求基金在当前看板中，供定投新建表单默认预填「预计费率」。
+pub async fn fund_fee_rate(state: &AppState, code: &str) -> Result<FundFeeRateView, String> {
+    let code = code.trim();
+    if !Fund::valid_code(code) {
+        return Err("基金代码需为 6 位数字。".to_string());
+    }
+    let key = format!("fund-profile/{code}");
+    let profile = cached(&state.cache, &key, 604_800.0, async {
+        state
+            .market
+            .fund_profile(code)
+            .await
+            .map_err(|error| error.to_string())
+    })
+    .await?;
+    Ok(fund_fee_rate_from_profile(code, &profile))
 }
 
 fn cache_key_part(value: &str) -> String {
@@ -4141,5 +4292,161 @@ mod tests {
         );
         assert_eq!(load_hidden_futures(&storage), ["CL"]);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn fee_profile(purchase_fee: Option<&str>, original_fee: Option<&str>) -> FundProfile {
+        FundProfile {
+            category: None,
+            company: None,
+            manager_names: None,
+            size: None,
+            cumulative_nav: None,
+            subscription: None,
+            redemption: None,
+            original_fee: original_fee.map(str::to_string),
+            purchase_fee: purchase_fee.map(str::to_string),
+            recent: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn fund_fee_rate_prefers_discounted_purchase_fee() {
+        let profile = fee_profile(Some("0.12%"), Some("1.20%"));
+        let view = fund_fee_rate_from_profile("008163", &profile);
+        assert_eq!(view.code, "008163");
+        assert_eq!(view.purchase_fee.as_deref(), Some("0.12%"));
+        assert_eq!(view.original_fee.as_deref(), Some("1.20%"));
+        assert_eq!(view.fee_rate.as_deref(), Some("0.0012"));
+        assert_eq!(view.fee_source, Some(FundFeeSource::Purchase));
+    }
+
+    #[test]
+    fn fund_fee_rate_falls_back_to_original_fee() {
+        let profile = fee_profile(None, Some("1.20%"));
+        let view = fund_fee_rate_from_profile("008163", &profile);
+        assert_eq!(view.fee_rate.as_deref(), Some("0.012"));
+        assert_eq!(view.fee_source, Some(FundFeeSource::Original));
+    }
+
+    #[test]
+    fn fund_fee_rate_keeps_zero_fee_for_zero_fee_funds() {
+        let profile = fee_profile(Some("0.00%"), Some("0.00%"));
+        let view = fund_fee_rate_from_profile("007339", &profile);
+        assert_eq!(view.fee_rate.as_deref(), Some("0"));
+        assert_eq!(view.fee_source, Some(FundFeeSource::Purchase));
+    }
+
+    #[test]
+    fn fund_fee_rate_returns_none_without_public_fee() {
+        let view = fund_fee_rate_from_profile("000198", &fee_profile(None, None));
+        assert_eq!(view.fee_rate, None);
+        assert_eq!(view.fee_source, None);
+        let invalid = fee_profile(Some("--"), Some("abc"));
+        assert_eq!(
+            fund_fee_rate_from_profile("000198", &invalid).fee_rate,
+            None
+        );
+        let too_large = fee_profile(Some("100.00%"), None);
+        assert_eq!(
+            fund_fee_rate_from_profile("000198", &too_large).fee_rate,
+            None
+        );
+    }
+
+    #[test]
+    fn fund_fee_rate_rounds_to_six_decimal_places() {
+        let profile = fee_profile(Some("0.1234567%"), None);
+        let view = fund_fee_rate_from_profile("008163", &profile);
+        assert_eq!(view.fee_rate.as_deref(), Some("0.001235"));
+    }
+
+    #[tokio::test]
+    async fn cloud_board_view_fills_value_from_public_nav_without_touching_board() {
+        let (port, _mock_state) =
+            start_valuation_mock("2026-12-18".to_string(), "0.7042".to_string()).await;
+        let market = MarketClient::with_sources(valuation_sources(port)).unwrap();
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-cloud-board-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let hub = Arc::new(QuoteHub::new(market.clone(), QuoteHubConfig::default()));
+        let mut state = AppState::open_with(
+            directory.clone(),
+            market,
+            ResearchCache::new(&directory),
+            Arc::new(Mutex::new(None)),
+        );
+        state.save_on_refresh = false;
+        state.quote_hub = Some(hub);
+        let mut board = Board::default();
+        board.holdings.push(Holding {
+            fund: Fund {
+                code: "006327".to_string(),
+                name: "易方达中证海外互联网50ETF联接(QDII)A".to_string(),
+                kind: "指数型-海外股票".to_string(),
+                initials: String::new(),
+                pinyin: String::new(),
+            },
+            shares: Some(Decimal::from_str("1000").unwrap()),
+            cost_per_share: Some(Decimal::from_str("1").unwrap()),
+            groups: None,
+        });
+        assert!(board.snapshots.is_empty());
+
+        let view = cloud_board_view(&state, &board).await;
+
+        assert!(board.snapshots.is_empty(), "原始云端看板不应被写入快照");
+        assert!(state.board.lock().unwrap().snapshots.is_empty());
+        assert_eq!(view.rows.len(), 1);
+        assert_eq!(view.rows[0].nav, Some(0.7042));
+        assert_eq!(view.rows[0].nav_day.as_deref(), Some("2026-12-18"));
+        let value = view.rows[0].value.expect("持有金额应由最新净值算出");
+        assert!((value - 704.2).abs() < 0.001, "value = {value}");
+        let summary_value = view.summary.value.expect("汇总持有金额应存在");
+        assert!((summary_value - 704.2).abs() < 0.001);
+        let total_cost = view.summary.total_cost.expect("总成本应存在");
+        assert!((total_cost - 1000.0).abs() < 0.001);
+        assert!(view.data_dir.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "hits public fund NAV endpoints"]
+    async fn cloud_board_view_live_fills_value() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-cloud-board-live-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let sources = Sources::from_json(include_str!(
+            "../../../src-tauri/resources/data-sources.json"
+        ))
+        .unwrap();
+        let market = MarketClient::with_sources(sources).unwrap();
+        let state = AppState::open_with(
+            directory.clone(),
+            market,
+            ResearchCache::new(&directory),
+            Arc::new(Mutex::new(None)),
+        );
+        let mut board = Board::default();
+        board.holdings.push(Holding {
+            fund: Fund {
+                code: "008163".to_string(),
+                name: "测试基金".to_string(),
+                kind: "混合型".to_string(),
+                initials: String::new(),
+                pinyin: String::new(),
+            },
+            shares: Some(Decimal::from_str("100").unwrap()),
+            cost_per_share: Some(Decimal::from_str("1").unwrap()),
+            groups: None,
+        });
+        let view = cloud_board_view(&state, &board).await;
+        let row = &view.rows[0];
+        assert!(row.nav.is_some(), "应拉取到公开最新净值");
+        assert!(row.value.is_some_and(|value| value > 0.0), "应算出持有金额");
+        assert!(view.summary.value.is_some_and(|value| value > 0.0));
+        assert!(board.snapshots.is_empty());
     }
 }

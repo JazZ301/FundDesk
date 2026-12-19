@@ -976,7 +976,8 @@ export default function FundDetail({
                   <div><span>申购状态</span><strong>{detail?.profile?.subscription ?? "—"}</strong></div>
                   <div><span>赎回状态</span><strong>{detail?.profile?.redemption ?? "—"}</strong></div>
                   <div><span>累计净值</span><strong>{detail?.profile?.cumulativeNav?.toFixed(4) ?? "—"}</strong></div>
-                  <div><span>公布费率</span><strong>{detail?.profile?.originalFee ?? detail?.profile?.purchaseFee ?? "—"}</strong></div>
+                  <div><span>申购费率</span><strong>{detail?.profile?.purchaseFee ?? detail?.profile?.originalFee ?? "—"}</strong></div>
+                  <div><span>原费率</span><strong>{detail?.profile?.originalFee ?? "—"}</strong></div>
                 </div>
                 {Boolean(detail?.profile?.recent.length) && (
                   <div className="profile-periods">

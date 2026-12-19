@@ -9,11 +9,11 @@ use axum::{
 use funddesk_core::backup::BoardBackup;
 use funddesk_core::import::HoldingsImportRow;
 use funddesk_core::market::{
-    etf_quote_symbol, index_session, IndexTradingSession, IndexTrendData, MarketIndex,
-    StockHistoryRange,
+    etf_quote_symbol, index_session, FuturesInstrument, IndexTradingSession, IndexTrendData,
+    MarketIndex, StockHistoryRange,
 };
 use funddesk_core::metrics::FundMetrics;
-use funddesk_core::model::{Board, Fund, MAX_HOLDINGS};
+use funddesk_core::model::{Board, Fund, Nav, MAX_HOLDINGS};
 use funddesk_core::provider::MarketClient;
 use funddesk_core::sources::Sources;
 use funddesk_service::{self as service, AppState};
@@ -36,10 +36,34 @@ mod auth;
 mod captcha;
 mod community_qr;
 mod redis;
+mod sip_api;
+mod sip_backup;
+mod sip_cache;
+#[allow(dead_code)]
+mod sip_job;
+#[allow(dead_code)]
+mod sip_nav_store;
+#[allow(dead_code)]
+mod sip_posting;
+#[allow(dead_code)]
+mod sip_repo;
+#[allow(dead_code)]
+mod sip_retention;
+mod sip_rollout;
+#[allow(dead_code)]
+mod sip_scan;
+mod sip_store;
+#[allow(dead_code)]
+mod sip_sync;
+#[allow(dead_code)]
+mod sip_worker;
 mod store;
 
+#[cfg(test)]
+mod sip_recovery_tests;
+
 use redis::RedisClient;
-use store::{Account, SaveSyncOutcome, Store};
+use store::{Account, AuthLookup, Store};
 
 const WEB_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 const MAX_USERS: usize = 500;
@@ -163,6 +187,8 @@ mod registration_mode_tests {
 struct Config {
     auth_mode: AuthMode,
     registration_mode: RegistrationMode,
+    sip_entry_build_enabled: bool,
+    sip_rollout_policy: sip_rollout::SipRolloutPolicy,
     public_origin: String,
     cookie_secure: bool,
     auth_secret: Vec<u8>,
@@ -191,6 +217,8 @@ impl Config {
         Self {
             auth_mode,
             registration_mode,
+            sip_entry_build_enabled: cfg!(feature = "sip-entry"),
+            sip_rollout_policy: sip_rollout::SipRolloutPolicy::from_env(),
             public_origin: env_value("FUNDDESK_PUBLIC_ORIGIN")
                 .unwrap_or_else(|| "https://fund.52310.cn".to_string()),
             cookie_secure: env_value("FUNDDESK_COOKIE_SECURE")
@@ -234,6 +262,7 @@ struct WebUser {
     last_cache_hash: Mutex<Option<u64>>,
     last_db_hash: Mutex<Option<u64>>,
     sync: Mutex<SyncMeta>,
+    sip_revision: AtomicU64,
 }
 
 struct Ctx {
@@ -258,6 +287,7 @@ struct Ctx {
     password_sem: tokio::sync::Semaphore,
     metrics: RefreshMetrics,
     config: Config,
+    sip_clock: Arc<dyn sip_worker::SipClock>,
 }
 
 #[derive(Default)]
@@ -317,6 +347,7 @@ struct AuthError {
     code: &'static str,
     message: String,
     captcha_required: bool,
+    extra: Option<Value>,
 }
 
 impl AuthError {
@@ -326,6 +357,7 @@ impl AuthError {
             code: "unauthorized",
             message: message.into(),
             captcha_required: false,
+            extra: None,
         }
     }
 
@@ -335,6 +367,7 @@ impl AuthError {
             code,
             message: message.into(),
             captcha_required: false,
+            extra: None,
         }
     }
 
@@ -344,6 +377,7 @@ impl AuthError {
             code,
             message: message.into(),
             captcha_required: false,
+            extra: None,
         }
     }
 
@@ -357,6 +391,7 @@ impl AuthError {
             },
             message: message.into(),
             captcha_required,
+            extra: None,
         }
     }
 
@@ -366,6 +401,19 @@ impl AuthError {
             code: "registration_ip_limit",
             message: message.into(),
             captcha_required: false,
+            extra: None,
+        }
+    }
+
+    fn rate_limited_after(wait: Duration) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "rate_limited",
+            message: "操作过于频繁，请稍后再试。".to_string(),
+            captcha_required: false,
+            extra: Some(json!({
+                "retryAfter": wait.as_secs().max(1),
+            })),
         }
     }
 
@@ -375,6 +423,7 @@ impl AuthError {
             code: "internal",
             message: message.into(),
             captcha_required: false,
+            extra: None,
         }
     }
 
@@ -384,6 +433,7 @@ impl AuthError {
             code,
             message: message.into(),
             captcha_required: false,
+            extra: None,
         }
     }
 
@@ -393,18 +443,40 @@ impl AuthError {
             code,
             message: message.into(),
             captcha_required: false,
+            extra: None,
+        }
+    }
+
+    fn sip_snapshot_conflict(conflict: &sip_sync::SipBoardMergeConflict) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: conflict.code(),
+            message: format!(
+                "基金 {} 已启用自动定投，旧快照不能直接覆盖其持仓；请通过云端总持仓命令更新。",
+                conflict.fund_code()
+            ),
+            captcha_required: false,
+            extra: Some(json!({
+                "fundCode": conflict.fund_code(),
+                "reason": conflict.reason(),
+            })),
         }
     }
 }
 
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
-        let body = Json(json!({
+        let mut body = json!({
             "code": self.code,
             "message": self.message,
             "captchaRequired": self.captcha_required,
-        }));
-        (self.status, body).into_response()
+        });
+        if let (Some(Value::Object(extra)), Some(object)) = (self.extra, body.as_object_mut()) {
+            for (key, value) in extra {
+                object.insert(key, value);
+            }
+        }
+        (self.status, Json(body)).into_response()
     }
 }
 
@@ -473,6 +545,7 @@ impl Ctx {
                 synced_at: account.last_sync_at.clone(),
                 last_sync_hash: account.last_sync_hash.clone(),
             }),
+            sip_revision: AtomicU64::new(0),
         });
         if let Some(board) = loaded.as_deref() {
             seed_user_hashes(&user, board);
@@ -517,17 +590,34 @@ impl Ctx {
             .ok_or_else(|| AuthError::internal("账号服务未配置数据库。"))?
             .clone();
         let lookup_hash = token_hash.clone();
-        let session = tokio::task::spawn_blocking(move || store.session_by_hash(&lookup_hash))
+        let lookup = tokio::task::spawn_blocking(move || store.auth_lookup(&lookup_hash))
             .await
             .map_err(|error| AuthError::internal(error.to_string()))?
-            .map_err(AuthError::internal)?
-            .ok_or_else(|| AuthError::unauthorized("登录已过期，请重新登录。"))?;
-        let store = self.store.as_ref().unwrap().clone();
-        let account = tokio::task::spawn_blocking(move || store.account_by_id(session.user_id))
-            .await
-            .map_err(|error| AuthError::internal(error.to_string()))?
-            .map_err(AuthError::internal)?
-            .ok_or_else(|| AuthError::unauthorized("账号不存在。"))?;
+            .map_err(AuthError::internal)?;
+        let AuthLookup {
+            session,
+            account,
+            device_disabled,
+            sip_revision,
+        } = match lookup {
+            Some(found) => found,
+            None => {
+                // 合并查询未命中时，区分“会话不存在”与“账号记录缺失”，保持原有错误文案。
+                let store = self.store.as_ref().unwrap().clone();
+                let lookup_hash = token_hash.clone();
+                let has_session =
+                    tokio::task::spawn_blocking(move || store.session_by_hash(&lookup_hash))
+                        .await
+                        .map_err(|error| AuthError::internal(error.to_string()))?
+                        .map_err(AuthError::internal)?
+                        .is_some();
+                return Err(if has_session {
+                    AuthError::unauthorized("账号不存在。")
+                } else {
+                    AuthError::unauthorized("登录已过期，请重新登录。")
+                });
+            }
+        };
         if account.status != 1 {
             return Err(AuthError::forbidden(
                 "account_disabled",
@@ -537,17 +627,16 @@ impl Ctx {
         let device_info = auth::device_info_from_headers(headers).ok_or_else(|| {
             AuthError::bad_request("device_required", "请刷新页面或重新打开应用后再试。")
         })?;
-        let device_hash = if session.device_hash.is_empty() {
-            device_info.hash.clone()
+        let disabled = if session.device_hash.is_empty() {
+            let store = self.store.as_ref().unwrap().clone();
+            let lookup_hash = device_info.hash.clone();
+            tokio::task::spawn_blocking(move || store.device_disabled(&lookup_hash))
+                .await
+                .map_err(|error| AuthError::internal(error.to_string()))?
+                .map_err(AuthError::internal)?
         } else {
-            session.device_hash.clone()
+            device_disabled
         };
-        let store = self.store.as_ref().unwrap().clone();
-        let lookup_hash = device_hash.clone();
-        let disabled = tokio::task::spawn_blocking(move || store.device_disabled(&lookup_hash))
-            .await
-            .map_err(|error| AuthError::internal(error.to_string()))?
-            .map_err(AuthError::internal)?;
         if disabled {
             return Err(AuthError::forbidden(
                 "device_disabled",
@@ -578,12 +667,41 @@ impl Ctx {
             sync.synced_at = account.last_sync_at.clone();
             sync.last_sync_hash = account.last_sync_hash.clone();
         }
+        self.refresh_sip_cached_board(&user, account.id, sip_revision)
+            .await;
         self.touch(&user, Some(session.id));
         Ok(AuthSession {
             user,
             account,
             token_hash,
         })
+    }
+
+    async fn refresh_sip_cached_board(&self, user: &Arc<WebUser>, user_id: u64, revision: u64) {
+        if user.sip_revision.load(Ordering::Relaxed) == revision
+            || user.dirty.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        let Some(store) = self.store.clone() else {
+            return;
+        };
+        let user = user.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            sip_cache::refresh_user_board(&store, &user, user_id, revision)
+        })
+        .await;
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!(
+                "FundDesk SIP 看板缓存刷新失败：{}",
+                sip_worker::sanitize_log_text(&error)
+            ),
+            Err(error) => eprintln!(
+                "FundDesk SIP 看板缓存任务失败：{}",
+                sip_worker::sanitize_log_text(&error.to_string())
+            ),
+        }
     }
 
     async fn hash_password_slow(&self, password: String) -> Result<String, String> {
@@ -742,6 +860,7 @@ impl Ctx {
             last_cache_hash: Mutex::default(),
             last_db_hash: Mutex::default(),
             sync: Mutex::default(),
+            sip_revision: AtomicU64::new(0),
         });
         if let Some(board) = loaded.as_deref() {
             seed_user_hashes(&user, board);
@@ -948,6 +1067,7 @@ impl Ctx {
             last_cache_hash: Mutex::default(),
             last_db_hash: Mutex::default(),
             sync: Mutex::default(),
+            sip_revision: AtomicU64::new(0),
         });
         seed_user_hashes(&user, &empty);
         self.users
@@ -1166,11 +1286,6 @@ struct TextArgs {
 }
 
 #[derive(Deserialize)]
-struct IdArgs {
-    id: String,
-}
-
-#[derive(Deserialize)]
 struct BackupDataArgs {
     portable: bool,
 }
@@ -1182,22 +1297,18 @@ struct TrendView {
     session: IndexTradingSession,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RestorePointView {
-    id: String,
-    created_at: String,
-    funds: usize,
-}
-
 #[tokio::main]
 async fn main() {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = sip_worker::run_cli_if_requested(&raw_args).await {
+        std::process::exit(code);
+    }
     let mut port: u16 = 8788;
     let mut host = "0.0.0.0".to_string();
     let mut data: Option<PathBuf> = None;
     let mut dist = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../dist");
     let mut token: Option<String> = None;
-    let mut args = std::env::args().skip(1);
+    let mut args = raw_args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--host" => {
@@ -1256,6 +1367,13 @@ async fn main() {
         ) {
             eprintln!("注册方式初始化失败：{error}");
         }
+        if let Err(error) = store.ensure_setting(
+            sip_rollout::SIP_ROLLOUT_POLICY_SETTING,
+            &config.sip_rollout_policy.to_storage_json(),
+            "startup",
+        ) {
+            eprintln!("定投灰度策略初始化失败：{error}");
+        }
         if let Err(error) = store.purge_login_logs(LOGIN_LOG_RETENTION_DAYS) {
             eprintln!("登录日志清理失败：{error}");
         }
@@ -1293,6 +1411,7 @@ async fn main() {
         last_cache_hash: Mutex::default(),
         last_db_hash: Mutex::default(),
         sync: Mutex::default(),
+        sip_revision: AtomicU64::new(0),
     });
     if let Ok(board) = std::fs::read_to_string(directory.join("board.json")) {
         seed_user_hashes(&legacy_user, &board);
@@ -1365,10 +1484,12 @@ async fn main() {
         password_sem: tokio::sync::Semaphore::new(4),
         metrics: RefreshMetrics::default(),
         config: config.clone(),
+        sip_clock: Arc::new(sip_worker::SystemSipClock),
     });
     tokio::spawn(background(ctx.clone()));
     tokio::spawn(quote_hub_loop(ctx.clone()));
     tokio::spawn(metrics_loop(ctx.clone()));
+    tokio::spawn(nav_backfill_loop(ctx.clone()));
 
     let index = dist.join("index.html");
     let auth_routes = Router::new()
@@ -1381,22 +1502,17 @@ async fn main() {
         .route("/api/auth/me", get(auth_me))
         .route("/api/auth/password", post(auth_password))
         .layer(DefaultBodyLimit::max(AUTH_REQUEST_MAX_BYTES));
-    let sync_routes = Router::new()
-        .route("/api/sync/status", get(sync_status))
-        .route("/api/sync/draft", get(sync_draft))
-        .route("/api/sync/snapshots", get(sync_snapshots))
-        .route("/api/sync/snapshots/restore", post(sync_snapshot_restore))
-        .route("/api/sync/restore", post(sync_restore))
-        .route("/api/sync/upload", post(sync_upload))
-        .route("/api/sync/download", post(sync_download))
-        .layer(DefaultBodyLimit::max(SYNC_REQUEST_MAX_BYTES));
+    let sync_routes = sync_routes();
     let community_routes = Router::new()
         .route("/api/community/qr", get(community_qr_info))
         .route("/api/community/qr/image", get(community_qr_image));
+    let sip_routes =
+        sip_api::routes().layer(DefaultBodyLimit::max(sip_api::SIP_API_REQUEST_MAX_BYTES));
     let api_routes = Router::new()
         .merge(auth_routes)
         .merge(sync_routes)
         .merge(community_routes)
+        .merge(sip_routes)
         .route("/api/session", post(session))
         .route(
             "/api/invoke",
@@ -1429,6 +1545,12 @@ async fn main() {
                 get(admin_registration_mode).post(admin_set_registration_mode),
             )
             .route(
+                "/internal/admin/sip-rollout",
+                get(admin_sip_rollout)
+                    .post(admin_set_sip_rollout)
+                    .layer(DefaultBodyLimit::max(64 * 1024)),
+            )
+            .route(
                 "/internal/admin/community-qr",
                 get(admin_community_qr)
                     .post(admin_set_community_qr)
@@ -1439,6 +1561,7 @@ async fn main() {
                 "/internal/admin/holdings/fund/{code}",
                 get(admin_holding_fund_detail),
             )
+            .merge(crate::sip_api::admin_routes())
             .route("/internal/metrics", get(internal_metrics))
             .with_state(ctx.clone());
         let internal_port = config.internal_port;
@@ -1465,6 +1588,11 @@ async fn main() {
     println!("静态资源：{}", dist.display());
     println!("认证模式：{:?}", config.auth_mode);
     println!("注册方式：{}", config.registration_mode.label());
+    println!(
+        "定投新入口：构建开关={}，首次播种灰度模式={}",
+        config.sip_entry_build_enabled,
+        config.sip_rollout_policy.mode.as_str()
+    );
     if config.auth_mode == AuthMode::Legacy {
         println!("本机访问：http://127.0.0.1:{port}/?token={legacy_token}");
     } else {
@@ -1557,6 +1685,26 @@ fn require_request(ctx: &Ctx, headers: &HeaderMap) -> Result<(), AuthError> {
         return Err(AuthError::forbidden("bad_request", "请求缺少必要标识。"));
     }
     Ok(())
+}
+
+async fn load_account_sip_projections(
+    ctx: &Ctx,
+    user_id: u64,
+) -> Result<(Vec<sip_repo::SipFundProjection>, u64), AuthError> {
+    let store = require_store(ctx)?;
+    let pool = store.pool();
+    tokio::task::spawn_blocking(move || {
+        let repository = sip_repo::SipRepository::new(pool);
+        let projections = repository
+            .account_projections(user_id)
+            .map_err(|error| AuthError::internal(error.to_string()))?;
+        let revision = repository
+            .projection_revision(user_id)
+            .map_err(|error| AuthError::internal(error.to_string()))?;
+        Ok((projections, revision))
+    })
+    .await
+    .map_err(|error| AuthError::internal(error.to_string()))?
 }
 
 fn json_with_cookie(value: Value, cookie: String) -> Response {
@@ -2088,6 +2236,7 @@ async fn auth_login(
             code: "captcha_required",
             message: "请输入正确的验证码。".to_string(),
             captcha_required: true,
+            extra: None,
         });
     }
     let locked = account.as_ref().is_some_and(|account| account.locked);
@@ -2146,6 +2295,7 @@ async fn auth_login(
             },
             message: "手机号或密码不正确。".to_string(),
             captcha_required: count >= 3,
+            extra: None,
         });
     };
     if !password_ok {
@@ -2169,6 +2319,7 @@ async fn auth_login(
             },
             message: "手机号或密码不正确。".to_string(),
             captcha_required: count >= 3,
+            extra: None,
         });
     }
     if account.temp_password_expired {
@@ -2335,6 +2486,8 @@ struct SyncEnvelope {
     board: Board,
     #[serde(default)]
     files: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sip: Option<Value>,
 }
 
 fn read_user_files(user: &WebUser) -> HashMap<String, String> {
@@ -2357,17 +2510,15 @@ fn read_user_files(user: &WebUser) -> HashMap<String, String> {
     files
 }
 
-fn sync_envelope(user: &WebUser) -> Result<(SyncEnvelope, String), String> {
-    let board = user
-        .state
-        .board
-        .lock()
-        .map_err(|_| "看板锁定失败。".to_string())?
-        .clone();
+fn sync_envelope_for_board(
+    user: &WebUser,
+    board: &Board,
+) -> Result<(SyncEnvelope, String), String> {
     let envelope = SyncEnvelope {
         format: "funddesk-sync-v1".to_string(),
-        board: funddesk_core::sync::sync_payload(&board),
+        board: funddesk_core::sync::sync_payload(board),
         files: read_user_files(user),
+        sip: None,
     };
     let text =
         serde_json::to_string(&envelope).map_err(|error| format!("同步数据序列化失败：{error}"))?;
@@ -2377,30 +2528,60 @@ fn sync_envelope(user: &WebUser) -> Result<(SyncEnvelope, String), String> {
     Ok((envelope, text))
 }
 
-fn apply_sync_envelope(user: &WebUser, envelope: &SyncEnvelope) -> Result<(), String> {
-    if envelope.format != "funddesk-sync-v1" {
-        return Err("同步数据格式不受支持。".to_string());
-    }
-    let custom = match envelope.files.get("futures-watchlist.json") {
+#[cfg(test)]
+fn sync_envelope(user: &WebUser) -> Result<(SyncEnvelope, String), String> {
+    let board = user
+        .state
+        .board
+        .lock()
+        .map_err(|_| "看板锁定失败。".to_string())?
+        .clone();
+    sync_envelope_for_board(user, &board)
+}
+
+struct ParsedSyncFiles {
+    custom: Vec<service::CustomFutures>,
+    order: Vec<String>,
+    hidden: Vec<String>,
+}
+
+fn parse_sync_files(files: &HashMap<String, String>) -> Result<ParsedSyncFiles, String> {
+    let custom = match files.get("futures-watchlist.json") {
         Some(content) if !content.trim().is_empty() => {
             serde_json::from_str::<Vec<service::CustomFutures>>(content)
                 .map_err(|_| "期货自选文件格式无效。".to_string())?
         }
         _ => Vec::new(),
     };
-    let order = match envelope.files.get("futures-order.json") {
+    let order = match files.get("futures-order.json") {
         Some(content) if !content.trim().is_empty() => serde_json::from_str::<Vec<String>>(content)
             .map_err(|_| "期货排序文件格式无效。".to_string())?,
         _ => Vec::new(),
     };
-    let hidden = match envelope.files.get("futures-hidden.json") {
+    let hidden = match files.get("futures-hidden.json") {
         Some(content) if !content.trim().is_empty() => serde_json::from_str::<Vec<String>>(content)
             .map_err(|_| "期货隐藏品种文件格式无效。".to_string())?,
         _ => Vec::new(),
     };
+    Ok(ParsedSyncFiles {
+        custom,
+        order,
+        hidden,
+    })
+}
+
+fn files_for_storage(files: &HashMap<String, String>) -> HashMap<String, String> {
+    files
+        .iter()
+        .filter(|(name, content)| USER_FILES.contains(&name.as_str()) && !content.trim().is_empty())
+        .map(|(name, content)| (name.clone(), content.clone()))
+        .collect()
+}
+
+fn validate_sync_board(board: &Board) -> Result<(), String> {
     let validation = serde_json::to_vec(&json!({
         "version": 4,
-        "board": envelope.board,
+        "board": board,
     }))
     .map_err(|error| error.to_string())?;
     let backup = BoardBackup::decode(&validation).map_err(|error| error.to_string())?;
@@ -2410,6 +2591,15 @@ fn apply_sync_envelope(user: &WebUser, envelope: &SyncEnvelope) -> Result<(), St
             backup.board.holdings.len()
         ));
     }
+    Ok(())
+}
+
+fn apply_board_and_files(
+    user: &WebUser,
+    board: &Board,
+    files: &HashMap<String, String>,
+    parsed: &ParsedSyncFiles,
+) -> Result<(), String> {
     if !service::try_begin_refresh(&user.state, false) {
         return Err("基金数据正在刷新，请稍后重试。".to_string());
     }
@@ -2419,8 +2609,10 @@ fn apply_sync_envelope(user: &WebUser, envelope: &SyncEnvelope) -> Result<(), St
             .board
             .lock()
             .map_err(|_| "看板锁定失败。".to_string())?;
-        let restored = funddesk_core::sync::merge_sync_payload(&current, &backup.board);
-        funddesk_core::backup::restore_board(&user.state.storage, &restored, &current)
+        let restored = funddesk_core::sync::merge_sync_payload(&current, board);
+        user.state
+            .storage
+            .save(&restored)
             .map_err(|error| error.to_string())?;
         *current = restored;
         Ok::<(), String>(())
@@ -2431,7 +2623,7 @@ fn apply_sync_envelope(user: &WebUser, envelope: &SyncEnvelope) -> Result<(), St
     let directory = user.state.storage.directory();
     for name in USER_FILES {
         let path = directory.join(name);
-        match envelope.files.get(name) {
+        match files.get(name) {
             Some(content) if !content.trim().is_empty() => {
                 std::fs::write(&path, content)
                     .map_err(|error| format!("写入 {name} 失败：{error}"))?;
@@ -2443,17 +2635,48 @@ fn apply_sync_envelope(user: &WebUser, envelope: &SyncEnvelope) -> Result<(), St
     }
     let _ = std::fs::remove_file(directory.join(LEGACY_FUTURES_FILE));
     if let Ok(mut items) = user.state.custom_futures.lock() {
-        *items = custom;
+        *items = parsed.custom.clone();
     }
     if let Ok(mut items) = user.state.futures_order.lock() {
-        *items = order;
+        *items = parsed.order.clone();
     }
     if let Ok(mut items) = user.state.futures_hidden.lock() {
-        *items = hidden;
+        *items = parsed.hidden.clone();
     }
+    Ok(())
+}
+
+fn apply_sync_envelope(user: &WebUser, envelope: &SyncEnvelope) -> Result<(), String> {
+    if envelope.format != "funddesk-sync-v1" {
+        return Err("同步数据格式不受支持。".to_string());
+    }
+    let parsed = parse_sync_files(&envelope.files)?;
+    validate_sync_board(&envelope.board)?;
+    apply_board_and_files(user, &envelope.board, &envelope.files, &parsed)?;
     user.dirty.store(true, Ordering::Relaxed);
     let base = user.sync.lock().map(|sync| sync.version).unwrap_or(0);
     mark_workspace_unsynced(user, base);
+    Ok(())
+}
+
+async fn apply_saved_sync(
+    ctx: &Ctx,
+    user: &WebUser,
+    saved: &sip_sync::SavedSync,
+) -> Result<(), AuthError> {
+    let parsed = parse_sync_files(&saved.files).map_err(AuthError::internal)?;
+    apply_board_and_files(user, &saved.board, &saved.files, &parsed)
+        .map_err(AuthError::internal)?;
+    if let Ok(mut sync) = user.sync.lock() {
+        sync.version = saved.version;
+        sync.synced_at = Some(chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string());
+        sync.last_sync_hash = saved.payload_sha256.clone();
+    }
+    user.sip_revision
+        .store(saved.sip_revision, Ordering::Relaxed);
+    mark_workspace_synced(user);
+    ctx.cache_board(&user.board_key, &saved.board_json).await;
+    seed_user_hashes(user, &saved.board_json);
     Ok(())
 }
 
@@ -2482,6 +2705,20 @@ fn gunzip(data: &[u8]) -> Result<Vec<u8>, String> {
         return Err("云端备份超过 8 MB，无法恢复。".to_string());
     }
     Ok(decoded)
+}
+
+pub(crate) fn sync_routes() -> Router<Arc<Ctx>> {
+    Router::new()
+        .route("/api/sync/status", get(sync_status))
+        .route("/api/sync/draft", get(sync_draft))
+        .route("/api/sync/cloud-board", get(sync_cloud_board))
+        .route("/api/sync/snapshots", get(sync_snapshots))
+        .route("/api/sync/snapshots/preview", get(sync_snapshot_preview))
+        .route("/api/sync/snapshots/restore", post(sync_snapshot_restore))
+        .route("/api/sync/restore", post(sync_restore))
+        .route("/api/sync/upload", post(sync_upload))
+        .route("/api/sync/download", post(sync_download))
+        .layer(DefaultBodyLimit::max(SYNC_REQUEST_MAX_BYTES))
 }
 
 async fn sync_status(
@@ -2514,6 +2751,192 @@ async fn sync_snapshots(
             .map_err(|error| AuthError::internal(error.to_string()))?
             .map_err(AuthError::internal)?;
     Ok(Json(json!({ "snapshots": snapshots })).into_response())
+}
+
+#[derive(Deserialize)]
+struct SnapshotPreviewQuery {
+    version: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotFundPreviewView {
+    code: String,
+    name: String,
+    shares: Option<String>,
+    cost_per_share: Option<String>,
+    groups: Vec<funddesk_core::model::FundGroup>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotPreviewView {
+    version: u64,
+    created_at: String,
+    bytes: u64,
+    funds: usize,
+    holding_funds: usize,
+    futures: Vec<service::CustomFutures>,
+    items: Vec<SnapshotFundPreviewView>,
+}
+
+fn snapshot_preview_futures(
+    files: &HashMap<String, String>,
+) -> Result<Vec<service::CustomFutures>, String> {
+    let custom = match files.get("futures-watchlist.json") {
+        Some(content) if !content.trim().is_empty() => {
+            serde_json::from_str::<Vec<service::CustomFutures>>(content)
+                .map_err(|_| "云端备份里的期货自选格式无效。".to_string())?
+        }
+        _ => Vec::new(),
+    };
+    let order = match files.get("futures-order.json") {
+        Some(content) if !content.trim().is_empty() => serde_json::from_str::<Vec<String>>(content)
+            .map_err(|_| "云端备份里的期货排序格式无效。".to_string())?,
+        _ => Vec::new(),
+    };
+    let hidden = match files.get("futures-hidden.json") {
+        Some(content) if !content.trim().is_empty() => serde_json::from_str::<Vec<String>>(content)
+            .map_err(|_| "云端备份里的期货隐藏设置格式无效。".to_string())?,
+        _ => Vec::new(),
+    };
+    let hidden: HashSet<String> = hidden
+        .into_iter()
+        .map(|symbol| symbol.trim().to_ascii_uppercase())
+        .collect();
+    let mut futures: Vec<service::CustomFutures> = FuturesInstrument::ALL
+        .iter()
+        .filter(|instrument| !hidden.contains(instrument.raw()))
+        .map(|instrument| service::CustomFutures {
+            symbol: instrument.raw().to_string(),
+            title: instrument.title().to_string(),
+        })
+        .collect();
+    let mut seen: HashSet<String> = futures.iter().map(|item| item.symbol.clone()).collect();
+    for item in custom {
+        let symbol = item.symbol.trim().to_ascii_uppercase();
+        if symbol.is_empty() || !seen.insert(symbol.clone()) {
+            continue;
+        }
+        futures.push(service::CustomFutures {
+            symbol,
+            title: item.title,
+        });
+    }
+    let order: Vec<String> = order
+        .into_iter()
+        .map(|symbol| symbol.trim().to_ascii_uppercase())
+        .filter(|symbol| !symbol.is_empty())
+        .collect();
+    if !order.is_empty() {
+        let rank: HashMap<&str, usize> = order
+            .iter()
+            .enumerate()
+            .map(|(index, symbol)| (symbol.as_str(), index))
+            .collect();
+        futures.sort_by_key(|item| {
+            rank.get(item.symbol.as_str())
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+    }
+    Ok(futures)
+}
+
+fn snapshot_preview_view(
+    payload: &[u8],
+    version: u64,
+    bytes: u64,
+    created_at: String,
+) -> Result<SnapshotPreviewView, String> {
+    let text = String::from_utf8(gunzip(payload)?)
+        .map_err(|_| "云端备份内容不是有效的 UTF-8 文本。".to_string())?;
+    let envelope: SyncEnvelope =
+        serde_json::from_str(&text).map_err(|_| "云端备份格式无效。".to_string())?;
+    if envelope.format != "funddesk-sync-v1" {
+        return Err("云端备份格式不受支持。".to_string());
+    }
+    let items = envelope
+        .board
+        .holdings
+        .iter()
+        .map(|holding| SnapshotFundPreviewView {
+            code: holding.fund.code.clone(),
+            name: holding.fund.name.clone(),
+            shares: holding.shares.map(|value| value.to_string()),
+            cost_per_share: holding.cost_per_share.map(|value| value.to_string()),
+            groups: holding.groups.clone().unwrap_or_default(),
+        })
+        .collect::<Vec<_>>();
+    let holding_funds = items
+        .iter()
+        .filter(|item| item.shares.is_some() || item.cost_per_share.is_some())
+        .count();
+    let futures = snapshot_preview_futures(&envelope.files)?;
+    Ok(SnapshotPreviewView {
+        version,
+        created_at,
+        bytes,
+        funds: items.len(),
+        holding_funds,
+        futures,
+        items,
+    })
+}
+
+async fn sync_snapshot_preview(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Query(query): Query<SnapshotPreviewQuery>,
+) -> Result<Response, AuthError> {
+    let session = ctx.auth_user(&headers).await?;
+    let Some(user_id) = session.user.user_id else {
+        return Err(AuthError::bad_request(
+            "sync_unavailable",
+            "当前会话不支持账号同步。",
+        ));
+    };
+    let store = require_store(&ctx)?;
+    let account = store
+        .account_by_id(user_id)
+        .map_err(AuthError::internal)?
+        .ok_or_else(|| AuthError::internal("账号读取失败。"))?;
+    if query.version == 0 || query.version > account.board_version {
+        return Err(AuthError::not_found(
+            "snapshot_not_found",
+            "指定的云端备份不存在或已被清理。",
+        ));
+    }
+    let version = query.version;
+    let list_store = store.clone();
+    let meta =
+        tokio::task::spawn_blocking(move || list_store.list_snapshots(user_id, SYNC_KEEP_VERSIONS))
+            .await
+            .map_err(|error| AuthError::internal(error.to_string()))?
+            .map_err(AuthError::internal)?
+            .into_iter()
+            .find(|item| item.version == version);
+    let load_store = store.clone();
+    let payload = tokio::task::spawn_blocking(move || load_store.load_snapshot(user_id, version))
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?
+        .map_err(AuthError::internal)?;
+    let Some(payload) = payload else {
+        return Err(AuthError::not_found(
+            "snapshot_not_found",
+            "指定的云端备份不存在或已被清理。",
+        ));
+    };
+    let bytes = meta
+        .as_ref()
+        .map(|item| item.bytes)
+        .unwrap_or(payload.len() as u64);
+    let created_at = meta
+        .map(|item| item.created_at)
+        .unwrap_or_else(|| "时间未知".to_string());
+    let preview =
+        snapshot_preview_view(&payload, version, bytes, created_at).map_err(AuthError::internal)?;
+    Ok(Json(preview).into_response())
 }
 
 #[derive(Deserialize)]
@@ -2573,68 +2996,68 @@ async fn sync_snapshot_restore(
         .map_err(|_| AuthError::internal("云端备份内容不是有效的 UTF-8 文本。"))?;
     let envelope: SyncEnvelope = serde_json::from_str(&text)
         .map_err(|_| AuthError::bad_request("invalid_sync", "云端备份格式无效。"))?;
-    apply_sync_envelope(&session.user, &envelope)
+    if envelope.format != "funddesk-sync-v1" {
+        return Err(AuthError::bad_request(
+            "invalid_sync",
+            "云端备份格式不受支持。",
+        ));
+    }
+    validate_sync_board(&envelope.board)
         .map_err(|error| AuthError::bad_request("invalid_sync", error))?;
-
-    // 恢复旧版本后立即保存成新的云端版本，避免页面关闭后工作区又回到最新版本。
-    let (current_envelope, current_text) =
-        sync_envelope(&session.user).map_err(AuthError::internal)?;
-    let payload_sha = sha256_hex(current_text.as_bytes());
-    let compressed = gzip(current_text.as_bytes()).map_err(AuthError::internal)?;
+    parse_sync_files(&envelope.files)
+        .map_err(|error| AuthError::bad_request("invalid_sync", error))?;
+    let files = files_for_storage(&envelope.files);
+    let current_board = session
+        .user
+        .state
+        .board
+        .lock()
+        .map_err(|_| AuthError::internal("看板锁定失败。"))?
+        .clone();
     let board_key = session.user.board_key.clone();
-    let board_json = {
-        let board = session
-            .user
-            .state
-            .board
-            .lock()
-            .map_err(|_| AuthError::internal("看板锁定失败。"))?;
-        serde_json::to_string(&*board)
-            .map_err(|error| AuthError::internal(format!("看板序列化失败：{error}")))?
-    };
-    let mut files = current_envelope
-        .files
-        .iter()
-        .map(|(name, content)| (name.clone(), content.clone()))
-        .collect::<Vec<_>>();
-    files.sort_by(|left, right| left.0.cmp(&right.0));
-    let payload_bytes = current_text.len();
-    let save_store = store.clone();
-    let save_sha = payload_sha.clone();
+    let pool = store.pool();
     let base_version = account.board_version;
-    let outcome = tokio::task::spawn_blocking(move || {
-        save_store.save_sync(
+    let restore = sip_sync::SnapshotRestore {
+        snapshot_version: version,
+        sip_section: envelope.sip.clone(),
+    };
+    let saved = tokio::task::spawn_blocking(move || {
+        sip_sync::save_sync_merged(
+            &pool,
             user_id,
             &board_key,
-            &board_json,
+            &current_board,
+            &envelope.board,
             &files,
             Some(base_version),
             false,
-            &compressed,
-            payload_bytes,
-            &save_sha,
+            Some(&restore),
             SYNC_KEEP_VERSIONS,
         )
     })
     .await
     .map_err(|error| AuthError::internal(error.to_string()))?
-    .map_err(AuthError::internal)?;
-    let saved_version = match outcome {
-        SaveSyncOutcome::Saved(saved) => saved,
-        SaveSyncOutcome::Conflict(current) => {
+    .map_err(|error| match error {
+        sip_sync::SyncSaveError::Conflict(current) => {
             session.user.dirty.store(true, Ordering::Relaxed);
-            return Err(AuthError::conflict(
+            AuthError::conflict(
                 "version_conflict",
                 format!("服务端已更新到版本 {current}，请刷新后重试。"),
-            ));
+            )
         }
-    };
-    if let Ok(mut sync) = session.user.sync.lock() {
-        sync.version = saved_version;
-        sync.synced_at = Some(chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string());
-        sync.last_sync_hash = payload_sha;
-    }
-    mark_workspace_synced(&session.user);
+        sip_sync::SyncSaveError::SipConflict(conflict) => {
+            AuthError::sip_snapshot_conflict(&conflict)
+        }
+        sip_sync::SyncSaveError::Invalid(message) => {
+            eprintln!(
+                "FundDesk 云端备份恢复失败：{}",
+                sip_worker::sanitize_log_text(&message)
+            );
+            AuthError::internal("云端备份恢复失败，请稍后重试。")
+        }
+    })?;
+    apply_saved_sync(&ctx, &session.user, &saved).await?;
+    let saved_version = saved.version;
     let account = store
         .account_by_id(user_id)
         .map_err(AuthError::internal)?
@@ -2654,7 +3077,21 @@ async fn sync_draft(
     headers: HeaderMap,
 ) -> Result<Response, AuthError> {
     let session = ctx.auth_user(&headers).await?;
-    let (_envelope, text) = sync_envelope(&session.user)
+    let projections = match session.user.user_id {
+        Some(user_id) => load_account_sip_projections(&ctx, user_id).await?.0,
+        None => Vec::new(),
+    };
+    let board = {
+        let board = session
+            .user
+            .state
+            .board
+            .lock()
+            .map_err(|_| AuthError::internal("看板锁定失败。"))?
+            .clone();
+        sip_sync::apply_sip_projections(&board, &projections)
+    };
+    let (_envelope, text) = sync_envelope_for_board(&session.user, &board)
         .map_err(|error| AuthError::bad_request("sync_failed", error))?;
     let sync = session
         .user
@@ -2667,13 +3104,7 @@ async fn sync_draft(
         "version": sync.version,
         "dirty": session.user.dirty.load(Ordering::Relaxed),
         "savedAt": chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
-        "funds": session
-            .user
-            .state
-            .board
-            .lock()
-            .map(|board| board.holdings.len())
-            .unwrap_or(0),
+        "funds": board.holdings.len(),
     }))
     .into_response())
 }
@@ -2695,6 +3126,12 @@ async fn sync_restore(
 ) -> Result<Response, AuthError> {
     require_request(&ctx, &headers)?;
     let session = ctx.auth_user(&headers).await?;
+    let Some(user_id) = session.user.user_id else {
+        return Err(AuthError::bad_request(
+            "sync_unavailable",
+            "当前会话不支持账号同步。",
+        ));
+    };
     let _sync_guard = session.user.sync_lock.lock().await;
     let current_version = session.account.board_version;
     if let Some(base) = req.base_version {
@@ -2713,8 +3150,56 @@ async fn sync_restore(
     }
     let envelope: SyncEnvelope = serde_json::from_str(&req.text)
         .map_err(|_| AuthError::bad_request("invalid_sync", "本机草稿格式无效。"))?;
-    apply_sync_envelope(&session.user, &envelope)
+    if envelope.format != "funddesk-sync-v1" {
+        return Err(AuthError::bad_request(
+            "invalid_sync",
+            "同步数据格式不受支持。",
+        ));
+    }
+    validate_sync_board(&envelope.board)
         .map_err(|error| AuthError::bad_request("invalid_sync", error))?;
+    let parsed = parse_sync_files(&envelope.files)
+        .map_err(|error| AuthError::bad_request("invalid_sync", error))?;
+    let files = files_for_storage(&envelope.files);
+    let current_board = session
+        .user
+        .state
+        .board
+        .lock()
+        .map_err(|_| AuthError::internal("看板锁定失败。"))?
+        .clone();
+    let store = require_store(&ctx)?;
+    let pool = store.pool();
+    let merged = tokio::task::spawn_blocking(move || {
+        sip_sync::prepare_restore_merge(
+            &pool,
+            user_id,
+            req.base_version,
+            &current_board,
+            &envelope.board,
+        )
+    })
+    .await
+    .map_err(|error| AuthError::internal(error.to_string()))?
+    .map_err(|error| match error {
+        sip_sync::SyncSaveError::SipConflict(conflict) => {
+            AuthError::sip_snapshot_conflict(&conflict)
+        }
+        sip_sync::SyncSaveError::Conflict(_) => {
+            AuthError::conflict("version_conflict", "服务端已更新，请刷新后再恢复草稿。")
+        }
+        sip_sync::SyncSaveError::Invalid(message) => {
+            eprintln!(
+                "FundDesk 本机草稿合并失败：{}",
+                sip_worker::sanitize_log_text(&message)
+            );
+            AuthError::internal("本机草稿合并失败，请稍后重试。")
+        }
+    })?;
+    apply_board_and_files(&session.user, &merged, &files, &parsed)
+        .map_err(|error| AuthError::bad_request("invalid_sync", error))?;
+    session.user.dirty.store(true, Ordering::Relaxed);
+    mark_workspace_unsynced(&session.user, current_version);
     let snapshots = snapshot_count(&ctx, session.account.id).await;
     Ok(Json(json!({
         "board": web_board_json(&session.user.state).map_err(AuthError::internal)?,
@@ -2774,7 +3259,16 @@ async fn sync_upload(
             }
         }
     }
-    if let Some(draft) = req.draft.filter(|text| !text.trim().is_empty()) {
+    let current_board = session
+        .user
+        .state
+        .board
+        .lock()
+        .map_err(|_| AuthError::internal("看板锁定失败。"))?
+        .clone();
+    let (incoming_board, files) = if let Some(draft) =
+        req.draft.clone().filter(|text| !text.trim().is_empty())
+    {
         if draft.len() > SYNC_MAX_BYTES {
             return Err(AuthError::bad_request(
                 "sync_too_large",
@@ -2783,85 +3277,71 @@ async fn sync_upload(
         }
         let envelope: SyncEnvelope = serde_json::from_str(&draft)
             .map_err(|_| AuthError::bad_request("invalid_sync", "本机草稿格式无效。"))?;
-        apply_sync_envelope(&session.user, &envelope)
+        if envelope.format != "funddesk-sync-v1" {
+            return Err(AuthError::bad_request(
+                "invalid_sync",
+                "同步数据格式不受支持。",
+            ));
+        }
+        validate_sync_board(&envelope.board)
             .map_err(|error| AuthError::bad_request("invalid_sync", error))?;
-    }
-    let (envelope, text) = sync_envelope(&session.user).map_err(AuthError::internal)?;
-    let payload_sha = sha256_hex(text.as_bytes());
-    let current_meta = session
-        .user
-        .sync
-        .lock()
-        .map(|sync| sync.clone())
-        .unwrap_or_default();
-    if current_meta.version > 0 && current_meta.last_sync_hash == payload_sha {
-        mark_workspace_synced(&session.user);
-        let snapshots = snapshot_count(&ctx, session.account.id).await;
-        return Ok(Json(json!({
-            "sync": sync_view(&session.user, &session.account, snapshots),
-        }))
-        .into_response());
-    }
-    let compressed = gzip(text.as_bytes()).map_err(AuthError::internal)?;
-    let board_key = session.user.board_key.clone();
-    let board_json = {
-        let board = session
-            .user
-            .state
-            .board
-            .lock()
-            .map_err(|_| AuthError::internal("看板锁定失败。"))?;
-        serde_json::to_string(&*board)
-            .map_err(|error| AuthError::internal(format!("看板序列化失败：{error}")))?
+        parse_sync_files(&envelope.files)
+            .map_err(|error| AuthError::bad_request("invalid_sync", error))?;
+        (envelope.board, files_for_storage(&envelope.files))
+    } else {
+        let files = read_user_files(&session.user);
+        parse_sync_files(&files).map_err(|error| AuthError::bad_request("invalid_sync", error))?;
+        (current_board.clone(), files)
     };
-    let mut files = envelope
-        .files
-        .iter()
-        .map(|(name, content)| (name.clone(), content.clone()))
-        .collect::<Vec<_>>();
-    files.sort_by(|left, right| left.0.cmp(&right.0));
-    let save_store = store.clone();
-    let payload_sha_for_store = payload_sha.clone();
-    let payload_bytes = text.len();
-    let outcome = tokio::task::spawn_blocking(move || {
-        save_store.save_sync(
+    let board_key = session.user.board_key.clone();
+    let pool = store.pool();
+    let saved = tokio::task::spawn_blocking(move || {
+        sip_sync::save_sync_merged(
+            &pool,
             user_id,
             &board_key,
-            &board_json,
+            &current_board,
+            &incoming_board,
             &files,
             req.base_version,
             req.force,
-            &compressed,
-            payload_bytes,
-            &payload_sha_for_store,
+            None,
             SYNC_KEEP_VERSIONS,
         )
     })
     .await
     .map_err(|error| AuthError::internal(error.to_string()))?
-    .map_err(AuthError::internal)?;
-    let saved_version = match outcome {
-        SaveSyncOutcome::Saved(version) => version,
-        SaveSyncOutcome::Conflict(current) => {
-            return Err(AuthError::conflict(
-                "version_conflict",
-                format!("服务端已更新到版本 {current}，请确认后再覆盖。"),
-            ));
+    .map_err(|error| match error {
+        sip_sync::SyncSaveError::Conflict(current) => AuthError::conflict(
+            "version_conflict",
+            format!("服务端已更新到版本 {current}，请确认后再覆盖。"),
+        ),
+        sip_sync::SyncSaveError::SipConflict(conflict) => {
+            AuthError::sip_snapshot_conflict(&conflict)
         }
-    };
-    if let Ok(mut sync) = session.user.sync.lock() {
-        sync.version = saved_version;
-        sync.synced_at = Some(chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string());
-        sync.last_sync_hash = payload_sha;
-    }
-    mark_workspace_synced(&session.user);
+        sip_sync::SyncSaveError::Invalid(message) => {
+            eprintln!(
+                "FundDesk 同步写入失败：{}",
+                sip_worker::sanitize_log_text(&message)
+            );
+            AuthError::internal("同步保存失败，请稍后重试。")
+        }
+    })?;
+    apply_saved_sync(&ctx, &session.user, &saved).await?;
     let account = store
         .account_by_id(user_id)
         .map_err(AuthError::internal)?
         .ok_or_else(|| AuthError::internal("账号读取失败。"))?;
     let snapshots = snapshot_count(&ctx, account.id).await;
+    let etag = sync_board_etag(saved.version, saved.sip_revision);
+    let response_board = funddesk_core::sync::sync_payload(&saved.board);
+    let response_files = saved.files.clone();
     Ok(Json(json!({
         "sync": sync_view(&session.user, &account, snapshots),
+        "board": response_board,
+        "files": response_files,
+        "etag": etag,
+        "sipRevision": saved.sip_revision,
     }))
     .into_response())
 }
@@ -2873,7 +3353,7 @@ async fn sync_download(
     require_request(&ctx, &headers)?;
     let session = ctx.auth_user(&headers).await?;
     let _sync_guard = session.user.sync_lock.lock().await;
-    let Some(_user_id) = session.user.user_id else {
+    let Some(user_id) = session.user.user_id else {
         return Err(AuthError::bad_request(
             "sync_unavailable",
             "当前会话不支持账号同步。",
@@ -2902,19 +3382,169 @@ async fn sync_download(
         .collect::<HashMap<_, _>>();
     let board: Board = serde_json::from_str(&board_json)
         .map_err(|_| AuthError::internal("服务端看板格式无效。"))?;
+    let (projections, revision) = load_account_sip_projections(&ctx, user_id).await?;
+    let board = sip_sync::apply_sip_projections(&board, &projections);
     let envelope = SyncEnvelope {
         format: "funddesk-sync-v1".to_string(),
         board,
         files,
+        sip: None,
     };
     apply_sync_envelope(&session.user, &envelope).map_err(AuthError::internal)?;
+    session.user.sip_revision.store(revision, Ordering::Relaxed);
     mark_workspace_synced(&session.user);
+    let current_board = session
+        .user
+        .state
+        .board
+        .lock()
+        .map_err(|_| AuthError::internal("看板锁定失败。"))?
+        .clone();
+    let board_json = cloud_board_json(&session.user.state, &current_board)
+        .await
+        .map_err(AuthError::internal)?;
     let snapshots = snapshot_count(&ctx, session.account.id).await;
     Ok(Json(json!({
-        "board": web_board_json(&session.user.state).map_err(AuthError::internal)?,
+        "board": board_json,
         "sync": sync_view(&session.user, &session.account, snapshots),
     }))
     .into_response())
+}
+
+pub(crate) fn sync_board_etag(version: u64, sip_revision: u64) -> String {
+    format!("\"{version}-{sip_revision}\"")
+}
+
+fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .any(|item| item == "*" || item == etag || item.strip_prefix("W/") == Some(etag))
+        })
+}
+
+fn attach_sync_board_headers(
+    response: &mut Response,
+    etag: &str,
+    version: u64,
+    sip_revision: u64,
+    user_id: u64,
+) {
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(etag) {
+        headers.insert(header::ETAG, value);
+    }
+    if let Ok(value) = HeaderValue::from_str(&version.to_string()) {
+        headers.insert("x-board-version", value);
+    }
+    if let Ok(value) = HeaderValue::from_str(&sip_revision.to_string()) {
+        headers.insert("x-sip-revision", value);
+    }
+    if let Ok(value) = HeaderValue::from_str(&user_id.to_string()) {
+        headers.insert("x-user-id", value);
+    }
+}
+
+/// PC 每日自动同步与只读工作区使用的纯只读接口。
+///
+/// 只读取账号已保存的云端快照并叠加 SIP 投影，不修改会话 dirty 状态，
+/// 也不覆盖服务器内存中的工作区缓存；带 If-None-Match 时无变化直接返回 304。
+async fn sync_cloud_board(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+) -> Result<Response, AuthError> {
+    let session = ctx.auth_user(&headers).await?;
+    let Some(user_id) = session.user.user_id else {
+        return Err(AuthError::bad_request(
+            "sync_unavailable",
+            "当前会话不支持账号同步。",
+        ));
+    };
+    if let Err(wait) = ctx.allow_with_wait(
+        &format!("sync-cloud-board:{user_id}"),
+        60,
+        Duration::from_secs(3600),
+    ) {
+        return Err(AuthError::rate_limited_after(wait));
+    }
+    let _sync_guard = session.user.sync_lock.lock().await;
+    let store = require_store(&ctx)?;
+    let account = store
+        .account_by_id(user_id)
+        .map_err(AuthError::internal)?
+        .ok_or_else(|| AuthError::internal("账号读取失败。"))?;
+    let pool = store.pool();
+    let sip_revision = tokio::task::spawn_blocking(move || {
+        sip_repo::SipRepository::new(pool).projection_revision(user_id)
+    })
+    .await
+    .map_err(|error| AuthError::internal(error.to_string()))?
+    .map_err(|error| AuthError::internal(format!("定投投影版本读取失败：{error}")))?;
+    let etag = sync_board_etag(account.board_version, sip_revision);
+    if if_none_match_matches(&headers, &etag) {
+        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        attach_sync_board_headers(
+            &mut response,
+            &etag,
+            account.board_version,
+            sip_revision,
+            user_id,
+        );
+        return Ok(response);
+    }
+    if account.board_version == 0 {
+        return Err(AuthError::not_found(
+            "not_synced",
+            "尚未同步过，当前没有可恢复的服务端版本。",
+        ));
+    }
+    let store = require_store(&ctx)?;
+    let board_key = session.user.board_key.clone();
+    let board_key_for_load = board_key.clone();
+    let board_json = tokio::task::spawn_blocking(move || store.load_board(&board_key_for_load))
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?
+        .map_err(AuthError::internal)?
+        .ok_or_else(|| AuthError::not_found("not_synced", "服务端没有已同步的看板。"))?;
+    let store = require_store(&ctx)?;
+    let board_key_for_files = board_key.clone();
+    let files = tokio::task::spawn_blocking(move || store.load_files(&board_key_for_files))
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?
+        .map_err(AuthError::internal)?
+        .into_iter()
+        .filter(|(name, _)| USER_FILES.contains(&name.as_str()))
+        .collect::<HashMap<_, _>>();
+    let board: Board = serde_json::from_str(&board_json)
+        .map_err(|_| AuthError::internal("服务端看板格式无效。"))?;
+    let (projections, _) = load_account_sip_projections(&ctx, user_id).await?;
+    let merged = sip_sync::apply_sip_projections(&board, &projections);
+    let payload = funddesk_core::sync::sync_payload(&merged);
+    let snapshots = snapshot_count(&ctx, account.id).await;
+    let sync = sync_view(&session.user, &account, snapshots);
+    let body = json!({
+        "format": "funddesk-sync-v1",
+        "version": account.board_version,
+        "sipRevision": sip_revision,
+        "etag": etag,
+        "userId": user_id,
+        "board": payload,
+        "files": files,
+        "sync": sync,
+    });
+    let mut response = Json(body).into_response();
+    attach_sync_board_headers(
+        &mut response,
+        &etag,
+        account.board_version,
+        sip_revision,
+        user_id,
+    );
+    Ok(response)
 }
 
 async fn internal_metrics(
@@ -3366,10 +3996,12 @@ async fn admin_delete_account(
     let actor = require_internal(&ctx, &headers)?;
     let store = require_store(&ctx)?;
     let user_id = req.user_id;
-    let board_key = tokio::task::spawn_blocking(move || store.delete_account(user_id))
-        .await
-        .map_err(|error| AuthError::internal(error.to_string()))?
-        .map_err(AuthError::internal)?;
+    let actor_for_delete = actor.clone();
+    let board_key =
+        tokio::task::spawn_blocking(move || store.delete_account(user_id, &actor_for_delete))
+            .await
+            .map_err(|error| AuthError::internal(error.to_string()))?
+            .map_err(AuthError::internal)?;
     if let Some(board_key) = &board_key {
         let _ = std::fs::remove_dir_all(
             ctx.data_root
@@ -3446,6 +4078,99 @@ fn default_invite_limit() -> u32 {
 #[serde(rename_all = "camelCase")]
 struct AdminRegistrationModeReq {
     mode: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AdminSipRolloutReq {
+    mode: sip_rollout::SipEntryMode,
+    internal_account_ids: Vec<u64>,
+}
+
+fn sip_rollout_admin_view(build_enabled: bool, policy: &sip_rollout::SipRolloutPolicy) -> Value {
+    let effective_mode = if build_enabled {
+        policy.mode
+    } else {
+        sip_rollout::SipEntryMode::Off
+    };
+    json!({
+        "buildEnabled": build_enabled,
+        "mode": policy.mode.as_str(),
+        "effectiveMode": effective_mode.as_str(),
+        "internalAccountIds": policy.internal_account_ids.iter().copied().collect::<Vec<_>>(),
+        "internalAccountCount": policy.internal_account_ids.len(),
+    })
+}
+
+async fn admin_sip_rollout(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+) -> Result<Response, AuthError> {
+    require_internal(&ctx, &headers)?;
+    let store = require_store(&ctx)?;
+    let fallback = ctx.config.sip_rollout_policy.clone();
+    let policy = tokio::task::spawn_blocking(move || sip_rollout::load_policy(&store, &fallback))
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?
+        .map_err(AuthError::internal)?;
+    Ok(Json(sip_rollout_admin_view(
+        ctx.config.sip_entry_build_enabled,
+        &policy,
+    ))
+    .into_response())
+}
+
+async fn admin_set_sip_rollout(
+    State(ctx): State<Arc<Ctx>>,
+    headers: HeaderMap,
+    Json(req): Json<AdminSipRolloutReq>,
+) -> Result<Response, AuthError> {
+    let actor = require_internal(&ctx, &headers)?;
+    let store = require_store(&ctx)?;
+    let policy = sip_rollout::SipRolloutPolicy::new(req.mode, req.internal_account_ids)
+        .map_err(|message| AuthError::bad_request("sip_invalid_rollout_policy", message))?;
+    if policy.mode == sip_rollout::SipEntryMode::Internal && !ctx.config.sip_entry_build_enabled {
+        return Err(AuthError::conflict(
+            "sip_entry_build_disabled",
+            "当前服务构建未包含定投新入口，不能切换到 internal。",
+        ));
+    }
+    let fallback = ctx.config.sip_rollout_policy.clone();
+    let previous_policy = {
+        let store = store.clone();
+        tokio::task::spawn_blocking(move || sip_rollout::load_policy(&store, &fallback))
+            .await
+            .map_err(|error| AuthError::internal(error.to_string()))?
+            .map_err(AuthError::internal)?
+    };
+    let previous_mode = previous_policy.mode;
+    let encoded = policy.to_storage_json();
+    let actor_for_store = actor.clone();
+    {
+        let store = store.clone();
+        tokio::task::spawn_blocking(move || {
+            store.set_setting(
+                sip_rollout::SIP_ROLLOUT_POLICY_SETTING,
+                &encoded,
+                &actor_for_store,
+            )
+        })
+        .await
+        .map_err(|error| AuthError::internal(error.to_string()))?
+        .map_err(AuthError::internal)?;
+    }
+    let detail = format!(
+        "{} → {}，内部账号 {} 个",
+        previous_mode.as_str(),
+        policy.mode.as_str(),
+        policy.internal_account_ids.len()
+    );
+    store.audit(&actor, "修改定投灰度", "sip_rollout", &detail, "");
+    Ok(Json(sip_rollout_admin_view(
+        ctx.config.sip_entry_build_enabled,
+        &policy,
+    ))
+    .into_response())
 }
 
 async fn admin_registration_mode(
@@ -3975,6 +4700,149 @@ async fn metrics_loop(ctx: Arc<Ctx>) {
     }
 }
 
+// 云端同步数据只保存持仓，不带本地净值缓存。新账号首次同步时云端看板可能
+// 没有 snapshots，管理后台会把它统计成“待估值”。这里定时用公开净值源给
+// 缺失 history 的持仓补一份云端快照，不改持仓、不改同步版本。
+const NAV_BACKFILL_INTERVAL: Duration = Duration::from_secs(300);
+
+fn board_missing_nav_funds(board: &Board) -> Vec<Fund> {
+    board
+        .holdings
+        .iter()
+        .filter(|holding| {
+            board
+                .snapshots
+                .get(holding.id())
+                .is_none_or(|snapshot| snapshot.history.is_empty())
+        })
+        .map(|holding| holding.fund.clone())
+        .collect()
+}
+
+fn apply_nav_history(board: &mut Board, code: &str, navs: &[Nav]) -> bool {
+    if navs.is_empty() {
+        return false;
+    }
+    board
+        .snapshots
+        .entry(code.to_string())
+        .or_default()
+        .merge_history(navs);
+    true
+}
+
+async fn backfill_board_navs(ctx: &Ctx, board: &mut Board) -> usize {
+    let missing = board_missing_nav_funds(board);
+    if missing.is_empty() {
+        return 0;
+    }
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
+    let mut tasks = tokio::task::JoinSet::new();
+    for fund in missing {
+        let quotes = ctx.quotes.clone();
+        let semaphore = semaphore.clone();
+        tasks.spawn(async move {
+            let _permit = semaphore.acquire_owned().await.ok();
+            let navs = quotes.nav_history(&fund, false).await;
+            (fund.code, navs)
+        });
+    }
+    let mut filled = 0;
+    while let Some(result) = tasks.join_next().await {
+        if let Ok((code, Some(navs))) = result {
+            if apply_nav_history(board, &code, &navs) {
+                filled += 1;
+            }
+        }
+    }
+    filled
+}
+
+async fn nav_backfill_loop(ctx: Arc<Ctx>) {
+    let mut ticker = tokio::time::interval(NAV_BACKFILL_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        ticker.tick().await;
+        let Some(store) = ctx.store.clone() else {
+            continue;
+        };
+        let rows = match tokio::task::spawn_blocking(move || store.holding_boards()).await {
+            Ok(Ok(rows)) => rows,
+            _ => continue,
+        };
+        let mut boards = 0usize;
+        let mut filled = 0usize;
+        for row in rows {
+            let Ok(parsed) = serde_json::from_str::<Value>(&row.board_json) else {
+                continue;
+            };
+            let wrapped = parsed.get("board").cloned().unwrap_or(parsed);
+            let Ok(mut board) = serde_json::from_value::<Board>(wrapped) else {
+                continue;
+            };
+            if board.holdings.is_empty() {
+                continue;
+            }
+            let count = backfill_board_navs(&ctx, &mut board).await;
+            if count == 0 {
+                continue;
+            }
+            let Ok(serialized) = serde_json::to_string(&board) else {
+                continue;
+            };
+            let expected = row.board_json.clone();
+            let hash = row.board_key.clone();
+            let Some(store) = ctx.store.clone() else {
+                continue;
+            };
+            let saved = tokio::task::spawn_blocking(move || {
+                store.save_board_if_unchanged(&hash, &expected, &serialized)
+            })
+            .await;
+            if !matches!(saved, Ok(Ok(true))) {
+                continue;
+            }
+            // 该账号当前有驻留内存的会话时，把补到的快照同步进内存看板，
+            // 免得下次同步合并用内存里的空快照把刚补好的云端数据覆盖掉。
+            let target = ctx.users.lock().ok().and_then(|users| {
+                users
+                    .values()
+                    .find(|user| user.board_key == row.board_key)
+                    .cloned()
+            });
+            if let Some(user) = target {
+                if let Ok(mut memory) = user.state.board.lock() {
+                    let codes: Vec<String> = memory
+                        .holdings
+                        .iter()
+                        .map(|holding| holding.id().to_string())
+                        .filter(|code| {
+                            memory
+                                .snapshots
+                                .get(code)
+                                .is_none_or(|snapshot| snapshot.history.is_empty())
+                        })
+                        .collect();
+                    for code in codes {
+                        if let Some(navs) = board
+                            .snapshots
+                            .get(&code)
+                            .map(|snapshot| snapshot.history.clone())
+                        {
+                            apply_nav_history(&mut memory, &code, &navs);
+                        }
+                    }
+                }
+            }
+            boards += 1;
+            filled += count;
+        }
+        if filled > 0 {
+            eprintln!("云端净值回填：{boards} 个看板补全 {filled} 只基金");
+        }
+    }
+}
+
 async fn background(ctx: Arc<Ctx>) {
     let mut ticker = tokio::time::interval(Duration::from_secs(15));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -4221,6 +5089,10 @@ async fn dispatch(ctx: &Ctx, user: &WebUser, cmd: &str, args: Value) -> Result<V
             let args: CodeArgs = parse(args)?;
             to_value(service::fund_disclosure(state, &args.code).await?)
         }
+        "fund_fee_rate" => {
+            let args: CodeArgs = parse(args)?;
+            to_value(service::fund_fee_rate(state, &args.code).await?)
+        }
         "stock_history" => {
             let args: StockArgs = parse(args)?;
             to_value(
@@ -4260,11 +5132,6 @@ async fn dispatch(ctx: &Ctx, user: &WebUser, cmd: &str, args: Value) -> Result<V
         "import_holdings" => {
             let args: ImportArgs = parse(args)?;
             to_value(service::import_holdings(state, args.rows, args.overwrite).await?)
-        }
-        "restore_points" => to_value(restore_points(state)?),
-        "restore_restore_point" => {
-            let args: IdArgs = parse(args)?;
-            restore_restore_point(state, &args.id)
         }
         "restore_board_backup" => {
             let args: TextArgs = parse(args)?;
@@ -4343,7 +5210,6 @@ fn is_mutating(cmd: &str) -> bool {
             | "set_groups"
             | "move_detail_tab"
             | "import_holdings"
-            | "restore_restore_point"
             | "restore_board_backup"
             | "add_futures"
             | "remove_futures"
@@ -4432,86 +5298,6 @@ async fn refresh_indices(ctx: &Ctx) {
     ctx.index_quotes.lock().unwrap().record(quotes);
 }
 
-fn restore_points(state: &AppState) -> Result<Vec<RestorePointView>, String> {
-    let directory = state.storage.restore_directory();
-    let entries = match std::fs::read_dir(&directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("读取恢复点失败：{error}")),
-    };
-    let mut points = entries
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            entry
-                .path()
-                .extension()
-                .is_some_and(|value| value == "json")
-        })
-        .filter_map(|entry| {
-            let id = entry.file_name().to_string_lossy().to_string();
-            let board = funddesk_core::backup::restore_point_for(&entry.path()).ok()?;
-            if !funddesk_core::backup::board_has_data(&board) {
-                return None;
-            }
-            let created_at = id
-                .split_once('.')
-                .and_then(|(seconds, _)| seconds.parse::<f64>().ok())
-                .and_then(|seconds| {
-                    chrono::DateTime::from_timestamp(seconds as i64, 0).map(|value| {
-                        value
-                            .with_timezone(&chrono::Local)
-                            .format("%Y-%m-%d %H:%M:%S")
-                            .to_string()
-                    })
-                })
-                .unwrap_or_else(|| "时间未知".to_string());
-            Some(RestorePointView {
-                id,
-                created_at,
-                funds: board.holdings.len(),
-            })
-        })
-        .collect::<Vec<_>>();
-    points.sort_by(|left, right| right.id.cmp(&left.id));
-    points.truncate(50);
-    Ok(points)
-}
-
-fn restore_restore_point(state: &AppState, id: &str) -> Result<Value, String> {
-    if id.contains('/') || id.contains('\\') || !id.ends_with(".json") {
-        return Err("恢复点标识无效。".to_string());
-    }
-    if !service::try_begin_refresh(state, false) {
-        return Err("基金数据正在刷新，请稍后重试。".to_string());
-    }
-    let path = state.storage.restore_directory().join(id);
-    let restored = match funddesk_core::backup::restore_point_for(&path) {
-        Ok(restored) => restored,
-        Err(error) => {
-            service::finish_refresh(state, false);
-            return Err(error.to_string());
-        }
-    };
-    if restored.holdings.len() > MAX_HOLDINGS {
-        service::finish_refresh(state, false);
-        return Err(format!(
-            "恢复点有 {} 只基金，超过每账号 {MAX_HOLDINGS} 只上限",
-            restored.holdings.len()
-        ));
-    }
-    let result = {
-        let mut current = state.board.lock().unwrap();
-        funddesk_core::backup::restore_board(&state.storage, &restored, &current)
-            .map(|_| {
-                *current = restored;
-            })
-            .map_err(|error| error.to_string())
-    };
-    service::finish_refresh(state, false);
-    result?;
-    to_value(service::bootstrap(state).board)
-}
-
 fn restore_board_backup(state: &AppState, text: &str) -> Result<Value, String> {
     if text.len() as u64 > 64 * 1024 * 1024 {
         return Err("完整备份超过 64 MB。".to_string());
@@ -4529,12 +5315,16 @@ fn restore_board_backup(state: &AppState, text: &str) -> Result<Value, String> {
     let result = {
         let mut current = state.board.lock().unwrap();
         let restored = backup.restored_board(&current);
-        funddesk_core::backup::restore_board(&state.storage, &restored, &current).map(|_| {
-            *current = restored;
-        })
+        state
+            .storage
+            .save(&restored)
+            .map(|_| {
+                *current = restored;
+            })
+            .map_err(|error| error.to_string())
     };
     service::finish_refresh(state, false);
-    result.map_err(|error| error.to_string())?;
+    result?;
     to_value(service::bootstrap(state).board)
 }
 
@@ -4618,6 +5408,12 @@ fn web_board_json(state: &AppState) -> Result<Value, String> {
     Ok(value)
 }
 
+async fn cloud_board_json(state: &AppState, board: &Board) -> Result<Value, String> {
+    let mut value = to_value(service::cloud_board_view(state, board).await)?;
+    redact_data_dir(&mut value);
+    Ok(value)
+}
+
 fn default_web_dir() -> PathBuf {
     if let Some(home) = std::env::var_os("HOME") {
         return PathBuf::from(home)
@@ -4657,12 +5453,14 @@ fn random_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        admin_fund_holdings, apply_sync_envelope, gunzip, gzip, marker_path, read_unsynced_board,
-        redact_data_dir, sync_envelope, workspace_base_version, workspace_is_unsynced,
-        AdminHolding, AdminHoldingUser, AuthError, RefreshMetrics, SyncEnvelope, WebUser,
+        admin_fund_holdings, apply_nav_history, apply_sync_envelope, board_missing_nav_funds,
+        gunzip, gzip, if_none_match_matches, marker_path, read_unsynced_board, redact_data_dir,
+        snapshot_preview_view, sync_board_etag, sync_envelope, workspace_base_version,
+        workspace_is_unsynced, AdminHolding, AdminHoldingUser, AuthError, RefreshMetrics,
+        SyncEnvelope, WebUser,
     };
-    use axum::http::StatusCode;
-    use funddesk_core::model::{Board, Fund, Holding};
+    use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+    use funddesk_core::model::{Board, Fund, Holding, Nav, Snapshot};
     use funddesk_core::provider::MarketClient;
     use funddesk_core::sources::Sources;
     use rust_decimal::Decimal;
@@ -4707,6 +5505,75 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_preview_lists_holdings_and_futures() {
+        let payload = serde_json::to_vec(&json!({
+            "format": "funddesk-sync-v1",
+            "board": {
+                "holdings": [
+                    {
+                        "fund": {
+                            "code": "005693",
+                            "name": "广发中证军工ETF联接C",
+                            "kind": "指数型",
+                            "initials": "GFZZJG",
+                            "pinyin": "guangfa"
+                        },
+                        "shares": "10000.00",
+                        "costPerShare": "0.9500",
+                        "groups": ["macd"]
+                    },
+                    {
+                        "fund": {
+                            "code": "000001",
+                            "name": "华夏成长",
+                            "kind": "",
+                            "initials": "",
+                            "pinyin": ""
+                        }
+                    }
+                ]
+            },
+            "files": {
+                "futures-watchlist.json": "[{\"symbol\":\"S\",\"title\":\"美国大豆\"},{\"symbol\":\"C\",\"title\":\"美国玉米\"}]",
+                "futures-hidden.json": "[\"OIL\",\"XAU\"]",
+                "futures-order.json": "[\"VX\",\"CHA50CFD\",\"CL\",\"GC\",\"SI\",\"HG\",\"CAD\",\"ES\",\"YM\",\"S\",\"C\"]"
+            }
+        }))
+        .unwrap();
+        let compressed = gzip(&payload).unwrap();
+        let preview =
+            snapshot_preview_view(&compressed, 6, 123, "2026-12-13 02:07:30".to_string()).unwrap();
+        assert_eq!(preview.version, 6);
+        assert_eq!(preview.bytes, 123);
+        assert_eq!(preview.created_at, "2026-12-13 02:07:30");
+        assert_eq!(preview.funds, 2);
+        assert_eq!(preview.holding_funds, 1);
+        assert_eq!(preview.items[0].code, "005693");
+        assert_eq!(preview.items[0].shares.as_deref(), Some("10000.00"));
+        assert_eq!(preview.items[0].cost_per_share.as_deref(), Some("0.9500"));
+        assert_eq!(
+            preview.items[0].groups,
+            vec![funddesk_core::model::FundGroup::Macd]
+        );
+        assert!(preview.items[1].shares.is_none());
+        assert_eq!(preview.futures.len(), 11);
+        assert_eq!(
+            preview
+                .futures
+                .iter()
+                .map(|item| item.symbol.as_str())
+                .collect::<Vec<_>>(),
+            vec!["VX", "CHA50CFD", "CL", "GC", "SI", "HG", "CAD", "ES", "YM", "S", "C"]
+        );
+        assert_eq!(preview.futures[0].title, "VIX 恐慌指数期货");
+        assert_eq!(preview.futures[9].title, "美国大豆");
+        assert!(!preview
+            .futures
+            .iter()
+            .any(|item| item.symbol == "OIL" || item.symbol == "XAU"));
+    }
+
+    #[test]
     fn sync_snapshot_rejects_invalid_gzip() {
         assert!(gunzip(b"not-gzip").is_err());
     }
@@ -4724,6 +5591,62 @@ mod tests {
             cost_per_share: None,
             groups: None,
         }
+    }
+
+    fn test_nav(day: &str, value: i64) -> Nav {
+        Nav {
+            day: day.to_string(),
+            value: Decimal::new(value, 2),
+            rate: None,
+            annualized_rate: None,
+            cumulative_value: None,
+            source: "天天基金".to_string(),
+        }
+    }
+
+    #[test]
+    fn missing_nav_funds_only_lists_holdings_without_history() {
+        let mut snapshot = Snapshot::default();
+        snapshot.merge_history(&[test_nav("2026-12-18", 123)]);
+        let board = Board {
+            holdings: vec![
+                test_holding("502048", "易方达上证50指数(LOF)A"),
+                test_holding("110019", "易方达深证100ETF联接A"),
+            ],
+            snapshots: HashMap::from([("502048".to_string(), snapshot)]),
+            ..Board::default()
+        };
+        let missing = board_missing_nav_funds(&board);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].code, "110019");
+    }
+
+    #[test]
+    fn apply_nav_history_fills_empty_snapshot_and_dedupes_days() {
+        let mut board = Board {
+            holdings: vec![test_holding("110019", "易方达深证100ETF联接A")],
+            ..Board::default()
+        };
+        assert!(!apply_nav_history(&mut board, "110019", &[]));
+        assert!(apply_nav_history(
+            &mut board,
+            "110019",
+            &[test_nav("2026-12-17", 130), test_nav("2026-12-18", 135)]
+        ));
+        let snapshot = board.snapshots.get("110019").unwrap();
+        assert_eq!(snapshot.history.len(), 2);
+        assert_eq!(snapshot.nav().unwrap().day, "2026-12-18");
+        assert_eq!(snapshot.nav().unwrap().value, Decimal::new(135, 2));
+        // 重复回填同一天只更新当天记录，不累加
+        assert!(apply_nav_history(
+            &mut board,
+            "110019",
+            &[test_nav("2026-12-18", 136)]
+        ));
+        let snapshot = board.snapshots.get("110019").unwrap();
+        assert_eq!(snapshot.history.len(), 2);
+        assert_eq!(snapshot.nav().unwrap().value, Decimal::new(136, 2));
+        assert!(board_missing_nav_funds(&board).is_empty());
     }
 
     fn test_user(directory: std::path::PathBuf, board: Board) -> WebUser {
@@ -4754,6 +5677,7 @@ mod tests {
             last_cache_hash: Mutex::new(None),
             last_db_hash: Mutex::new(None),
             sync: Mutex::default(),
+            sip_revision: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -4783,6 +5707,7 @@ mod tests {
                 ..Board::default()
             },
             files: HashMap::new(),
+            sip: None,
         };
 
         apply_sync_envelope(&user, &incoming).unwrap();
@@ -4861,6 +5786,23 @@ mod tests {
         assert!(read_unsynced_board(&directory).is_none());
         assert_eq!(workspace_base_version(&directory), Some(3));
         std::fs::remove_dir_all(&directory).ok();
+    }
+
+    #[test]
+    fn sync_board_etag_and_if_none_match() {
+        let etag = sync_board_etag(7, 3);
+        assert_eq!(etag, "\"7-3\"");
+        let mut headers = HeaderMap::new();
+        assert!(!if_none_match_matches(&headers, &etag));
+        headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"7-3\""));
+        assert!(if_none_match_matches(&headers, &etag));
+        headers.insert(
+            header::IF_NONE_MATCH,
+            HeaderValue::from_static("W/\"7-3\", \"9-1\""),
+        );
+        assert!(if_none_match_matches(&headers, &etag));
+        headers.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"7-2\""));
+        assert!(!if_none_match_matches(&headers, &etag));
     }
 
     #[test]

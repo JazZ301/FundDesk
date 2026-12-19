@@ -1,5 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import loadMobileRoot from "@mobile-root";
 import ErrorBoundary from "./ErrorBoundary";
 import { describeError, installGlobalErrorLogging, reportFrontendError } from "./errorLog";
 import { bootstrapMobileTheme } from "./mobile/theme";
@@ -18,8 +19,9 @@ async function start() {
     if (desktopPortrait) {
       document.documentElement.dataset.desktopPortrait = "1";
     }
+    installPreloadRecovery();
     bootstrapMobileTheme();
-    const { default: MobileRoot } = await import("./mobile/MobileRoot");
+    const { default: MobileRoot } = await loadMobileRoot();
     root.render(
       <React.StrictMode>
         <ErrorBoundary>
@@ -44,28 +46,44 @@ async function start() {
 async function warmShellCache() {
   if (!("serviceWorker" in navigator)) return;
   try {
+    // 入口、样式与图标由 sw.js 安装时预缓存，其余分包在首次打开时按需缓存，
+    // 这里只注册 Service Worker，不再每次启动重复拉取并写入全部资源。
     await navigator.serviceWorker.register("/sw.js");
-    await navigator.serviceWorker.ready;
-    const cache = await caches.open("funddesk-shell-v9");
-    const assets = new Set<string>([
-      "/",
-      "/icons/icon-180.png",
-      "/icons/icon-192.png",
-      "/icons/icon-512.png"
-    ]);
-    for (const entry of performance.getEntriesByType("resource")) {
-      const url = entry.name;
-      if (
-        url.startsWith(window.location.origin) &&
-        /\.(js|css|png|jpe?g|svg|woff2?)$/.test(url)
-      ) {
-        assets.add(url);
-      }
-    }
-    await Promise.allSettled([...assets].map((url) => cache.add(url)));
   } catch {
     // 离线能力不影响正常使用。
   }
+}
+
+// 新版本发布后，缓存的旧页面壳可能引用已被替换的分包；动态分包加载失败时让 SW
+// 强制刷新一次页面壳并自动重载，避免用户停留在报错页。
+function installPreloadRecovery() {
+  window.addEventListener("vite:preloadError", (event) => {
+    event.preventDefault();
+    const key = "funddesk.preload-reload.v1";
+    try {
+      if (sessionStorage.getItem(key)) return;
+      sessionStorage.setItem(key, "1");
+    } catch {
+      return;
+    }
+    const reload = () => window.location.reload();
+    const controller = "serviceWorker" in navigator ? navigator.serviceWorker.controller : null;
+    if (!controller) {
+      reload();
+      return;
+    }
+    const channel = new MessageChannel();
+    channel.port1.onmessage = reload;
+    controller.postMessage({ type: "refresh-shell" }, [channel.port2]);
+    window.setTimeout(reload, 1200);
+  });
+  window.setTimeout(() => {
+    try {
+      sessionStorage.removeItem("funddesk.preload-reload.v1");
+    } catch {
+      // 忽略存储不可用。
+    }
+  }, 5000);
 }
 
 void start().catch((error) => {

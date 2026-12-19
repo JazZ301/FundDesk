@@ -1,25 +1,40 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, authApi, type AuthPayload, type SyncStatus } from "../api";
 import { AuthContext } from "./auth";
-import { clearAllMobileCaches } from "./cache";
+import { clearAllMobileCaches, readStoredSession, writeStoredSession } from "./cache";
+import { clearSipCache } from "./sipCache";
 import MobileApp from "./MobileApp";
 import AuthScreen from "./screens/AuthScreen";
 import ChangePasswordScreen from "./screens/ChangePasswordScreen";
 import { Icon, Page, Spinner } from "./ui";
 
 export default function AuthGate() {
-  const [payload, setPayload] = useState<AuthPayload | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [initialSession] = useState<AuthPayload | null>(() => readStoredSession());
+  const [payload, setPayload] = useState<AuthPayload | null>(initialSession);
+  const [loading, setLoading] = useState(!initialSession);
   const [error, setError] = useState("");
   const [syncBusy, setSyncBusy] = useState(false);
   const [offline, setOffline] = useState(() =>
     typeof navigator !== "undefined" ? !navigator.onLine : false
   );
+  const previousUserId = useRef<number | null>(initialSession?.user.id ?? null);
 
   const accept = useCallback((next: AuthPayload) => {
     setPayload(next);
     setError("");
   }, []);
+
+  useEffect(() => {
+    const currentUserId = payload?.user.id ?? null;
+    if (previousUserId.current && previousUserId.current !== currentUserId) {
+      clearSipCache(previousUserId.current);
+    }
+    previousUserId.current = currentUserId;
+  }, [payload?.user.id]);
+
+  useEffect(() => {
+    if (payload) writeStoredSession(payload);
+  }, [payload]);
 
   const clearLocalAccountData = useCallback(() => {
     clearAllMobileCaches();

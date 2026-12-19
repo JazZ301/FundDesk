@@ -149,6 +149,10 @@ impl RedisClient {
         .await
         .is_some()
     }
+
+    pub async fn del(&self, key: &str) -> bool {
+        self.command(&[b"DEL", key.as_bytes()]).await.is_some()
+    }
 }
 
 async fn write_command(write: &mut OwnedWriteHalf, parts: &[&[u8]]) -> std::io::Result<()> {

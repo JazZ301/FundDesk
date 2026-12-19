@@ -19,6 +19,7 @@ import { defaultDetailTab } from "../../detailTab";
 import { useMobile } from "../context";
 import { clearReadCache, readCached } from "../readCache";
 import { MobileRedDetail } from "../redDetail";
+import { useSipOverview } from "../sipContext";
 import {
   ActionRow,
   AppBar,
@@ -114,6 +115,14 @@ function computeMacd(values: number[]) {
 
 export default function FundDetailScreen({ code }: { code: string }) {
   const { board, push, back, toast, updateBoard } = useMobile();
+  const sip = useSipOverview();
+  const canCreateSip = Boolean(
+    sip?.snapshot?.capability.entryEnabled
+    && sip.capabilityFresh
+    && !sip.offline
+    && !sip.error
+    && !sip.reauthRequired
+  );
   const row = board.rows.find((item) => item.code === code);
   const [detail, setDetail] = useState<FundDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -312,6 +321,20 @@ export default function FundDetailScreen({ code }: { code: string }) {
                 </Card>
               </div>
 
+              {canCreateSip && (
+                <Card
+                  className="m-sip-entry active m-sip-fund-entry"
+                  onClick={() => push({ kind: "sip-plan-new", fundCode: code })}
+                >
+                  <span className="m-sip-entry-icon"><Icon name="timer" size={20} /></span>
+                  <span className="m-sip-entry-copy">
+                    <b>开启全自动定投</b>
+                    <span>预填本基金，创建一次后由云端自动运行</span>
+                  </span>
+                  <Icon name="next" size={16} className="m-sip-entry-next" />
+                </Card>
+              )}
+
               <Card className="m-position-card">
                 <div className="m-position-head">
                   <div>
@@ -493,7 +516,8 @@ export default function FundDetailScreen({ code }: { code: string }) {
                     <div><span>累计净值</span><b>{detail.profile?.cumulativeNav?.toFixed(4) ?? "—"}</b></div>
                     <div><span>申购状态</span><b>{detail.profile?.subscription ?? "—"}</b></div>
                     <div><span>赎回状态</span><b>{detail.profile?.redemption ?? "—"}</b></div>
-                    <div><span>公布费率</span><b>{detail.profile?.originalFee ?? detail.profile?.purchaseFee ?? "—"}</b></div>
+                    <div><span>申购费率</span><b>{detail.profile?.purchaseFee ?? detail.profile?.originalFee ?? "—"}</b></div>
+                    <div><span>原费率</span><b>{detail.profile?.originalFee ?? "—"}</b></div>
                   </div>
                   {Boolean(detail.profile?.recent.length) && (
                     <>

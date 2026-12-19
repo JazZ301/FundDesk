@@ -171,7 +171,7 @@ export default function HoldingsDataImport({
       />
       <section className="settings-card holdings-transfer" aria-labelledby="board-backup-title">
         <h3 id="board-backup-title"><span className="settings-icon">{icon}</span>看板完整备份</h3>
-        <p className="hint">保存自选、持仓、分组、看板设置和基金快照。当前看板有数据时，恢复前会保存恢复点。</p>
+        <p className="hint">保存自选、持仓、分组、看板设置和基金快照。恢复会直接覆盖当前看板，建议先导出当前备份。</p>
         <div className="section-actions">
           <button type="button" className="ghost" disabled={busy} onClick={() => void run(async () => {
             if (await api.exportBoardBackup()) setNotice("完整备份已保存。");
@@ -187,6 +187,7 @@ export default function HoldingsDataImport({
             <strong>恢复预览</strong>
             <p>备份含 {boardBackup.funds} 只基金，将替换当前 {board.rows.length} 只基金及其持仓与分组。</p>
             <p>{boardBackup.includesSettings ? "覆盖看板设置" : "保留当前设置"} · {boardBackup.includesSnapshots ? "恢复基金快照" : "备份无基金快照"}</p>
+            <p className="hint">确认恢复会覆盖当前看板且无法撤销；如需保留当前数据，请先导出完整备份或同步到云端。</p>
             <div className="section-actions">
               <button type="button" className="ghost" disabled={busy} onClick={() => setBoardBackup(null)}>取消</button>
               <button type="button" className="primary" disabled={busy} onClick={() => void run(async () => {

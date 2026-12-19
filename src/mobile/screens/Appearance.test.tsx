@@ -1,8 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, type BoardView } from "../../api";
-import { MobileContext, type MobileContextValue } from "../context";
 import { MOBILE_THEME_STORAGE_KEY } from "../theme";
+import { MobileContext, type MobileContextValue } from "../context";
 import { AppearanceScreen } from "./DataPages";
 
 function boardView(theme: string, refreshInterval = 30): BoardView {
@@ -105,83 +105,58 @@ describe("AppearanceScreen", () => {
   });
 
   it("previews an explicit theme immediately and restores it when discarded", () => {
+    localStorage.setItem(MOBILE_THEME_STORAGE_KEY, "light");
     setSystemDark(true);
-    const { view } = renderAppearance(boardView("light"));
+    const { view } = renderAppearance(boardView("dark"));
 
     fireEvent.click(screen.getByRole("tab", { name: "白色" }));
     expect(document.documentElement.dataset.theme).toBe("light");
 
     fireEvent.click(screen.getByRole("tab", { name: "黑色" }));
     expect(document.documentElement.dataset.theme).toBe("dark");
-    expect(localStorage.getItem(MOBILE_THEME_STORAGE_KEY)).toBeNull();
+    expect(localStorage.getItem(MOBILE_THEME_STORAGE_KEY)).toBe("light");
 
     view.unmount();
     expect(document.documentElement.dataset.theme).toBe("light");
   });
 
-  it("saves an explicit theme and repairs an unsupported legacy interval", async () => {
-    const next = boardView("dark", 10);
-    vi.spyOn(api, "saveSettings").mockResolvedValue(next);
-    const { context, view } = renderAppearance(boardView("light", 15));
+  it("uses the locally stored theme instead of the account board theme", () => {
+    localStorage.setItem(MOBILE_THEME_STORAGE_KEY, "dark");
+    renderAppearance(boardView("light"));
+
+    expect(screen.getByRole("tab", { name: "黑色" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "白色" })).toHaveAttribute("aria-selected", "false");
+  });
+
+  it("saves the theme locally without updating the board or triggering sync", () => {
+    const saveSettings = vi.spyOn(api, "saveSettings");
+    const dirty = vi.fn();
+    window.addEventListener("funddesk:dirty", dirty);
+    const { context } = renderAppearance(boardView("light", 15));
 
     fireEvent.click(screen.getByRole("tab", { name: "黑色" }));
     fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
 
-    await waitFor(() => {
-      expect(api.saveSettings).toHaveBeenCalledWith("dark", 10);
-      expect(context.updateBoard).toHaveBeenCalledWith(next);
-    });
-    expect(context.back).toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(saveSettings).not.toHaveBeenCalled();
+    expect(dirty).not.toHaveBeenCalled();
+    expect(context.updateBoard).not.toHaveBeenCalled();
     expect(context.toast).toHaveBeenCalledWith("外观设置已保存");
+    expect(context.back).toHaveBeenCalled();
     expect(localStorage.getItem(MOBILE_THEME_STORAGE_KEY)).toBe("dark");
     expect(document.documentElement.dataset.theme).toBe("dark");
-
-    view.unmount();
-    expect(document.documentElement.dataset.theme).toBe("dark");
+    window.removeEventListener("funddesk:dirty", dirty);
   });
 
-  it("keeps the existing valid interval when saving a theme", async () => {
-    vi.spyOn(api, "saveSettings").mockResolvedValue(boardView("light", 60));
-    renderAppearance(boardView("dark", 60));
-
-    fireEvent.click(screen.getByRole("tab", { name: "白色" }));
-    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
-
-    await waitFor(() => {
-      expect(api.saveSettings).toHaveBeenCalledWith("light", 60);
-    });
-  });
-
-  it("does not persist a preview when saving fails", async () => {
-    vi.spyOn(api, "saveSettings").mockRejectedValue(new Error("offline"));
-    const { context, view } = renderAppearance(boardView("light"));
-
-    fireEvent.click(screen.getByRole("tab", { name: "黑色" }));
-    fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
-
-    await waitFor(() => {
-      expect(context.toast).toHaveBeenCalledWith("offline");
-    });
-    expect(context.updateBoard).not.toHaveBeenCalled();
-    expect(context.back).not.toHaveBeenCalled();
-    expect(localStorage.getItem(MOBILE_THEME_STORAGE_KEY)).toBeNull();
-
-    view.unmount();
-    expect(document.documentElement.dataset.theme).toBe("light");
-  });
-
-  it("follows the phone theme only in system mode", async () => {
+  it("follows the phone theme only in system mode", () => {
     setSystemDark(true);
-    vi.spyOn(api, "saveSettings").mockResolvedValue(boardView("system", 30));
-    renderAppearance(boardView("light", 30));
+    renderAppearance(boardView("light"));
 
     fireEvent.click(screen.getByRole("tab", { name: "跟随系统" }));
     expect(document.documentElement.dataset.theme).toBe("dark");
 
     fireEvent.click(screen.getByRole("button", { name: "保存设置" }));
-    await waitFor(() => {
-      expect(api.saveSettings).toHaveBeenCalledWith("system", 30);
-    });
     expect(localStorage.getItem(MOBILE_THEME_STORAGE_KEY)).toBe("system");
+    expect(document.documentElement.dataset.theme).toBe("dark");
   });
 });

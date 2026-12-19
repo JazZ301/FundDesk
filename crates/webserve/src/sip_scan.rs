@@ -1,0 +1,686 @@
+use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
+use funddesk_core::sip::{schedule_date_in_shanghai, SipPlanOccurrence};
+use funddesk_service::sip_nav::{
+    SipCalendarCacheRecord, SipCalendarResolution, SipNavLookupOutcome, SipNavLookupRequest,
+    SipNavMetricsSnapshot, SipOfficialNavRecord, SipOfficialNavService,
+    SIP_NAV_CONFIGURATION_COOLDOWN_SECONDS, SIP_NAV_FAILURE_BASE_SECONDS,
+    SIP_NAV_FAILURE_MAX_SECONDS, SIP_NAV_INVALID_SOURCE_COOLDOWN_SECONDS,
+};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
+use std::sync::Arc;
+
+use crate::sip_job::{SipJobReason, SipJobSnapshot, SipJobState};
+use crate::sip_repo::{
+    MaterializeSipScanCommand, RecordSipScannedNavCommand, SipPendingNavCandidate, SipRepoError,
+    SipRepository, SipScannedNavObservation,
+};
+
+pub(crate) trait SipScanFundPolicy: Send + Sync {
+    fn is_cross_border(&self, fund_code: &str) -> bool;
+}
+
+impl<F> SipScanFundPolicy for F
+where
+    F: Fn(&str) -> bool + Send + Sync,
+{
+    fn is_cross_border(&self, fund_code: &str) -> bool {
+        self(fund_code)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SipScanCounts {
+    pub(crate) accounts_scanned: usize,
+    pub(crate) plans_scanned: usize,
+    pub(crate) batches_created: usize,
+    pub(crate) idempotent_hits: usize,
+    pub(crate) nav_available: usize,
+    pub(crate) waiting_for_nav: usize,
+    pub(crate) retry_scheduled: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SipScanCandidate {
+    pub(crate) user_id: u64,
+    pub(crate) plan_id: String,
+    pub(crate) fund_code: String,
+    pub(crate) effective_date: NaiveDate,
+    pub(crate) nav: SipOfficialNavRecord,
+    pub(crate) archive_hit: bool,
+    pub(crate) batch_created_by_scan: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SipPlanScanCursor {
+    pub(crate) user_id: u64,
+    pub(crate) plan_id: String,
+    pub(crate) schedule_scanned_through: Option<NaiveDate>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SipScanIssueKind {
+    CalendarUnavailable,
+    ScheduleUnavailable,
+    PlanChanged,
+    Repository,
+    NavigationResultMissing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SipScanIssue {
+    pub(crate) user_id: u64,
+    pub(crate) plan_id: String,
+    pub(crate) fund_code: String,
+    pub(crate) kind: SipScanIssueKind,
+    pub(crate) retryable: bool,
+    pub(crate) message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SipScanReport {
+    pub(crate) as_of_date: NaiveDate,
+    pub(crate) counts: SipScanCounts,
+    pub(crate) candidates: Vec<SipScanCandidate>,
+    pub(crate) cursors: Vec<SipPlanScanCursor>,
+    pub(crate) issues: Vec<SipScanIssue>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SipScanError {
+    Repository(SipRepoError),
+}
+
+impl fmt::Display for SipScanError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Repository(error) => write!(formatter, "SIP scan repository failure: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for SipScanError {}
+
+impl From<SipRepoError> for SipScanError {
+    fn from(error: SipRepoError) -> Self {
+        Self::Repository(error)
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct SipScheduleScanner {
+    repository: SipRepository,
+    nav: SipOfficialNavService,
+    fund_policy: Arc<dyn SipScanFundPolicy>,
+}
+
+#[derive(Clone, Debug)]
+struct SipPlanScanStep {
+    occurrences: Vec<SipPlanOccurrence>,
+    new_cursor: NaiveDate,
+}
+
+struct DueNavCandidate {
+    request_id: String,
+    candidate: SipPendingNavCandidate,
+    batch_created_by_scan: bool,
+}
+
+struct PlanScanContext<'a> {
+    now: DateTime<Utc>,
+    today: NaiveDate,
+    report: &'a mut SipScanReport,
+    created_batches: &'a mut BTreeSet<(u64, String, NaiveDate)>,
+    reused_batches: &'a mut BTreeSet<(u64, String, NaiveDate)>,
+    calendar_cache: &'a mut HashMap<(String, NaiveDate, bool), SipCalendarResolution>,
+}
+
+#[derive(Debug)]
+enum ScanBuildError {
+    CalendarUnavailable(String),
+    ScheduleUnavailable(String),
+}
+
+impl SipScheduleScanner {
+    pub(crate) fn new(
+        repository: SipRepository,
+        nav: SipOfficialNavService,
+        fund_policy: Arc<dyn SipScanFundPolicy>,
+    ) -> Self {
+        Self {
+            repository,
+            nav,
+            fund_policy,
+        }
+    }
+
+    pub(crate) fn nav_metrics(&self) -> SipNavMetricsSnapshot {
+        self.nav.metrics()
+    }
+
+    pub(crate) async fn scan_once(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<SipScanReport, SipScanError> {
+        let today = schedule_date_in_shanghai(now);
+        let mut report = SipScanReport {
+            as_of_date: today,
+            counts: SipScanCounts::default(),
+            candidates: Vec::new(),
+            cursors: Vec::new(),
+            issues: Vec::new(),
+        };
+        let mut accounts = BTreeSet::new();
+        let mut created_batches = BTreeSet::new();
+        let mut reused_batches = BTreeSet::new();
+        let mut calendar_cache = HashMap::new();
+
+        let plan_keys = self.repository.list_schedule_scan_plan_keys(today)?;
+        for (user_id, plan_id) in plan_keys {
+            report.counts.plans_scanned += 1;
+            accounts.insert(user_id);
+            let mut context = PlanScanContext {
+                now,
+                today,
+                report: &mut report,
+                created_batches: &mut created_batches,
+                reused_batches: &mut reused_batches,
+                calendar_cache: &mut calendar_cache,
+            };
+            self.scan_plan(user_id, &plan_id, &mut context)?;
+        }
+
+        let pending = self.repository.list_pending_nav_candidates(today, now)?;
+        let mut due_candidates = Vec::new();
+        for candidate in pending {
+            accounts.insert(candidate.job.key.user_id);
+            let key = (
+                candidate.job.key.user_id,
+                candidate.job.key.plan_id.clone(),
+                candidate.job.key.effective_date,
+            );
+            if !created_batches.contains(&key) {
+                reused_batches.insert(key);
+            }
+            if job_is_due(&candidate.job, now) {
+                let request_id = due_candidates.len().to_string();
+                due_candidates.push(DueNavCandidate {
+                    request_id,
+                    batch_created_by_scan: created_batches.contains(&(
+                        candidate.job.key.user_id,
+                        candidate.job.key.plan_id.clone(),
+                        candidate.job.key.effective_date,
+                    )),
+                    candidate,
+                });
+            } else {
+                match candidate.job.state {
+                    SipJobState::Waiting => report.counts.waiting_for_nav += 1,
+                    SipJobState::RetryScheduled => report.counts.retry_scheduled += 1,
+                    _ => {}
+                }
+            }
+        }
+
+        let requests = due_candidates
+            .iter()
+            .map(|entry| SipNavLookupRequest {
+                request_id: entry.request_id.clone(),
+                fund_code: entry.candidate.fund_code.clone(),
+                effective_date: entry.candidate.job.key.effective_date,
+                cross_border: self.fund_policy.is_cross_border(&entry.candidate.fund_code),
+            })
+            .collect::<Vec<_>>();
+        let mut outcomes = if requests.is_empty() {
+            BTreeMap::new()
+        } else {
+            self.nav
+                .lookup_batch(requests, now)
+                .await
+                .items
+                .into_iter()
+                .map(|item| (item.request_id, item.outcome))
+                .collect::<BTreeMap<_, _>>()
+        };
+
+        for entry in due_candidates {
+            let Some(outcome) = outcomes.remove(&entry.request_id) else {
+                report.issues.push(SipScanIssue {
+                    user_id: entry.candidate.job.key.user_id,
+                    plan_id: entry.candidate.job.key.plan_id.clone(),
+                    fund_code: entry.candidate.fund_code.clone(),
+                    kind: SipScanIssueKind::NavigationResultMissing,
+                    retryable: true,
+                    message: "SIP-07 batch result omitted a NAV request".to_string(),
+                });
+                continue;
+            };
+            let (observation, ready_nav) = observation_from_outcome(outcome, now);
+            let updated =
+                self.repository
+                    .record_scanned_nav_observation(&RecordSipScannedNavCommand {
+                        key: entry.candidate.job.key.clone(),
+                        now,
+                        observation,
+                    })?;
+            let Some(updated) = updated else {
+                continue;
+            };
+            match (updated.state, ready_nav) {
+                (SipJobState::Ready, Some((nav, archive_hit))) => {
+                    report.counts.nav_available += 1;
+                    report.candidates.push(SipScanCandidate {
+                        user_id: updated.key.user_id,
+                        plan_id: updated.key.plan_id,
+                        fund_code: entry.candidate.fund_code,
+                        effective_date: updated.key.effective_date,
+                        nav,
+                        archive_hit,
+                        batch_created_by_scan: entry.batch_created_by_scan,
+                    });
+                }
+                (SipJobState::Waiting, None) => report.counts.waiting_for_nav += 1,
+                (SipJobState::RetryScheduled, None) => {
+                    report.counts.retry_scheduled += 1;
+                }
+                _ => {}
+            }
+        }
+
+        report.counts.accounts_scanned = accounts.len();
+        report.counts.idempotent_hits = reused_batches.len();
+        report.candidates.sort_by(|left, right| {
+            (
+                left.fund_code.as_str(),
+                left.effective_date,
+                left.user_id,
+                left.plan_id.as_str(),
+            )
+                .cmp(&(
+                    right.fund_code.as_str(),
+                    right.effective_date,
+                    right.user_id,
+                    right.plan_id.as_str(),
+                ))
+        });
+        Ok(report)
+    }
+
+    fn scan_plan(
+        &self,
+        user_id: u64,
+        plan_id: &str,
+        context: &mut PlanScanContext<'_>,
+    ) -> Result<(), SipScanError> {
+        let now = context.now;
+        let today = context.today;
+        let report = &mut *context.report;
+        let created_batches = &mut *context.created_batches;
+        let reused_batches = &mut *context.reused_batches;
+        let calendar_cache = &mut *context.calendar_cache;
+        let mut observed_cursor = None;
+        for attempt in 0..3 {
+            let snapshot = match self.repository.plan_snapshot(user_id, plan_id) {
+                Ok(snapshot) => snapshot,
+                Err(SipRepoError::NotFound) => return Ok(()),
+                Err(error) => {
+                    report.issues.push(SipScanIssue {
+                        user_id,
+                        plan_id: plan_id.to_string(),
+                        fund_code: String::new(),
+                        kind: SipScanIssueKind::Repository,
+                        retryable: error.is_retryable(),
+                        message: error.to_string(),
+                    });
+                    return Ok(());
+                }
+            };
+            observed_cursor = snapshot.schedule_scanned_through;
+
+            let step = if snapshot
+                .confirmed_through
+                .is_some_and(|confirmed| confirmed >= today)
+                && snapshot.schedule_scanned_through < Some(today)
+            {
+                Some(SipPlanScanStep {
+                    occurrences: Vec::new(),
+                    new_cursor: today,
+                })
+            } else {
+                let cross_border = self.fund_policy.is_cross_border(&snapshot.fund_code);
+                let calendar_key = (snapshot.fund_code.clone(), today, cross_border);
+                let resolution = if let Some(cached) = calendar_cache.get(&calendar_key) {
+                    cached.clone()
+                } else {
+                    let resolved = self.nav.resolve_execution_date(
+                        &snapshot.fund_code,
+                        today,
+                        cross_border,
+                        now,
+                    );
+                    calendar_cache.insert(calendar_key, resolved.clone());
+                    resolved
+                };
+                let calendar = match resolution {
+                    SipCalendarResolution::Open { calendar, .. }
+                    | SipCalendarResolution::Deferred { calendar, .. } => calendar,
+                    SipCalendarResolution::Unavailable { .. } => {
+                        report.issues.push(SipScanIssue {
+                            user_id,
+                            plan_id: plan_id.to_string(),
+                            fund_code: snapshot.fund_code.clone(),
+                            kind: SipScanIssueKind::CalendarUnavailable,
+                            retryable: true,
+                            message: "calendar is unavailable for the scan date".to_string(),
+                        });
+                        break;
+                    }
+                    SipCalendarResolution::UnsupportedFund => {
+                        report.issues.push(SipScanIssue {
+                            user_id,
+                            plan_id: plan_id.to_string(),
+                            fund_code: snapshot.fund_code.clone(),
+                            kind: SipScanIssueKind::CalendarUnavailable,
+                            retryable: false,
+                            message: "fund code is unsupported by the calendar".to_string(),
+                        });
+                        break;
+                    }
+                    SipCalendarResolution::StorageFailure { retryable, message } => {
+                        report.issues.push(SipScanIssue {
+                            user_id,
+                            plan_id: plan_id.to_string(),
+                            fund_code: snapshot.fund_code.clone(),
+                            kind: SipScanIssueKind::CalendarUnavailable,
+                            retryable,
+                            message,
+                        });
+                        break;
+                    }
+                };
+                match build_plan_scan_step(&snapshot, &calendar, today) {
+                    Ok(step) => Some(step),
+                    Err(ScanBuildError::CalendarUnavailable(message)) => {
+                        report.issues.push(SipScanIssue {
+                            user_id,
+                            plan_id: plan_id.to_string(),
+                            fund_code: snapshot.fund_code.clone(),
+                            kind: SipScanIssueKind::CalendarUnavailable,
+                            retryable: true,
+                            message,
+                        });
+                        break;
+                    }
+                    Err(ScanBuildError::ScheduleUnavailable(message)) => {
+                        report.issues.push(SipScanIssue {
+                            user_id,
+                            plan_id: plan_id.to_string(),
+                            fund_code: snapshot.fund_code.clone(),
+                            kind: SipScanIssueKind::ScheduleUnavailable,
+                            retryable: true,
+                            message,
+                        });
+                        break;
+                    }
+                }
+            };
+
+            let Some(step) = step else {
+                continue;
+            };
+            if step.occurrences.is_empty()
+                && snapshot.schedule_scanned_through == Some(step.new_cursor)
+            {
+                observed_cursor = snapshot.schedule_scanned_through;
+                break;
+            }
+
+            let command = MaterializeSipScanCommand {
+                user_id,
+                plan_id: plan_id.to_string(),
+                expected_revision: snapshot.revision,
+                expected_confirmed_through: snapshot.confirmed_through,
+                expected_schedule_scanned_through: snapshot.schedule_scanned_through,
+                new_schedule_scanned_through: step.new_cursor,
+                occurrences: step.occurrences,
+            };
+            match self.repository.materialize_scan(&command) {
+                Ok(written) => {
+                    observed_cursor = written.value.schedule_scanned_through;
+                    for (occurrence, result) in command
+                        .occurrences
+                        .iter()
+                        .zip(written.value.batch_results.iter())
+                    {
+                        if result.created {
+                            report.counts.batches_created += 1;
+                            created_batches.insert((
+                                user_id,
+                                plan_id.to_string(),
+                                occurrence.occurrence.effective_date,
+                            ));
+                        } else {
+                            reused_batches.insert((
+                                user_id,
+                                plan_id.to_string(),
+                                occurrence.occurrence.effective_date,
+                            ));
+                        }
+                    }
+                    break;
+                }
+                Err(
+                    SipRepoError::RevisionConflict { .. } | SipRepoError::ScanStateConflict { .. },
+                ) if attempt < 2 => {}
+                Err(
+                    SipRepoError::RevisionConflict { .. } | SipRepoError::ScanStateConflict { .. },
+                ) => {
+                    report.issues.push(SipScanIssue {
+                        user_id,
+                        plan_id: plan_id.to_string(),
+                        fund_code: snapshot.fund_code.clone(),
+                        kind: SipScanIssueKind::PlanChanged,
+                        retryable: true,
+                        message: "plan changed repeatedly while the scanner was advancing"
+                            .to_string(),
+                    });
+                    break;
+                }
+                Err(error) => {
+                    report.issues.push(SipScanIssue {
+                        user_id,
+                        plan_id: plan_id.to_string(),
+                        fund_code: snapshot.fund_code.clone(),
+                        kind: SipScanIssueKind::Repository,
+                        retryable: error.is_retryable(),
+                        message: error.to_string(),
+                    });
+                    break;
+                }
+            }
+        }
+        report.cursors.push(SipPlanScanCursor {
+            user_id,
+            plan_id: plan_id.to_string(),
+            schedule_scanned_through: observed_cursor,
+        });
+        Ok(())
+    }
+}
+
+fn build_plan_scan_step(
+    snapshot: &crate::sip_repo::SipPlanSnapshot,
+    calendar: &SipCalendarCacheRecord,
+    today: NaiveDate,
+) -> Result<SipPlanScanStep, ScanBuildError> {
+    let floor = latest_date(
+        snapshot.schedule_scanned_through,
+        snapshot.confirmed_through,
+    );
+    let effective_limit = calendar
+        .valid_through
+        .map_or(today, |valid_through| today.min(valid_through));
+
+    if let Some(valid_from) = calendar.valid_from {
+        let starts_at_coverage = floor
+            .and_then(|date| date.succ_opt())
+            .is_some_and(|next| next >= valid_from);
+        let earliest_plan_date = snapshot
+            .plan
+            .versions
+            .iter()
+            .map(|version| version.schedule.start_date.max(version.effective_from))
+            .min();
+        if !starts_at_coverage && earliest_plan_date.is_some_and(|date| date < valid_from) {
+            return Err(ScanBuildError::CalendarUnavailable(
+                "calendar does not cover the plan's earliest unscanned scheduled date".to_string(),
+            ));
+        }
+    }
+
+    let expanded = snapshot
+        .plan
+        .expand(&calendar.calendar, effective_limit)
+        .map_err(|error| ScanBuildError::ScheduleUnavailable(error.to_string()))?;
+    let mut occurrences = Vec::new();
+    let mut earliest_blocked = None;
+    for mut occurrence in expanded {
+        occurrence
+            .occurrence
+            .scheduled_dates
+            .retain(|date| floor.is_none_or(|scanned| *date > scanned));
+        if occurrence.occurrence.scheduled_dates.is_empty() {
+            continue;
+        }
+        let before_coverage = calendar.valid_from.is_some_and(|valid_from| {
+            occurrence
+                .occurrence
+                .scheduled_dates
+                .iter()
+                .any(|date| *date < valid_from)
+        });
+        if before_coverage || occurrence.occurrence.effective_date > effective_limit {
+            let first = occurrence
+                .occurrence
+                .scheduled_dates
+                .first()
+                .copied()
+                .ok_or_else(|| {
+                    ScanBuildError::ScheduleUnavailable(
+                        "core schedule expansion returned an occurrence without dates".to_string(),
+                    )
+                })?;
+            earliest_blocked =
+                Some(earliest_blocked.map_or(first, |current: NaiveDate| current.min(first)));
+            continue;
+        }
+        occurrences.push(occurrence);
+    }
+
+    let mut new_cursor = effective_limit;
+    if let Some(blocked) = earliest_blocked {
+        if let Some(previous) = blocked.pred_opt() {
+            new_cursor = new_cursor.min(previous);
+        }
+    }
+    new_cursor = latest_date(Some(new_cursor), floor).unwrap_or(effective_limit);
+    if occurrences.iter().any(|occurrence| {
+        occurrence
+            .occurrence
+            .scheduled_dates
+            .last()
+            .is_none_or(|date| *date > new_cursor)
+    }) {
+        return Err(ScanBuildError::ScheduleUnavailable(
+            "core schedule expansion produced an occurrence beyond the safe cursor".to_string(),
+        ));
+    }
+
+    Ok(SipPlanScanStep {
+        occurrences,
+        new_cursor,
+    })
+}
+
+fn latest_date(left: Option<NaiveDate>, right: Option<NaiveDate>) -> Option<NaiveDate> {
+    left.into_iter().chain(right).max()
+}
+
+fn job_is_due(job: &SipJobSnapshot, now: DateTime<Utc>) -> bool {
+    match job.state {
+        SipJobState::Ready => true,
+        SipJobState::Waiting | SipJobState::RetryScheduled => {
+            job.next_attempt_at.is_none_or(|next| next <= now)
+        }
+        SipJobState::Leased => job.lease_expires_at.is_some_and(|expires| expires <= now),
+        _ => false,
+    }
+}
+
+fn observation_from_outcome(
+    outcome: SipNavLookupOutcome,
+    now: DateTime<Utc>,
+) -> (
+    SipScannedNavObservation,
+    Option<(SipOfficialNavRecord, bool)>,
+) {
+    match outcome {
+        SipNavLookupOutcome::Available { nav, archive_hit } => {
+            (SipScannedNavObservation::Ready, Some((nav, archive_hit)))
+        }
+        SipNavLookupOutcome::WaitingForNav { next_check_at, .. } => (
+            SipScannedNavObservation::WaitingForNav { next_check_at },
+            None,
+        ),
+        SipNavLookupOutcome::RetryableFailure { next_check_at, .. }
+        | SipNavLookupOutcome::InvalidSourceData { next_check_at, .. }
+        | SipNavLookupOutcome::InvalidSourceConfiguration { next_check_at, .. } => (
+            SipScannedNavObservation::RetryScheduled {
+                reason: SipJobReason::RetryableExternal,
+                next_check_at,
+            },
+            None,
+        ),
+        SipNavLookupOutcome::SourceConflict { .. } => (
+            SipScannedNavObservation::RetryScheduled {
+                reason: SipJobReason::RetryableExternal,
+                next_check_at: retry_at(now, SIP_NAV_INVALID_SOURCE_COOLDOWN_SECONDS),
+            },
+            None,
+        ),
+        SipNavLookupOutcome::UnsupportedFund => (
+            SipScannedNavObservation::RetryScheduled {
+                reason: SipJobReason::RetryableExternal,
+                next_check_at: retry_at(now, SIP_NAV_CONFIGURATION_COOLDOWN_SECONDS),
+            },
+            None,
+        ),
+        SipNavLookupOutcome::InvalidRequest { .. } => (
+            SipScannedNavObservation::RetryScheduled {
+                reason: SipJobReason::RetryableExternal,
+                next_check_at: retry_at(now, SIP_NAV_FAILURE_BASE_SECONDS),
+            },
+            None,
+        ),
+        SipNavLookupOutcome::StorageFailure { retryable, .. } => (
+            SipScannedNavObservation::RetryScheduled {
+                reason: if retryable {
+                    SipJobReason::RetryableDatabase
+                } else {
+                    SipJobReason::RetryableExternal
+                },
+                next_check_at: retry_at(now, SIP_NAV_FAILURE_MAX_SECONDS),
+            },
+            None,
+        ),
+    }
+}
+
+fn retry_at(now: DateTime<Utc>, seconds: i64) -> DateTime<Utc> {
+    now.checked_add_signed(ChronoDuration::seconds(seconds))
+        .unwrap_or(now)
+}
+
+#[cfg(test)]
+#[path = "sip_scan_tests.rs"]
+mod tests;

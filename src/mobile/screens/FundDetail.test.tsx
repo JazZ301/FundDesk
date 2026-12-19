@@ -1,8 +1,10 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, type BoardView, type FundDetail, type FundRow } from "../../api";
+import { api, sipApi, type BoardView, type FundDetail, type FundRow } from "../../api";
 import { MobileContext, type MobileContextValue } from "../context";
 import FundDetailScreen from "./FundDetail";
+import { DEFAULT_SIP_CAPABILITY } from "../../test/sipFixtures";
+import { SipTestProviders, testAuth, testMobileContext } from "../../test/sipTestRender";
 
 function summary(count: number) {
   return {
@@ -139,5 +141,80 @@ describe("mobile FundDetail default tab", () => {
     await waitFor(() =>
       expect(screen.getByRole("tab", { name: "持仓明细" })).toHaveAttribute("aria-selected", "true")
     );
+  });
+});
+
+describe("mobile FundDetail SIP entry", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.spyOn(api, "fundDetail").mockImplementation(async (code) => detail(code));
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  function renderWithSip(push = vi.fn()) {
+    const row: FundRow = {
+      code: "000001",
+      name: "测试基金",
+      kind: "指数型",
+      groups: [],
+      value: 1000,
+      estimateRate: 0.5,
+      dayProfit: 5,
+      estimateFresh: true,
+      hasObservation: false
+    };
+    const mobile = {
+      ...testMobileContext({ push }),
+      board: board(row)
+    };
+    render(
+      <SipTestProviders auth={testAuth(1)} mobile={mobile}>
+        <FundDetailScreen code={row.code} />
+      </SipTestProviders>
+    );
+    return push;
+  }
+
+  it("opens creation prefilled with this fund only after fresh entry capability", async () => {
+    vi.spyOn(sipApi, "capability").mockResolvedValue(DEFAULT_SIP_CAPABILITY);
+    vi.spyOn(sipApi, "plans").mockResolvedValue({ asOfDate: "2026-12-18", plans: [] });
+    const push = renderWithSip();
+
+    const entry = await screen.findByRole("button", { name: /开启全自动定投/ });
+    expect(within(entry).getByText("预填本基金，创建一次后由云端自动运行")).toBeInTheDocument();
+    fireEvent.click(entry);
+    expect(push).toHaveBeenCalledWith({ kind: "sip-plan-new", fundCode: "000001" });
+  });
+
+  it("hides the entry when only existing access remains", async () => {
+    vi.spyOn(sipApi, "capability").mockResolvedValue({
+      buildEnabled: false,
+      entryEnabled: false,
+      existingAccess: true
+    });
+    const plans = vi.spyOn(sipApi, "plans")
+      .mockResolvedValue({ asOfDate: "2026-12-18", plans: [] });
+    renderWithSip();
+
+    await waitFor(() => expect(plans).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(localStorage.getItem("funddesk.mobile.sip.v1:1")).toContain("\"entryEnabled\":false")
+    );
+    expect(screen.queryByRole("button", { name: /开启全自动定投/ })).not.toBeInTheDocument();
+  });
+
+  it("hides the entry when capability has not been fetched yet", async () => {
+    vi.spyOn(sipApi, "capability").mockReturnValue(new Promise(() => {}));
+    renderWithSip();
+
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "持仓明细" })).toHaveAttribute("aria-selected", "true")
+    );
+    expect(screen.queryByRole("button", { name: /开启全自动定投/ })).not.toBeInTheDocument();
   });
 });

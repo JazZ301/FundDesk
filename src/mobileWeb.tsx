@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import mobileWebQr from "./assets/mobile-web-qr.svg";
 import MobileHomeScreenDemo from "./MobileHomeScreenDemo";
+import CloudAutoSyncPanel from "./CloudAutoSyncPanel";
 import {
   cloudApi,
   type BoardView,
@@ -230,7 +231,7 @@ export function CloudSyncCard({
       setRestoreConfirm(false);
       setNotice(
         `已同步到云端，版本 ${sync.version}。手机端重新打开，或在` +
-        "「我的 → 账号与同步 → 恢复云端最新版」即可获取本机持仓和期货自选。"
+        "「我的 → 数据与备份 → 恢复云端最新版」即可获取本机持仓和期货自选。"
       );
     } catch (reason) {
       if (handleUnauthorized(reason)) return;
@@ -259,6 +260,7 @@ export function CloudSyncCard({
     try {
       const next = await cloudApi.login(phone.trim(), password, captchaTicket, captcha.trim());
       setAccount(next);
+      window.dispatchEvent(new Event("funddesk:cloud-account-changed"));
       setPassword("");
       setCaptcha("");
       setCaptchaTicket("");
@@ -298,7 +300,7 @@ export function CloudSyncCard({
       onBoardChange(result.board);
       applySync(result.sync);
       setRestoreConfirm(false);
-      setNotice(`已从云端恢复版本 ${result.sync.version}，本机原看板已保存恢复点。`);
+      setNotice(`已从云端恢复版本 ${result.sync.version}。`);
     } catch (reason) {
       if (handleUnauthorized(reason)) return;
       setError(cloudErrorText(reason));
@@ -317,6 +319,8 @@ export function CloudSyncCard({
       // Local session is still cleared by the command; network failure should not block logout.
     }
     setAccount(null);
+    window.dispatchEvent(new Event("funddesk:cloud-account-changed"));
+    window.dispatchEvent(new Event("funddesk:cloud-auto-sync-now"));
     setLoginOpen(false);
     setConflict("");
     setOverwriteConfirm(false);
@@ -360,14 +364,14 @@ export function CloudSyncCard({
         <span className="settings-badge">可选 · 手机号账号</span>
       </h3>
       <p>
-        登录手机号账号后，可把本机的基金持仓（含分组）和期货自选同步到云端。
-        主题、列顺序、隐藏列等个性设置只保留在当前设备，不会互相覆盖；桌面端不会自动上传。
+        登录手机号账号后，可把本机的基金持仓（含分组）和期货自选与云端保持一致。
+        每天会在 22:00 后错峰自动同步一次：云端有更新就拉取，本机有修改就上传；主题、列顺序、隐藏列等个性设置只保留在当前设备，不会互相覆盖。
       </p>
       <div className="cloud-sync-prereq" role="note">
         <strong>使用前必须先注册手机号账号</strong>
         <span>
-          桌面端不提供注册。请用系统浏览器打开 <code>{MOBILE_ADDRESS}</code> 注册账号，
-          再回到这里登录。如果注册页提示需要邀请码，请
+          请先在手机浏览器打开 <code>{MOBILE_ADDRESS}</code> 注册移动端账号并设置定投；
+          注册后可在左侧「定投计划」入口登录查看云端计划，再回到这里登录同步。如果注册页提示需要邀请码，请
           <button type="button" className="cloud-inline-link" onClick={onOpenCommunity}>
             加管理员微信反馈
           </button>
@@ -467,7 +471,7 @@ export function CloudSyncCard({
           {restoreConfirm ? (
             <div className="cloud-conflict" role="alert">
               <strong>从云端恢复会覆盖本机看板</strong>
-              <span>恢复前会自动保存本机恢复点；完成后可继续查看或编辑。</span>
+              <span>恢复会覆盖本机当前看板，未同步的修改将无法找回；完成后可继续查看或编辑。</span>
               <div className="section-actions">
                 <button type="button" className="primary" disabled={busy} onClick={() => void restore()}>
                   确认从云端恢复
@@ -590,10 +594,11 @@ export function CloudSyncCard({
           )}
         </>
       )}
+      <CloudAutoSyncPanel />
       {notice && <p className="hint" role="status">{notice}</p>}
       {error && <p className="error" role="alert">{error}</p>}
       <p className="cloud-sync-reverse">
-        手机端获取：重新打开手机端，或在「我的 → 账号与同步 → 恢复云端最新版」拉取本机刚上传的持仓和期货自选。
+        手机端获取：重新打开手机端，或在「我的 → 数据与备份 → 恢复云端最新版」拉取本机刚上传的持仓和期货自选。
       </p>
       <div className="settings-free-note">
         <strong>云同步完全可选</strong>

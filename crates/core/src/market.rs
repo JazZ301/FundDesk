@@ -2561,6 +2561,22 @@ pub(crate) fn script_json(script: &str, variable: &str) -> Result<Value, Provide
 // Network
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct FundUnitNavHistory {
+    pub navs: Vec<Nav>,
+    pub source_ref: String,
+}
+
+fn informative_nav_error(error: &ProviderError) -> bool {
+    matches!(
+        error,
+        ProviderError::Request(_)
+            | ProviderError::Parse(_)
+            | ProviderError::ResponseTooLarge(_)
+            | ProviderError::MissingSource(_)
+    )
+}
+
 impl MarketClient {
     async fn fetch(
         &self,
@@ -2659,6 +2675,85 @@ impl MarketClient {
         )?;
         let script = self.fetch(&script_url, &[], None).await?;
         decode_history_script(&String::from_utf8_lossy(&script), fund.is_money(), limit)
+    }
+
+    pub async fn official_fund_unit_nav_history(
+        &self,
+        fund: &Fund,
+        limit: usize,
+    ) -> Result<FundUnitNavHistory, ProviderError> {
+        if fund.is_money() {
+            return Err(ProviderError::Missing("非货币基金单位净值"));
+        }
+        let sources = self.sources();
+        let limit = limit.max(1);
+        let archive = match self.endpoint(
+            &sources.eastmoney.fund,
+            "eastmoney.fund",
+            &format!("/pingzhongdata/{}.js", fund.code),
+        ) {
+            Ok(url) => self
+                .fetch(&url, &[], None)
+                .await
+                .and_then(|data| {
+                    decode_history_script(&String::from_utf8_lossy(&data), false, limit)
+                })
+                .map(|navs| FundUnitNavHistory {
+                    navs,
+                    source_ref: format!("eastmoney.pingzhongdata:{}", fund.code),
+                }),
+            Err(error) => Err(error),
+        };
+        if let Ok(history) = archive {
+            return Ok(history);
+        }
+        let archive_error = archive.err().expect("archive history is an error");
+        let page = match self.endpoint(
+            &sources.eastmoney.fund_api,
+            "eastmoney.fundApi",
+            "/f10/lsjz",
+        ) {
+            Ok(api) => {
+                let referer = if sources.eastmoney.fund_f10.trim().is_empty() {
+                    None
+                } else {
+                    Some(format!(
+                        "{}/jjjz_{}.html",
+                        sources.eastmoney.fund_f10.trim_end_matches('/'),
+                        fund.code
+                    ))
+                };
+                self.fetch(
+                    &api,
+                    &[
+                        ("fundCode", &fund.code),
+                        ("pageIndex", "1"),
+                        ("pageSize", &limit.to_string()),
+                    ],
+                    referer.as_deref(),
+                )
+                .await
+                .and_then(|data| {
+                    let value: Value = serde_json::from_slice(&data)
+                        .map_err(|error| ProviderError::Parse(error.to_string()))?;
+                    decode_history(&value, false)
+                })
+                .map(|navs| FundUnitNavHistory {
+                    navs,
+                    source_ref: format!("eastmoney.lsjz:{}", fund.code),
+                })
+            }
+            Err(error) => Err(error),
+        };
+        page.map_err(|page_error| {
+            if informative_nav_error(&page_error) {
+                page_error
+            } else if informative_nav_error(&archive_error) {
+                archive_error
+            } else {
+                page_error
+            }
+        })
     }
 
     pub async fn sina_snapshot(&self, fund: &Fund) -> Result<SinaSnapshot, ProviderError> {

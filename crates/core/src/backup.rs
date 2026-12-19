@@ -1,11 +1,7 @@
 use crate::model::{Board, Holding};
-use crate::storage::BoardStorage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BackupError {
@@ -66,10 +62,6 @@ impl BoardBackup {
             }
         }
         Self::encode(&portable, 3)
-    }
-
-    pub fn export_restore_point(board: &Board) -> Result<Vec<u8>, BackupError> {
-        Self::encode(board, 2)
     }
 
     fn encode(board: &Board, version: i32) -> Result<Vec<u8>, BackupError> {
@@ -161,102 +153,6 @@ impl Holding {
     }
 }
 
-pub fn save_restore_point(storage: &BoardStorage, current: &Board) -> std::io::Result<PathBuf> {
-    fs::create_dir_all(storage.restore_directory())?;
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs_f64();
-    let point = storage.restore_directory().join(format!(
-        "{:020.6}-{}.json",
-        seconds,
-        uuid::Uuid::new_v4()
-    ));
-    let data = BoardBackup::export_restore_point(current)
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    let temp = point.with_extension("json.tmp");
-    fs::write(&temp, data)?;
-    fs::rename(&temp, &point)?;
-    prune_restore_points(storage, 20);
-    Ok(point)
-}
-
-fn prune_restore_points(storage: &BoardStorage, keep: usize) {
-    let Ok(entries) = fs::read_dir(storage.restore_directory()) else {
-        return;
-    };
-    let mut points = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "json")
-        })
-        .collect::<Vec<_>>();
-    points.sort_by(|left, right| right.file_name().cmp(&left.file_name()));
-    for path in points.into_iter().skip(keep) {
-        let _ = fs::remove_file(path);
-    }
-}
-
-/// True when the board has data the user would miss after a restore:
-/// holdings, fund observations or T-assistant plans/trades. A fresh board
-/// with only default settings does not deserve a restore point.
-pub fn board_has_data(board: &Board) -> bool {
-    !board.holdings.is_empty()
-        || board
-            .observations
-            .as_ref()
-            .is_some_and(|observations| !observations.is_empty())
-        || board
-            .t_plans
-            .as_ref()
-            .is_some_and(|plans| !plans.is_empty())
-        || board
-            .t_trades
-            .as_ref()
-            .is_some_and(|trades| !trades.is_empty())
-}
-
-pub fn latest_restore_point(storage: &BoardStorage) -> Option<PathBuf> {
-    let entries = fs::read_dir(storage.restore_directory()).ok()?;
-    entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .is_some_and(|extension| extension == "json")
-        })
-        .max_by(|left, right| left.file_name().cmp(&right.file_name()))
-}
-
-/// Saves a restore point of `current`, then writes `board` as the active board.
-/// An empty `current` board has nothing to protect, so no restore point is
-/// created for it.
-pub fn restore_board(
-    storage: &BoardStorage,
-    board: &Board,
-    current: &Board,
-) -> Result<Option<PathBuf>, BackupError> {
-    let point = if board_has_data(current) {
-        Some(save_restore_point(storage, current)?)
-    } else {
-        None
-    };
-    if let Err(error) = storage.save(board) {
-        if let Some(point) = &point {
-            let _ = fs::remove_file(point);
-        }
-        return Err(BackupError::Io(error));
-    }
-    Ok(point)
-}
-
-pub fn restore_point_for(path: &Path) -> Result<Board, BackupError> {
-    let data = fs::read(path)?;
-    BoardBackup::decode(&data).map(|backup| backup.board)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,55 +222,5 @@ mod tests {
             BoardBackup::decode(invalid.as_bytes()),
             Err(BackupError::InvalidHoldings)
         ));
-    }
-
-    #[test]
-    fn restore_over_empty_board_skips_restore_point() {
-        let directory =
-            std::env::temp_dir().join(format!("funddesk-restore-empty-{}", uuid::Uuid::new_v4()));
-        let storage = BoardStorage::new(&directory);
-        let point = restore_board(&storage, &board(), &Board::default()).unwrap();
-        assert!(point.is_none());
-        assert!(!storage.restore_directory().exists());
-        std::fs::remove_dir_all(&directory).ok();
-    }
-
-    #[test]
-    fn restore_over_populated_board_saves_restore_point() {
-        let directory = std::env::temp_dir().join(format!(
-            "funddesk-restore-populated-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let storage = BoardStorage::new(&directory);
-        let point = restore_board(&storage, &Board::default(), &board())
-            .unwrap()
-            .expect("populated board should keep a restore point");
-        assert!(point.exists());
-        assert!(board_has_data(&restore_point_for(&point).unwrap()));
-        std::fs::remove_dir_all(&directory).ok();
-    }
-
-    #[test]
-    fn keeps_only_recent_restore_points() {
-        let directory = std::env::temp_dir().join(format!(
-            "funddesk-restore-retention-{}",
-            uuid::Uuid::new_v4()
-        ));
-        let storage = BoardStorage::new(&directory);
-        for _ in 0..25 {
-            save_restore_point(&storage, &board()).unwrap();
-        }
-        let count = std::fs::read_dir(storage.restore_directory())
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|entry| {
-                entry
-                    .path()
-                    .extension()
-                    .is_some_and(|extension| extension == "json")
-            })
-            .count();
-        assert_eq!(count, 20);
-        std::fs::remove_dir_all(&directory).ok();
     }
 }

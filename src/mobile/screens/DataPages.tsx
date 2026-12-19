@@ -1,15 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   api,
   authApi,
   formatError,
   isNative,
-  type BoardBackupPreview,
   type CloudBackup,
-  type RestorePoint
+  type CloudBackupPreview
 } from "../../api";
-import { parseHoldingsImport } from "../../holdingsImport";
 import {
   APP_SHARE_BODY,
   APP_SHARE_COPY,
@@ -27,14 +25,12 @@ import {
   restoreCloudLatest,
   syncToCloud
 } from "../cloudSync";
-import { clearDraft } from "../cache";
-import { formatCleanupReport } from "../../cleanup";
 import { useMobile } from "../context";
 import { MOBILE_REFRESH_SECONDS } from "../config";
 import { RELEASE_NOTES, RELEASE_NOTES_TAG, WEB_RELEASE_NOTES } from "../releaseNotes";
 import {
   applyMobileTheme,
-  normalizeMobileTheme,
+  readStoredMobileTheme,
   resolveMobileTheme,
   storeMobileTheme,
   systemPrefersDark
@@ -61,53 +57,29 @@ import communityWechatQr from "../../assets/community-wechat.webp";
 import { formatCommunityQrExpiry } from "../../communityQr";
 import { useCommunityQr } from "../../useCommunityQr";
 
-type BusyAction =
-  | "full"
-  | "portable"
-  | "holdings"
-  | "template"
-  | "sync"
-  | "latest"
-  | "cloud"
-  | "cleanup"
-  | "log"
-  | "";
+type BusyAction = "sync" | "latest" | "cloud" | "";
 
 export function DataScreen() {
   const {
     board,
     back,
-    push,
     updateBoard,
-    toast,
     syncNoticeVersion,
-    draftRecoveryPending
+    draftRecoveryPending,
+    openDraftRecovery
   } = useMobile();
   const auth = useOptionalAuth();
   const [busy, setBusy] = useState<BusyAction>("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [storageNotice, setStorageNotice] = useState("");
-  const [logText, setLogText] = useState("");
-  const [logOpen, setLogOpen] = useState(false);
-  const [preview, setPreview] = useState<BoardBackupPreview | null>(null);
-  const [points, setPoints] = useState<RestorePoint[]>([]);
-  const [loadingPoints, setLoadingPoints] = useState(true);
-  const [pointsFailed, setPointsFailed] = useState(false);
-  const [restoreId, setRestoreId] = useState("");
   const [cloudBackups, setCloudBackups] = useState<CloudBackup[]>([]);
   const [loadingCloud, setLoadingCloud] = useState(!isNative && Boolean(auth));
   const [cloudFailed, setCloudFailed] = useState(false);
-  const [cloudRestoreVersion, setCloudRestoreVersion] = useState<number | null>(null);
-
-  const loadPoints = () => {
-    setLoadingPoints(true);
-    setPointsFailed(false);
-    api.restorePoints()
-      .then(setPoints)
-      .catch(() => setPointsFailed(true))
-      .finally(() => setLoadingPoints(false));
-  };
+  const [previewVersion, setPreviewVersion] = useState<number | null>(null);
+  const [cloudPreview, setCloudPreview] = useState<CloudBackupPreview | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+  const previewRequest = useRef(0);
 
   const loadCloudBackups = () => {
     if (isNative || !auth) {
@@ -125,10 +97,6 @@ export function DataScreen() {
   };
 
   useEffect(() => {
-    loadPoints();
-  }, [isNative]);
-
-  useEffect(() => {
     loadCloudBackups();
   }, [isNative, auth?.user.id, syncNoticeVersion]);
 
@@ -138,7 +106,6 @@ export function DataScreen() {
     0
   );
   const hasNewerCloudVersion = latestCloudVersion > (auth?.sync.version ?? 0);
-
   const run = async (kind: BusyAction, action: () => Promise<void>) => {
     if (busy) return;
     setBusy(kind);
@@ -155,41 +122,9 @@ export function DataScreen() {
 
   const requireNoDraft = () => {
     if (!draftRecoveryPending) return true;
-    setError("本机有未同步草稿待处理。请先到「我的 → 账号与同步」处理，再同步或恢复。");
+    setError("本机有未同步草稿待处理。请先点击上方提示中的「处理」，恢复或放弃草稿后再同步或恢复。");
     return false;
   };
-
-  const chooseBackup = () => void run("full", async () => {
-    setPreview(null);
-    const value = await api.readBoardBackup();
-    if (value) setPreview(value);
-  });
-
-  const finishWorkspaceRestore = (label: string) => {
-    // 恢复后的工作区以服务端当前状态为准，不能把恢复前的浏览器草稿再写回去。
-    if (!isNative && auth) clearDraft(auth.user.id);
-    setNotice(isNative
-      ? `${label}已恢复到当前工作区。`
-      : `${label}已恢复到当前工作区，尚未保存到云端。请点击「同步到云端」。`);
-  };
-
-  const restoreBackup = () => void run("full", async () => {
-    if (!preview) return;
-    if (!requireNoDraft()) return;
-    updateBoard(await api.restoreBoardBackup(preview.text));
-    setPreview(null);
-    loadPoints();
-    finishWorkspaceRestore("文件备份");
-  });
-
-  const restorePoint = () => void run("full", async () => {
-    if (!restoreId) return;
-    if (!requireNoDraft()) return;
-    updateBoard(await api.restoreRestorePoint(restoreId));
-    setRestoreId("");
-    loadPoints();
-    finishWorkspaceRestore("恢复前备份");
-  });
 
   const syncNow = () => void run("sync", async () => {
     if (!auth) return;
@@ -217,30 +152,57 @@ export function DataScreen() {
   const restoreLatest = () => void run("latest", async () => {
     if (!auth || Math.max(auth.sync.version, latestCloudVersion) === 0) return;
     if (!requireNoDraft()) return;
-    if (!window.confirm("用云端最新版覆盖当前工作区？当前工作区有数据时会先保存恢复前备份。")) {
+    if (!window.confirm("用云端最新版覆盖当前工作区？当前工作区未同步到云端的修改将无法找回。继续？")) {
       return;
     }
     const result = await restoreCloudLatest(auth);
     updateBoard(result.board);
     setNotice(`已恢复到云端最新版 ${result.sync.version}。`);
-    loadPoints();
   });
 
+  const loadCloudPreview = (version: number) => {
+    const request = previewRequest.current + 1;
+    previewRequest.current = request;
+    setPreviewVersion(version);
+    setCloudPreview(null);
+    setPreviewError("");
+    setLoadingPreview(true);
+    authApi.syncSnapshotPreview(version)
+      .then((result) => {
+        if (previewRequest.current !== request) return;
+        setCloudPreview(result);
+      })
+      .catch((reason) => {
+        if (previewRequest.current !== request) return;
+        setPreviewError(formatError(reason));
+      })
+      .finally(() => {
+        if (previewRequest.current === request) setLoadingPreview(false);
+      });
+  };
+
+  const closeCloudPreview = () => {
+    previewRequest.current += 1;
+    setPreviewVersion(null);
+    setCloudPreview(null);
+    setPreviewError("");
+    setLoadingPreview(false);
+  };
+
   const restoreCloudPoint = () => void run("cloud", async () => {
-    if (!auth || cloudRestoreVersion == null) return;
+    if (!auth || previewVersion == null || !cloudPreview) return;
     if (!requireNoDraft()) return;
-    const result = await restoreCloudBackup(auth, cloudRestoreVersion);
+    const result = await restoreCloudBackup(auth, previewVersion);
     updateBoard(result.board);
-    setCloudRestoreVersion(null);
+    closeCloudPreview();
     setNotice(
       `已恢复云端版本 ${result.restoredVersion}，并保存为新版本 ${result.savedVersion}。`
     );
-    loadPoints();
   });
 
   return (
     <Page>
-      <AppBar title="数据与备份" subtitle="备份、导入与恢复" onBack={back} compact />
+      <AppBar title="数据与备份" subtitle={isNative ? "本机数据" : "云端备份与恢复"} onBack={back} compact />
       <div className="m-scroll">
         <div className="m-container">
           {error && <Banner tone="error">{error}</Banner>}
@@ -268,14 +230,16 @@ export function DataScreen() {
               )}
               {draftRecoveryPending && (
                 <Banner tone="warn">
-                  本机有未同步草稿待处理。请先到「我的 → 账号与同步」处理，再同步或恢复，避免先上传旧工作区。
+                  本机有未同步草稿待处理。请先点击「处理」恢复或放弃草稿，再同步或恢复，避免先上传旧工作区。
+                  <button type="button" className="m-text-link m-draft-recovery-link" onClick={openDraftRecovery}>
+                    处理
+                  </button>
                 </Banner>
               )}
               <p className="m-sync-note">
                 {auth.sync.dirty || auth.sync.version === 0
                   ? "当前工作区有修改尚未保存到云端。"
                   : "当前工作区已与云端同步。"}
-                恢复文件或恢复前备份后，请点击「同步到云端」。
               </p>
               <div className="m-button-row">
                 <Button
@@ -303,7 +267,7 @@ export function DataScreen() {
                 <span><Icon name="folder" size={18} />本机数据</span>
                 <strong>自动保存在 App 私有目录</strong>
               </div>
-              <p>数据不会上传账号。可使用导出文件迁移，恢复前会自动保存当前工作区。</p>
+              <p>数据不会上传账号，只保存在 App 私有目录。</p>
               <div className="m-storage-meta">
                 <span>{board.counts.all} 只基金</span>
                 <span>{board.counts.holding} 只持仓</span>
@@ -311,39 +275,6 @@ export function DataScreen() {
               </div>
             </Card>
           )}
-
-          <SectionTitle title="存储清理" hint="只清理无用文件" />
-          <Card className="m-storage-card">
-            <p>清理残留临时文件、超过 30 天的研究缓存和过大的应用日志。不会删除持仓、看板、备份文件、恢复点或数据源设置。</p>
-            <div className="m-storage-meta">
-              <Button
-                disabled={Boolean(busy)}
-                onClick={() => void run("cleanup", async () => {
-                  setStorageNotice("");
-                  const report = await api.cleanupUselessFiles();
-                  setStorageNotice(formatCleanupReport(report));
-                })}
-              >
-                {busy === "cleanup" ? "正在清理…" : "清理无用文件"}
-              </Button>
-              <Button
-                disabled={Boolean(busy)}
-                onClick={() => void run("log", async () => {
-                  const text = (await api.readFrontendLog()).trim();
-                  if (!text) {
-                    setStorageNotice("暂无错误记录。");
-                    return;
-                  }
-                  setStorageNotice("");
-                  setLogText(text);
-                  setLogOpen(true);
-                })}
-              >
-                {busy === "log" ? "正在读取…" : "查看错误日志"}
-              </Button>
-            </div>
-            {storageNotice && <p className="m-storage-result" role="status">{storageNotice}</p>}
-          </Card>
 
           {auth && !isNative && (
             <>
@@ -384,7 +315,7 @@ export function DataScreen() {
                     type="button"
                     key={backup.version}
                     className="m-restore-point"
-                    onClick={() => setCloudRestoreVersion(backup.version)}
+                    onClick={() => loadCloudPreview(backup.version)}
                   >
                     <span className="m-restore-icon"><Icon name="cloud" size={18} /></span>
                     <span>
@@ -395,318 +326,115 @@ export function DataScreen() {
                   </button>
                 ))}
               </div>
-              {cloudBackups.length >= 10 && (
-                <Banner tone="warn">云端备份已达 10 个上限；继续同步会自动删除最旧的版本，只保留最近 10 个。</Banner>
+              {cloudBackups.length >= 10 ? (
+                <Banner tone="warn">云端备份已达 10 个上限；继续同步会自动删除最旧的版本，只保留最近 10 个。恢复旧版本会生成一个新版本；恢复前请先同步当前工作区，避免未同步的修改丢失。</Banner>
+              ) : (
+                <Banner icon="info">云端备份随账号保存，最多保留最近 10 个版本；超过后会自动删除最旧版本，恢复旧版本也会生成一个新版本。恢复前请先同步当前工作区，避免未同步的修改丢失。</Banner>
               )}
-              <Banner icon="info">云端备份随账号保存，最多保留最近 10 个版本；超过后会自动删除最旧版本，恢复旧版本也会生成一个新版本，不会丢掉当前数据。</Banner>
             </>
           )}
 
-          <SectionTitle title="导出" hint="文件含个人持仓，分享前请确认接收人" />
-          <div className="m-backup-grid">
-            <button type="button" className="m-backup-card" disabled={Boolean(busy)} onClick={() => void run("full", async () => {
-              if (await api.exportBoardBackup()) setNotice("完整备份已保存。");
-            })}>
-              <Icon name="folder" size={24} />
-              <b>完整备份</b>
-              <span>持仓、设置、净值记录和观察历史</span>
-              <em>{busy === "full" ? "正在处理…" : "导出文件"}</em>
-            </button>
-            <button type="button" className="m-backup-card" disabled={Boolean(busy)} onClick={() => void run("portable", async () => {
-              if (await api.exportBoardPortable()) setNotice("便携备份已保存。");
-            })}>
-              <Icon name="download" size={24} />
-              <b>便携备份</b>
-              <span>只保留持仓与设置，不含历史记录</span>
-              <em>{busy === "portable" ? "正在处理…" : "导出文件"}</em>
-            </button>
-            <button type="button" className="m-backup-card" disabled={Boolean(busy)} onClick={() => void run("holdings", async () => {
-              if (await api.exportHoldingsBackup()) setNotice("持仓表格已保存。");
-            })}>
-              <Icon name="table" size={24} />
-              <b>持仓表格</b>
-              <span>可回到电脑端继续编辑</span>
-              <em>{busy === "holdings" ? "正在处理…" : "导出表格"}</em>
-            </button>
-            <button type="button" className="m-backup-card" disabled={Boolean(busy)} onClick={() => void run("template", async () => {
-              if (await api.copyHoldingsImportTemplate()) setNotice("AI 导入模板已复制，可直接粘贴给豆包等 AI。");
-            })}>
-              <Icon name="guide" size={24} />
-              <b>AI 导入模板</b>
-              <span>复制提示词，配合支付宝/天天基金截图</span>
-              <em>{busy === "template" ? "正在处理…" : "复制到剪贴板"}</em>
-            </button>
-          </div>
 
-          <SectionTitle title="导入与恢复" />
-          <div className="m-settings-group">
-            <ActionRow icon="upload" title="粘贴或导入持仓表格" subtitle="新增或补齐同代码持仓" onClick={() => push({ kind: "import" })} />
-            <ActionRow
-              icon="folder"
-              title="选择备份文件并预览"
-              subtitle={isNative ? "支持电脑端导出的备份" : "支持电脑端导出的备份，恢复后需同步到云端"}
-              onClick={chooseBackup}
-            />
-          </div>
+        </div>
+      </div>
 
-          {preview && (
-            <Card className="m-restore-preview">
-              <SectionTitle
-                title="恢复预览"
-                hint={isNative ? "确认后会替换看板" : "确认后会替换工作区，需再同步到云端"}
+      <BottomSheet
+        open={previewVersion != null}
+        onClose={closeCloudPreview}
+        title="云端备份预览"
+        subtitle={previewVersion != null
+          ? `版本 ${previewVersion}${cloudPreview ? ` · ${cloudPreview.createdAt}` : ""}`
+          : undefined}
+      >
+        {loadingPreview && <Spinner label="正在读取云端版本…" />}
+        {!loadingPreview && previewError && (
+          <>
+            <Banner tone="error">{previewError}</Banner>
+            {previewVersion != null && (
+              <Button onClick={() => loadCloudPreview(previewVersion)}>重新读取</Button>
+            )}
+          </>
+        )}
+        {!loadingPreview && cloudPreview && (
+          <>
+            <div className="m-restore-stats">
+              <div><span>基金</span><b>{cloudPreview.funds} 只</b></div>
+              <div><span>含持仓</span><b>{cloudPreview.holdingFunds} 只</b></div>
+              <div><span>期货</span><b>{cloudPreview.futures.length} 个</b></div>
+              <div><span>备份大小</span><b>{formatCloudBytes(cloudPreview.bytes)}</b></div>
+            </div>
+            {cloudPreview.items.length === 0 ? (
+              <EmptyState
+                icon="cloud"
+                title="这个版本没有基金"
+                body="恢复后当前工作区的基金持仓会被清空。"
               />
-              <div className="m-restore-stats">
-                <div><span>备份基金</span><b>{preview.funds} 只</b></div>
-                <div><span>当前基金</span><b>{board.counts.all} 只</b></div>
-                <div><span>设置</span><b>{preview.includesSettings ? "覆盖" : "保留"}</b></div>
-                <div><span>净值记录</span><b>{preview.includesSnapshots ? "恢复" : "无"}</b></div>
+            ) : (
+              <div className="m-cloud-preview-list">
+                {cloudPreview.items.map((item) => (
+                  <div className="m-cloud-preview-fund" key={item.code}>
+                    <b>{item.name || item.code}</b>
+                    <small>
+                      {item.code}
+                      {item.shares != null || item.costPerShare != null
+                        ? ` · 份额 ${item.shares ?? "—"} · 成本 ${item.costPerShare ?? "—"}`
+                        : " · 仅自选"}
+                      {item.groups.length > 0
+                        ? ` · ${item.groups.map((group) => group === "macd" ? "MACD 观察" : "红利观察").join(" / ")}`
+                        : ""}
+                    </small>
+                  </div>
+                ))}
               </div>
-              <Banner tone="warn">当前看板有数据时，恢复前会先保存一份恢复前备份。请确认文件来自可信来源。</Banner>
-              <div className="m-button-row">
-                <Button onClick={() => setPreview(null)}>取消</Button>
-                <Button variant="primary" disabled={Boolean(busy) || draftRecoveryPending} onClick={restoreBackup}>确认覆盖并恢复</Button>
+            )}
+            {cloudPreview.futures.length > 0 && (
+              <div>
+                <SectionTitle title="期货" hint={`${cloudPreview.futures.length} 个`} />
+                <div className="m-cloud-preview-futures">
+                  {cloudPreview.futures.map((item) => (
+                    <span className="m-cloud-preview-tag" key={item.symbol}>
+                      {item.title || item.symbol}
+                    </span>
+                  ))}
+                </div>
               </div>
-            </Card>
-          )}
-
-          <SectionTitle title="恢复前备份" hint={loadingPoints
-            ? "保留最近 20 个"
-            : pointsFailed && points.length === 0
-              ? "数量未知 · 保留最近 20 个"
-              : `${points.length} 个 · 保留最近 20 个`} action={
-            <button type="button" className="m-text-link" onClick={loadPoints}>刷新</button>
-          } />
-          {loadingPoints && <Spinner label="正在读取恢复前备份…" />}
-          {!loadingPoints && pointsFailed && points.length === 0 && (
-            <EmptyState
-              icon="warning"
-              title="恢复前备份读取失败"
-              body="当前无法确认有哪些恢复前备份。请检查网络后点击「刷新」重试。"
-            >
-              <Button onClick={loadPoints}>重新读取</Button>
-            </EmptyState>
-          )}
-          {!loadingPoints && pointsFailed && points.length > 0 && (
-            <Banner tone="warn">刷新失败，下面仍是上次读取到的恢复前备份。请检查网络后重试。</Banner>
-          )}
-          {!loadingPoints && !pointsFailed && points.length === 0 && (
-            <EmptyState icon="lock" title="还没有恢复前备份" body="在恢复文件、云端备份或恢复前备份前，会先保存当前工作区。" />
-          )}
-          <div className="m-restore-point-list">
-            {points.map((point) => (
-              <button type="button" key={point.id} className="m-restore-point" onClick={() => setRestoreId(point.id)}>
-                <span className="m-restore-icon"><Icon name="lock" size={18} /></span>
-                <span><b>{point.createdAt}</b><small>{point.funds} 只基金 · 操作前自动保存</small></span>
-                <Icon name="next" size={16} />
-              </button>
-            ))}
-          </div>
-          <Banner icon="info">完整备份可在电脑与手机网页版间互导；便携备份只保留持仓和设置，不包含历史记录与观察序列。</Banner>
-        </div>
-      </div>
-
-      <BottomSheet
-        open={Boolean(restoreId)}
-        onClose={() => setRestoreId("")}
-        title="恢复这份备份？"
-        subtitle={points.find((point) => point.id === restoreId)?.createdAt}
-      >
-        <Banner tone="warn">当前看板有数据时会先保存一份新的恢复前备份，然后用所选备份替换。</Banner>
-        <div className="m-button-row">
-          <Button onClick={() => setRestoreId("")}>取消</Button>
-          <Button variant="primary" disabled={Boolean(busy) || draftRecoveryPending} onClick={restorePoint}>确认恢复</Button>
-        </div>
-      </BottomSheet>
-
-      <BottomSheet
-        open={logOpen}
-        onClose={() => setLogOpen(false)}
-        title="最近错误日志"
-        subtitle="最近 16 KB，保存在本机 frontend.log"
-      >
-        <pre style={{ margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: "12px", lineHeight: 1.5, maxHeight: "45vh", overflow: "auto" }}>
-          {logText}
-        </pre>
-        <div className="m-button-row" style={{ marginTop: "12px" }}>
-          <Button
-            icon="copy"
-            onClick={() => void (async () => {
-              const copied = await copyTextToClipboard(logText);
-              toast(copied ? "错误日志已复制" : "复制失败，请长按日志手动复制");
-            })()}
-          >
-            复制日志
-          </Button>
-        </div>
-      </BottomSheet>
-
-      <BottomSheet
-        open={cloudRestoreVersion != null}
-        onClose={() => setCloudRestoreVersion(null)}
-        title="恢复云端备份？"
-        subtitle={cloudBackups.find((backup) => backup.version === cloudRestoreVersion)?.createdAt}
-      >
-        <Banner tone="warn">
-          会用所选版本替换当前工作区，并保存为一个新的云端版本；恢复前会先保存当前工作区。
-        </Banner>
-        <div className="m-button-row">
-          <Button onClick={() => setCloudRestoreVersion(null)}>取消</Button>
-          <Button variant="primary" disabled={Boolean(busy) || draftRecoveryPending} onClick={restoreCloudPoint}>确认恢复</Button>
-        </div>
+            )}
+            <Banner tone="warn">
+              确认后会用这个版本替换当前工作区，并保存为一个新的云端版本；当前工作区尚未同步到云端的修改将无法找回。
+            </Banner>
+            <div className="m-button-row">
+              <Button onClick={closeCloudPreview}>取消</Button>
+              <Button variant="primary" disabled={Boolean(busy) || draftRecoveryPending} onClick={restoreCloudPoint}>确认恢复</Button>
+            </div>
+          </>
+        )}
       </BottomSheet>
     </Page>
   );
 }
-export function ImportScreen() {
-  const { board, back, updateBoard, toast } = useMobile();
-  const [text, setText] = useState("");
-  const [preview, setPreview] = useState<ReturnType<typeof parseHoldingsImport>>();
-  const [overwrite, setOverwrite] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const existing = useMemo(() => new Map(board.rows.map((row) => [row.code, row])), [board.rows]);
-  const existingCount = preview?.rows.filter((row) => existing.has(row.code)).length ?? 0;
-
-  const parse = () => {
-    setError("");
-    setPreview(parseHoldingsImport(text));
-  };
-
-  const loadFile = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const value = await api.readHoldingsImportFile();
-      if (value == null) return;
-      setText(value);
-      setPreview(parseHoldingsImport(value));
-      setOverwrite(false);
-    } catch (reason) {
-      setError(formatError(reason));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const confirm = async () => {
-    if (!preview || preview.errors.length || busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      const result = await api.importHoldings(preview.rows, existingCount > 0 && overwrite);
-      updateBoard(result.board);
-      toast(isNative
-        ? `新增 ${result.report.added} 只，更新 ${result.report.updated} 只`
-        : `已导入当前工作区，尚未同步到云端`);
-      back();
-    } catch (reason) {
-      setError(formatError(reason));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Page>
-      <AppBar title="导入持仓" subtitle="粘贴表格或选择文件" onBack={back} compact />
-      <div className="m-scroll">
-        <div className="m-container">
-          <Banner icon="info">表头必须为：基金代码、基金名称、持有份额、每份成本。字段用 Tab 分隔，缺失项填“-”。</Banner>
-          <div className="m-button-row">
-            <Button icon="folder" disabled={busy} onClick={() => void loadFile()}>选择持仓文件</Button>
-            <Button icon="guide" disabled={busy} onClick={() => void api.copyHoldingsImportTemplate().then((copied) => {
-              if (copied) toast("导入模板已复制");
-            }).catch((reason) => setError(formatError(reason)))}>复制模板</Button>
-          </div>
-          <Card>
-            <SectionTitle title="粘贴持仓文本" hint="也可从聊天记录直接粘贴" />
-            <textarea
-              className="m-import-textarea"
-              spellCheck={false}
-              value={text}
-              onChange={(event) => { setText(event.target.value); setPreview(undefined); }}
-              placeholder={"基金代码\t基金名称\t持有份额\t每份成本\n005693\t广发中证军工ETF联接C\t10000.00\t0.9500"}
-            />
-            <Button variant="primary" block disabled={!text.trim() || busy} onClick={parse}>预览持仓</Button>
-          </Card>
-          {error && <Banner tone="error">{error}</Banner>}
-          {preview && preview.errors.length > 0 && (
-            <Card className="m-import-errors">
-              <SectionTitle title={`发现 ${preview.errors.length} 处格式问题`} />
-              <ul>{preview.errors.slice(0, 30).map((message) => <li key={message}>{message}</li>)}</ul>
-              {preview.errors.length > 30 && <p>仅显示前 30 处。</p>}
-            </Card>
-          )}
-          {preview && preview.errors.length === 0 && (
-            <Card>
-              <SectionTitle title="导入预览" hint={`${preview.rows.length} 只 · 已有 ${existingCount} 只`} />
-              <div className="m-import-preview">
-                <div className="m-import-preview-head"><span>基金</span><span>导入份额</span><span>导入成本</span><span>当前</span></div>
-                {preview.rows.map((row) => {
-                  const current = existing.get(row.code);
-                  return (
-                    <div className="m-import-preview-row" key={row.code}>
-                      <span><b>{current?.name ?? row.name ?? row.code}</b><small>{row.code}</small></span>
-                      <span>{row.shares ?? "—"}</span>
-                      <span>{row.cost ?? "—"}</span>
-                      <span>{current ? `${current.shares ?? "—"} / ${current.cost ?? "—"}` : "新增"}</span>
-                    </div>
-                  );
-                })}
-              </div>
-              {existingCount > 0 && (
-                <label className="m-check-row">
-                  <input type="checkbox" checked={overwrite} onChange={(event) => setOverwrite(event.target.checked)} />
-                  <span><b>覆盖已有份额和成本</b><small>默认只补齐空白字段；同基金多平台持有请先自行合并后导入。</small></span>
-                </label>
-              )}
-              <Button variant="primary" block disabled={busy} onClick={() => void confirm()}>
-                {busy ? "正在导入…" : "确认导入持仓"}
-              </Button>
-            </Card>
-          )}
-        </div>
-      </div>
-    </Page>
-  );
-}
-
 export function AppearanceScreen() {
-  const { board, back, updateBoard, toast } = useMobile();
-  const [theme, setTheme] = useState(() => normalizeMobileTheme(board.settings.theme));
-  const [busy, setBusy] = useState(false);
+  const { back, toast } = useMobile();
+  const [theme, setTheme] = useState(() => readStoredMobileTheme());
   const saved = useRef(false);
-  const initialTheme = useRef(normalizeMobileTheme(board.settings.theme));
+  const initialTheme = useRef(readStoredMobileTheme());
 
   useEffect(() => () => {
     if (saved.current) return;
     applyMobileTheme(resolveMobileTheme(initialTheme.current, systemPrefersDark()));
   }, []);
 
-  const save = async () => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const interval = [5, 10, 30, 60].includes(board.settings.refreshInterval)
-        ? board.settings.refreshInterval
-        : 10;
-      const next = await api.saveSettings(theme, interval);
-      storeMobileTheme(next.settings.theme);
-      applyMobileTheme(resolveMobileTheme(next.settings.theme, systemPrefersDark()));
-      saved.current = true;
-      updateBoard(next);
-      toast("外观设置已保存");
-      back();
-    } catch (reason) {
-      toast(formatError(reason));
-    } finally {
-      setBusy(false);
-    }
+  // 外观只保存在本机，不写入账号看板、不触发云端同步。
+  const save = () => {
+    storeMobileTheme(theme);
+    applyMobileTheme(resolveMobileTheme(theme, systemPrefersDark()));
+    saved.current = true;
+    toast("外观设置已保存");
+    back();
   };
 
   return (
     <Page>
-      <AppBar title="外观" onBack={back} compact />
+      <AppBar title="外观与显示" onBack={back} compact />
       <div className="m-scroll">
         <div className="m-container">
           <Card>
@@ -730,7 +458,7 @@ export function AppearanceScreen() {
             </div>
           </Card>
           <Banner icon="timer">App 在前台时每 {MOBILE_REFRESH_SECONDS} 秒自动更新；回到前台会立即补拉。弱网时先显示上次数据。</Banner>
-          <Button variant="primary" block disabled={busy} onClick={() => void save()}>{busy ? "正在保存…" : "保存设置"}</Button>
+          <Button variant="primary" block onClick={save}>保存设置</Button>
         </div>
       </div>
     </Page>
@@ -955,7 +683,6 @@ export function AboutScreen() {
             </Card>
           ) : null}
           <div className="m-settings-group">
-            <ActionRow icon="shield" title="免责声明与数据来源" onClick={() => push({ kind: "disclaimer" })} />
             <ActionRow
               icon="guide"
               title="应用版本说明"
@@ -1009,8 +736,8 @@ export function DisclaimerScreen() {
           <p>净值、盘中估算、指数、期货、板块与资金流来自公开接口，可能延迟、缺失或出现错误。盘中估算不是官方净值，也不能作为成交依据。</p>
           <h2>{isNative ? "本地数据" : "数据与隐私"}</h2>
           <p>{isNative
-            ? "持仓和设置只保存在本机，不上传账号或持仓。导出备份、图片和分享文件可能包含个人持仓信息，请自行确认接收对象。"
-            : "网页版需要手机号账号。编辑后的工作副本默认只保留在当前浏览器和会话中，只有点击「同步到云端」才写入账号；不接入交易账户。导出备份、图片和分享文件可能包含个人持仓信息，请自行确认接收对象。"}</p>
+            ? "持仓和设置只保存在本机，不上传账号或持仓。图片和分享文件可能包含个人持仓信息，请自行确认接收对象。"
+            : "网页版需要手机号账号。编辑后的工作副本默认只保留在当前浏览器和会话中，只有点击「同步到云端」才写入账号；不接入交易账户。图片和分享文件可能包含个人持仓信息，请自行确认接收对象。"}</p>
           <h2>投资风险</h2>
           <p>基金和期货均存在本金损失风险。历史表现、温度、MACD 适配度和红利估值不预示未来收益，任何操作决定均由用户自行承担。</p>
           <h2>数据来源与商标</h2>
@@ -1026,7 +753,6 @@ export function CommunityScreen() {
   const { back, toast } = useMobile();
   const [savingQr, setSavingQr] = useState<"wechat" | "qq" | "">("");
   const [zoomedQr, setZoomedQr] = useState<"wechat" | "qq" | "">("");
-  const closeButtonRef = useRef<HTMLButtonElement>(null);
   const remoteQr = useCommunityQr();
   const groupQr = remoteQr.imageUrl;
   const channels = [
@@ -1051,24 +777,6 @@ export function CommunityScreen() {
   ];
 
   const zoomed = channels.find((channel) => channel.id === zoomedQr) ?? null;
-
-  useEffect(() => {
-    if (!zoomed) return;
-    const previousFocus = document.activeElement as HTMLElement | null;
-    const previousOverflow = document.body.style.overflow;
-    // 锁定底层页面滚动，避免在浮层上滑动时带动社群页。
-    document.body.style.overflow = "hidden";
-    closeButtonRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setZoomedQr("");
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-      document.body.style.overflow = previousOverflow;
-      previousFocus?.focus?.();
-    };
-  }, [zoomed]);
 
   const copy = async (channel: (typeof channels)[number]) => {
     try {
@@ -1143,32 +851,77 @@ export function CommunityScreen() {
         </div>
       </div>
       {zoomed && (
-        <div
-          className="m-qr-lightbox"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`${zoomed.title}二维码大图`}
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setZoomedQr("");
-          }}
-        >
-          <button
-            ref={closeButtonRef}
-            type="button"
-            className="m-qr-lightbox-close"
-            onClick={() => setZoomedQr("")}
-            aria-label="关闭二维码预览"
-          >
-            <Icon name="close" size={20} />
-          </button>
-          <img src={zoomed.image} alt={`${zoomed.title}二维码大图`} />
-          <div className="m-qr-lightbox-caption">
-            <b>{zoomed.title}</b>
-            <span>{zoomed.value}</span>
-          </div>
-        </div>
+        <QrLightbox
+          image={zoomed.image}
+          alt={`${zoomed.title}二维码大图`}
+          title={zoomed.title}
+          subtitle={zoomed.value}
+          onClose={() => setZoomedQr("")}
+        />
       )}
     </Page>
+  );
+}
+
+function QrLightbox({
+  image,
+  alt,
+  title,
+  subtitle,
+  onClose
+}: {
+  image: string;
+  alt: string;
+  title: string;
+  subtitle: string;
+  onClose: () => void;
+}) {
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    const previousFocus = document.activeElement as HTMLElement | null;
+    const previousOverflow = document.body.style.overflow;
+    // 锁定底层页面滚动，避免在浮层上滑动时带动底层页面。
+    document.body.style.overflow = "hidden";
+    closeButtonRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onCloseRef.current();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = previousOverflow;
+      previousFocus?.focus?.();
+    };
+  }, []);
+
+  return (
+    <div
+      className="m-qr-lightbox"
+      role="dialog"
+      aria-modal="true"
+      aria-label={alt}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onCloseRef.current();
+      }}
+    >
+      <button
+        ref={closeButtonRef}
+        type="button"
+        className="m-qr-lightbox-close"
+        onClick={() => onCloseRef.current()}
+        aria-label="关闭二维码预览"
+      >
+        <Icon name="close" size={20} />
+      </button>
+      <img src={image} alt={alt} />
+      <div className="m-qr-lightbox-caption">
+        <b>{title}</b>
+        <span>{subtitle}</span>
+      </div>
+    </div>
   );
 }
 
@@ -1303,22 +1056,59 @@ export function ShareScreen() {
 
 export function SupportScreen() {
   const { back } = useMobile();
+  const [zoomedQr, setZoomedQr] = useState<"wechat" | "alipay" | "">("");
+  const channels = [
+    {
+      id: "wechat" as const,
+      title: "微信赞赏",
+      value: "请核对收款人",
+      image: wechatQr,
+      hint: "打开微信扫一扫，或在相册中识别"
+    },
+    {
+      id: "alipay" as const,
+      title: "支付宝赞赏",
+      value: "支付前确认收款人",
+      image: alipayQr,
+      hint: "打开支付宝扫一扫，或在相册中识别"
+    }
+  ];
+  const zoomed = channels.find((channel) => channel.id === zoomedQr) ?? null;
   return (
     <Page>
       <AppBar title="支持开发" subtitle="自愿赞赏 · 不解锁功能 · 不影响更新" onBack={back} compact />
       <div className="m-scroll">
         <div className="m-container">
-          <Card className="m-qr-card">
-            <img src={wechatQr} alt="微信赞赏码" />
-            <div><b>微信赞赏</b><span>打开微信扫一扫，或在相册中识别</span><strong>请核对收款人</strong></div>
-          </Card>
-          <Card className="m-qr-card">
-            <img src={alipayQr} alt="支付宝赞赏码" />
-            <div><b>支付宝赞赏</b><span>打开支付宝扫一扫，或在相册中识别</span><strong>支付前确认收款人</strong></div>
-          </Card>
+          {channels.map((channel) => (
+            <Card className="m-qr-card" key={channel.id}>
+              <button
+                type="button"
+                className="m-qr-zoom"
+                onClick={() => setZoomedQr(channel.id)}
+                aria-label={`放大查看${channel.title}二维码`}
+              >
+                <img src={channel.image} alt={`${channel.title}二维码`} />
+              </button>
+              <div>
+                <b>{channel.title}</b>
+                <span>{channel.hint}</span>
+                <strong>{channel.value}</strong>
+              </div>
+            </Card>
+          ))}
+          <p className="m-chart-note">点击二维码可放大查看；手机不能直接识别自己屏幕上的二维码，可截图后从相册识别。</p>
           <Banner icon="heart">赞赏完全自愿，不会收集支付信息，也不会解锁额外功能或影响数据与更新。</Banner>
         </div>
       </div>
+      {zoomed && (
+        <QrLightbox
+          image={zoomed.image}
+          alt={`${zoomed.title}二维码大图`}
+          title={zoomed.title}
+          subtitle={zoomed.value}
+          onClose={() => setZoomedQr("")}
+        />
+      )}
     </Page>
   );
 }
@@ -1329,10 +1119,12 @@ export function GuideScreen() {
     ["01", "添加基金", "搜索代码或名称，选择是否加入 MACD / 红利观察。加入观察后需要联网计算。"],
     ["02", "填写持仓", "持有份额 × 最新净值得到金额；每份成本用于计算持有收益，不是总成本。"],
     ["03", "理解盘中估算", "估算不是官方净值。ETF 联接优先按目标 ETF 传导，其他基金按公开估值源计算。"],
-    ["04", "批量导入", "从支付宝、天天基金截取持仓，用 AI 按四列模板生成表格；确认预览后再导入。"],
-    ["05", "同步与备份", isNative
-      ? "数据只保存在本机。导出完整备份文件可换机或回到电脑端恢复，恢复前会自动保存当前工作区。"
-      : "编辑后先保存在当前工作区，点击「同步到云端」才写入账号。也可导出完整备份文件，在电脑端或另一台设备恢复。"],
+    ["04", isNative ? "本机存储" : "云端恢复", isNative
+      ? "本机数据只保存在 App 私有目录，不上传云账号。"
+      : "在电脑端编辑并同步到云端；手机网页版登录同一账号后，在「数据与备份」点击云端版本先预览，确认后才恢复。也可以点「恢复云端最新版」，同样会先确认再覆盖。"],
+    ["05", isNative ? "本机数据" : "同步到云端", isNative
+      ? "数据只保存在本机，移动端不提供导入导出；需要留存或迁移请在电脑端导出。"
+      : "编辑后先保存在当前工作区，点击「同步到云端」才写入账号。移动端不提供导入导出，需要离线留存或迁移请在电脑端导出备份。"],
     ["06", "刷新与弱网", "仅在前台按设置间隔刷新。回前台会补拉一次；失败时保留上次数据和时间。"]
   ];
   return (

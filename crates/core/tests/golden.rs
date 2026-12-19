@@ -465,13 +465,22 @@ fn futures_axis_matches_swift() {
 fn swift_backup_v2_decodes_in_rust() {
     let board: Board =
         serde_json::from_slice(&std::fs::read(fixture("scenario-metrics.json")).unwrap()).unwrap();
-    let encoded = BoardBackup::export_restore_point(&board).unwrap();
+    // 旧版本曾写出 v2 格式的恢复点与备份，仍需能正常读取。
+    let encoded = serde_json::to_vec(&serde_json::json!({
+        "version": 2,
+        "board": board,
+    }))
+    .unwrap();
     let backup = BoardBackup::decode(&encoded).unwrap();
     assert_eq!(backup.version, 2);
     assert!(backup.includes_settings());
     assert!(backup.includes_snapshots());
     assert_eq!(backup.board.holdings.len(), board.holdings.len());
-    let reencoded = BoardBackup::export_restore_point(&backup.board).unwrap();
+    let reencoded = serde_json::to_vec(&serde_json::json!({
+        "version": 2,
+        "board": backup.board,
+    }))
+    .unwrap();
     let again = BoardBackup::decode(&reencoded).unwrap();
     assert_eq!(again.board, backup.board);
 }

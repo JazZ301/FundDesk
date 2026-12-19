@@ -377,93 +377,6 @@ async fn export_board_portable(window: tauri::WebviewWindow) -> Result<bool, Str
     .await
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RestorePointView {
-    id: String,
-    created_at: String,
-    funds: usize,
-}
-
-#[tauri::command]
-fn restore_points(state: State<'_, AppState>) -> Result<Vec<RestorePointView>, String> {
-    let directory = state.storage.restore_directory();
-    let entries = match std::fs::read_dir(&directory) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("读取恢复点失败：{error}")),
-    };
-    let mut points = entries
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            entry
-                .path()
-                .extension()
-                .is_some_and(|value| value == "json")
-        })
-        .filter_map(|entry| {
-            let id = entry.file_name().to_string_lossy().to_string();
-            let board = funddesk_core::backup::restore_point_for(&entry.path()).ok()?;
-            if !funddesk_core::backup::board_has_data(&board) {
-                return None;
-            }
-            let created_at = id
-                .split_once('.')
-                .and_then(|(seconds, _)| seconds.parse::<f64>().ok())
-                .and_then(|seconds| {
-                    chrono::DateTime::from_timestamp(seconds as i64, 0).map(|value| {
-                        value
-                            .with_timezone(&chrono::Local)
-                            .format("%Y-%m-%d %H:%M:%S")
-                            .to_string()
-                    })
-                })
-                .unwrap_or_else(|| "时间未知".to_string());
-            Some(RestorePointView {
-                id,
-                created_at,
-                funds: board.holdings.len(),
-            })
-        })
-        .collect::<Vec<_>>();
-    points.sort_by(|left, right| right.id.cmp(&left.id));
-    points.truncate(50);
-    Ok(points)
-}
-
-#[tauri::command]
-fn restore_restore_point(app: AppHandle, id: String) -> Result<BoardView, String> {
-    if id.contains('/') || id.contains('\\') || !id.ends_with(".json") {
-        return Err("恢复点标识无效。".to_string());
-    }
-    let state = app.state::<AppState>();
-    if !service::try_begin_refresh(&state, false) {
-        return Err("基金数据正在刷新，请稍后重试。".to_string());
-    }
-    let path = state.storage.restore_directory().join(&id);
-    let restored = match funddesk_core::backup::restore_point_for(&path) {
-        Ok(restored) => restored,
-        Err(error) => {
-            service::finish_refresh(&state, false);
-            return Err(error.to_string());
-        }
-    };
-    let result = {
-        let mut current = state.board.lock().unwrap();
-        funddesk_core::backup::restore_board(&state.storage, &restored, &current)
-            .map(|_| {
-                *current = restored;
-            })
-            .map_err(|error| error.to_string())
-    };
-    service::finish_refresh(&state, false);
-    result?;
-    let view = service::bootstrap(&state).board;
-    let _ = app.emit("board://updated", &view);
-    update_tray(&app);
-    Ok(view)
-}
-
 #[tauri::command]
 fn restore_board_backup(app: AppHandle, text: String) -> Result<BoardView, String> {
     if text.len() as u64 > MAX_BOARD_BACKUP_BYTES {
@@ -478,12 +391,16 @@ fn restore_board_backup(app: AppHandle, text: String) -> Result<BoardView, Strin
     let result = {
         let mut current = state.board.lock().unwrap();
         let restored = backup.restored_board(&current);
-        funddesk_core::backup::restore_board(&state.storage, &restored, &current).map(|_| {
-            *current = restored;
-        })
+        state
+            .storage
+            .save(&restored)
+            .map(|_| {
+                *current = restored;
+            })
+            .map_err(|error| error.to_string())
     };
     service::finish_refresh(&state, false);
-    result.map_err(|error| error.to_string())?;
+    result?;
     let view = service::bootstrap(&state).board;
     let _ = app.emit("board://updated", &view);
     update_tray(&app);
@@ -696,6 +613,12 @@ async fn fund_disclosure(
 ) -> Result<funddesk_core::research::FundDisclosure, String> {
     let state = app.state::<AppState>();
     service::fund_disclosure(&state, &code).await
+}
+
+#[tauri::command]
+async fn fund_fee_rate(app: AppHandle, code: String) -> Result<service::FundFeeRateView, String> {
+    let state = app.state::<AppState>();
+    service::fund_fee_rate(&state, &code).await
 }
 
 #[tauri::command]
@@ -1237,8 +1160,6 @@ pub fn run() {
         read_board_backup,
         export_board_backup,
         export_board_portable,
-        restore_points,
-        restore_restore_point,
         restore_board_backup,
         open_data_directory,
         import_holdings,
@@ -1262,6 +1183,7 @@ pub fn run() {
         save_mobile_image,
         stock_history,
         fund_disclosure,
+        fund_fee_rate,
         fund_theme_news,
         market_center,
         futures_quotes,
@@ -1270,12 +1192,30 @@ pub fn run() {
         reorder_futures,
         futures_intraday,
         futures_detail,
+        cloud::cloud_auth_config,
         cloud::cloud_captcha,
         cloud::cloud_login,
+        cloud::cloud_register,
         cloud::cloud_session,
+        cloud::cloud_session_state,
         cloud::cloud_logout,
+        cloud::cloud_workspace,
+        cloud::cloud_sip_capability,
+        cloud::cloud_sip_plans,
+        cloud::cloud_sip_plan,
+        cloud::cloud_sip_batch,
+        cloud::cloud_sip_preview_plan,
+        cloud::cloud_sip_create_plan,
+        cloud::cloud_sip_revise_plan,
+        cloud::cloud_sip_pause_plan,
+        cloud::cloud_sip_resume_plan,
+        cloud::cloud_sip_stop_plan,
+        cloud::cloud_sip_not_debited,
         cloud::cloud_sync_upload,
-        cloud::cloud_sync_restore
+        cloud::cloud_sync_restore,
+        cloud::cloud_auto_sync_status,
+        cloud::cloud_auto_sync,
+        cloud::cloud_auto_sync_resolve
     ]);
 
     #[cfg(mobile)]
@@ -1302,8 +1242,6 @@ pub fn run() {
         read_board_backup,
         export_board_backup,
         export_board_portable,
-        restore_points,
-        restore_restore_point,
         restore_board_backup,
         import_holdings,
         save_settings,
@@ -1318,6 +1256,7 @@ pub fn run() {
         save_mobile_image,
         stock_history,
         fund_disclosure,
+        fund_fee_rate,
         fund_theme_news,
         market_center,
         futures_quotes,

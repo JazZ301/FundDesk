@@ -1,7 +1,7 @@
 {
   "name": "funddesk",
   "private": true,
-  "version": "1.0.43",
+  "version": "1.0.46",
   "license": "MIT",
   "type": "module",
   "scripts": {

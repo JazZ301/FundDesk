@@ -40,7 +40,6 @@ const MUTATING_COMMANDS = new Set([
   "set_groups",
   "move_detail_tab",
   "import_holdings",
-  "restore_restore_point",
   "restore_board_backup",
   "add_futures",
   "remove_futures",
@@ -206,10 +205,41 @@ function handleForbidden(text: string) {
   }
 }
 
-async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+const DEFAULT_WEB_TIMEOUT_MS = 15_000;
+const DEFAULT_INVOKE_TIMEOUT_MS = 30_000;
+const AUTH_ME_TIMEOUT_MS = 10_000;
+
+// 弱网或网络切换时浏览器可能很久不返回，给请求加上限时，避免启动页一直转圈。
+async function fetchWithTimeout(
+  input: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  if (!(timeoutMs > 0) || typeof AbortController === "undefined") {
+    return fetch(input, init);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new Error("请求超时，请稍后重试");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function invoke<T>(
+  cmd: string,
+  args?: Record<string, unknown>,
+  timeoutMs = DEFAULT_INVOKE_TIMEOUT_MS
+): Promise<T> {
   if (isNative) return tauriInvoke<T>(cmd, args);
   const body = JSON.stringify({ cmd, args: args ?? {} });
-  const response = await fetch("/api/invoke", {
+  const response = await fetchWithTimeout("/api/invoke", {
     method: "POST",
     credentials: "same-origin",
     headers: {
@@ -219,7 +249,7 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
       ...getDeviceInfoHeaders()
     },
     body
-  });
+  }, timeoutMs);
   const text = await response.text();
   if (!response.ok) {
     if (response.status === 401) notifyUnauthorized();
@@ -240,9 +270,10 @@ async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T
 
 async function webRequest<T>(
   path: string,
-  init: RequestInit = {}
+  init: RequestInit = {},
+  timeoutMs = DEFAULT_WEB_TIMEOUT_MS
 ): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetchWithTimeout(path, {
     ...init,
     credentials: "same-origin",
     headers: {
@@ -252,7 +283,7 @@ async function webRequest<T>(
       ...(init.body ? { "Content-Type": "application/json" } : {}),
       ...(init.headers ?? {})
     }
-  });
+  }, timeoutMs);
   const text = await response.text();
   let data: Record<string, unknown> = {};
   if (text) {
@@ -466,12 +497,6 @@ export type BoardBackupPreview = {
   includesSnapshots: boolean;
 };
 
-export type RestorePoint = {
-  id: string;
-  createdAt: string;
-  funds: number;
-};
-
 export type Bootstrap = {
   board: BoardView;
   platform: string;
@@ -568,6 +593,21 @@ export type FundProfile = {
   originalFee?: string;
   purchaseFee?: string;
   recent: PeriodResult[];
+};
+
+export type FundFeeSource = "purchase" | "original";
+
+/** 公开申购费率（用于定投「预计费率」默认预填）。 */
+export type FundFeeRate = {
+  code: string;
+  /** 公开优惠申购费率原文，例如 "0.12%"。 */
+  purchaseFee?: string;
+  /** 基金公司原申购费率原文，例如 "1.20%"。 */
+  originalFee?: string;
+  /** 可直接填入定投预计费率的小数比率，例如 "0.0012"；无公开费率时缺省。 */
+  feeRate?: string;
+  /** feeRate 采用的费率来源。 */
+  feeSource?: FundFeeSource;
 };
 
 export type DisclosureHolding = {
@@ -968,9 +1008,216 @@ export type CloudBackup = {
   createdAt: string;
 };
 
+export type CloudBackupFundPreview = {
+  code: string;
+  name: string;
+  shares: string | null;
+  costPerShare: string | null;
+  groups: Array<"macd" | "red">;
+};
+
+export type CloudBackupPreview = {
+  version: number;
+  createdAt: string;
+  bytes: number;
+  funds: number;
+  holdingFunds: number;
+  futures: { symbol: string; title: string }[];
+  items: CloudBackupFundPreview[];
+};
+
 type HoldingsImportResult = {
   board: BoardView;
   report: { added: number; updated: number; unchanged: number };
+};
+
+export type SipCapability = {
+  buildEnabled: boolean;
+  entryEnabled: boolean;
+  existingAccess: boolean;
+};
+
+export type SipScheduleFrequency = "daily" | "weekly" | "biweekly" | "monthly";
+export type SipPlanStatus = "active" | "paused" | "stopped";
+export type SipBatchStatus = "pending" | "applied" | "skipped" | "reversed";
+
+export type SipScheduleView = {
+  frequency: SipScheduleFrequency;
+  weekday: number | null;
+  day: number | null;
+  startDate: string;
+  endDate: string | null;
+};
+
+export type SipPlanVersionView = {
+  version: number;
+  effectiveFrom: string;
+  amount: string;
+  feeRate: string;
+  schedule: SipScheduleView;
+};
+
+export type SipStatusChangeView = {
+  effectiveFrom: string;
+  status: SipPlanStatus;
+};
+
+export type SipPlanView = {
+  planId: string;
+  fundCode: string;
+  revision: number;
+  status: SipPlanStatus;
+  confirmedThrough: string | null;
+  version: number;
+  effectiveFrom: string;
+  amount: string;
+  feeRate: string;
+  schedule: SipScheduleView;
+  versions: SipPlanVersionView[];
+  statusChanges: SipStatusChangeView[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type SipNextExecutionView = {
+  effectiveDate: string;
+  scheduledDates: string[];
+  planVersion: number;
+  amount: string;
+  feeRate: string;
+};
+
+export type SipHoldingProjectionView = {
+  shares: string;
+  costBasis: string | null;
+  costPerShare: string | null;
+};
+
+export type SipManualView = {
+  shares: string;
+  costBasis: string | null;
+  watermark: number;
+};
+
+export type SipHoldingView = {
+  fundCode: string;
+  shares: string;
+  costBasis: string | null;
+  costPerShare: string | null;
+  costIncomplete: boolean;
+  accountWatermark: number;
+  manual: SipManualView;
+};
+
+export type SipLatestBatchView = {
+  effectiveDate: string;
+  status: SipBatchStatus;
+  appliedAt: string | null;
+};
+
+export type SipPlanListItem = SipPlanView & {
+  nextExecution: SipNextExecutionView | null;
+  latestBatch: SipLatestBatchView | null;
+};
+
+export type SipPlanListResponse = {
+  asOfDate: string;
+  plans: SipPlanListItem[];
+};
+
+export type SipPlanDetailResponse = {
+  asOfDate: string;
+  plan: SipPlanView;
+  nextExecution: SipNextExecutionView | null;
+  holding: SipHoldingView;
+};
+
+export type SipPostingView = {
+  navDate: string;
+  nav: string;
+  navSource: string | null;
+  amount: string;
+  feeRate: string;
+  shares: string;
+  costBasisDelta: string;
+};
+
+export type SipBatchView = {
+  effectiveDate: string;
+  scheduledDates: string[];
+  status: SipBatchStatus;
+  sequence: number | null;
+  absorbed: boolean;
+  planVersion: number;
+  calendarVersion: number;
+  plannedAmount: string;
+  plannedFeeRate: string;
+  posting: SipPostingView | null;
+  holdingBefore: SipHoldingProjectionView | null;
+  holdingAfter: SipHoldingProjectionView | null;
+  appliedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type SipBatchesResponse = {
+  asOfDate: string;
+  planId: string;
+  fundCode: string;
+  batches: SipBatchView[];
+  hasMore: boolean;
+  nextBefore: string | null;
+  holding: SipHoldingView;
+};
+
+export type SipBatchDetailResponse = {
+  asOfDate: string;
+  planId: string;
+  fundCode: string;
+  batch: SipBatchView;
+  holding: SipHoldingView;
+};
+
+export type SipCreatePlanRequest = {
+  fundCode: string;
+  amount: string;
+  feeRate?: string;
+  schedule: SipScheduleView;
+};
+
+export type SipPlanPreviewResponse = {
+  asOfDate: string;
+  nextExecution: SipNextExecutionView | null;
+};
+
+export type SipEditScheduleRequest = {
+  frequency: SipScheduleFrequency;
+  weekday: number | null;
+  day: number | null;
+  startDate: string | null;
+  endDate: string | null;
+};
+
+export type SipRevisePlanRequest = {
+  expectedRevision: number;
+  effectiveFrom: string;
+  amount: string;
+  feeRate?: string;
+  schedule: SipEditScheduleRequest;
+};
+
+export type SipStatusChangeRequest = {
+  expectedRevision: number;
+  effectiveFrom?: string;
+};
+
+export type SipBatchActionResponse = {
+  asOfDate: string;
+  planId: string;
+  fundCode: string;
+  changed: boolean;
+  batch: SipBatchView;
+  holding: SipHoldingView;
 };
 
 export const authApi = {
@@ -985,7 +1232,7 @@ export const authApi = {
   me: () =>
     isNative
       ? Promise.reject(new Error("仅网页版需要登录"))
-      : webRequest<AuthPayload>("/api/auth/me"),
+      : webRequest<AuthPayload>("/api/auth/me", {}, AUTH_ME_TIMEOUT_MS),
   register: (payload: {
     phone: string;
     password: string;
@@ -1020,6 +1267,10 @@ export const authApi = {
   syncDraft: () => webRequest<SyncDraft>("/api/sync/draft"),
   syncSnapshots: () =>
     webRequest<{ snapshots: CloudBackup[] }>("/api/sync/snapshots", { cache: "no-store" }),
+  syncSnapshotPreview: (version: number) =>
+    webRequest<CloudBackupPreview>(`/api/sync/snapshots/preview?version=${version}`, {
+      cache: "no-store"
+    }),
   syncSnapshotRestore: (version: number, baseVersion: number) =>
     webRequest<{
       board: BoardView;
@@ -1046,6 +1297,92 @@ export const authApi = {
     })
 };
 
+export const sipApi = {
+  capability: () =>
+    webRequest<SipCapability>("/api/sip/capability", { cache: "no-store" }),
+  plans: () =>
+    webRequest<SipPlanListResponse>("/api/sip/plans", { cache: "no-store" }),
+  plan: (planId: string) =>
+    webRequest<SipPlanDetailResponse>(
+      `/api/sip/plans/${encodeURIComponent(planId)}`,
+      { cache: "no-store" }
+    ),
+  batches: (
+    planId: string,
+    options: { limit?: number; before?: string | null } = {}
+  ) => {
+    const params = new URLSearchParams();
+    params.set("limit", String(options.limit ?? 20));
+    if (options.before) params.set("before", options.before);
+    return webRequest<SipBatchesResponse>(
+      `/api/sip/plans/${encodeURIComponent(planId)}/batches?${params.toString()}`,
+      { cache: "no-store" }
+    );
+  },
+  batch: (planId: string, effectiveDate: string) =>
+    webRequest<SipBatchDetailResponse>(
+      `/api/sip/plans/${encodeURIComponent(planId)}/batches/${encodeURIComponent(effectiveDate)}`,
+      { cache: "no-store" }
+    ),
+  preview: (payload: SipCreatePlanRequest) =>
+    webRequest<SipPlanPreviewResponse>("/api/sip/plans/preview", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      cache: "no-store"
+    }),
+  createPlan: (payload: SipCreatePlanRequest, idempotencyKey: string) =>
+    webRequest<SipPlanDetailResponse>("/api/sip/plans", {
+      method: "POST",
+      headers: { "Idempotency-Key": idempotencyKey },
+      body: JSON.stringify(payload),
+      cache: "no-store"
+    }),
+  revisePlan: (planId: string, payload: SipRevisePlanRequest) =>
+    webRequest<SipPlanDetailResponse>(
+      `/api/sip/plans/${encodeURIComponent(planId)}/versions`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+        cache: "no-store"
+      }
+    ),
+  pausePlan: (planId: string, payload: SipStatusChangeRequest) =>
+    webRequest<SipPlanDetailResponse>(
+      `/api/sip/plans/${encodeURIComponent(planId)}/pause`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+        cache: "no-store"
+      }
+    ),
+  resumePlan: (planId: string, payload: SipStatusChangeRequest) =>
+    webRequest<SipPlanDetailResponse>(
+      `/api/sip/plans/${encodeURIComponent(planId)}/resume`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+        cache: "no-store"
+      }
+    ),
+  stopPlan: (planId: string, payload: SipStatusChangeRequest) =>
+    webRequest<SipPlanDetailResponse>(
+      `/api/sip/plans/${encodeURIComponent(planId)}/stop`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+        cache: "no-store"
+      }
+    ),
+  notDebited: (planId: string, effectiveDate: string) =>
+    webRequest<SipBatchActionResponse>(
+      `/api/sip/plans/${encodeURIComponent(planId)}/batches/${encodeURIComponent(effectiveDate)}/not-debited`,
+      {
+        method: "POST",
+        cache: "no-store"
+      }
+    )
+};
+
 export type CloudSyncView = {
   version: number;
   syncedAt: string | null;
@@ -1056,7 +1393,9 @@ export type CloudSyncView = {
 };
 
 export type CloudAccountView = {
+  userId: number;
   phoneMasked: string;
+  status: number;
   sync: CloudSyncView;
   mustChangePassword: boolean;
 };
@@ -1071,17 +1410,56 @@ export type CloudRestoreView = {
   sync: CloudSyncView;
 };
 
+export type CloudSessionStateView = {
+  state: "authenticated" | "anonymous" | "expired" | "disabled";
+  account?: CloudAccountView;
+  message?: string;
+};
+
+export type CloudWorkspaceView = {
+  board: BoardView | null;
+  sync: CloudSyncView;
+};
+
+export type CloudAutoSyncConflict = {
+  code: string;
+  message: string;
+  localOnly: string[];
+  cloudOnly: string[];
+  changed: string[];
+  cloudVersion: number;
+  sipRevision: number;
+  fundCode?: string;
+};
+
+export type CloudAutoSyncView = {
+  status: "notLoggedIn" | "idle" | "upToDate" | "pulled" | "pushed" | "conflict" | "reauth" | "disabled";
+  message?: string;
+  userId?: number;
+  syncedAt?: string | null;
+  boardVersion?: number;
+  sipRevision?: number;
+  conflict?: CloudAutoSyncConflict;
+  updated: boolean;
+};
+
 export type CloudCommandError = {
   message?: string;
   status?: number;
   code?: string;
   captchaRequired?: boolean;
+  fundCode?: string;
+  retryAfter?: number;
 };
 
 export const cloudApi = {
-  captcha: () =>
+  config: () =>
     isNative
-      ? tauriInvoke<CloudCaptchaView>("cloud_captcha")
+      ? tauriInvoke<AuthConfig>("cloud_auth_config")
+      : Promise.resolve<AuthConfig>({ registrationMode: "open" }),
+  captcha: (purpose: "login" | "register" = "login") =>
+    isNative
+      ? tauriInvoke<CloudCaptchaView>("cloud_captcha", { purpose })
       : Promise.reject(new Error("仅桌面版支持云端账号")),
   login: (phone: string, password: string, captchaTicket: string, captcha: string) =>
     isNative
@@ -1092,14 +1470,95 @@ export const cloudApi = {
           captcha
         })
       : Promise.reject(new Error("仅桌面版支持云端账号")),
+  register: (payload: {
+    phone: string;
+    password: string;
+    inviteCode: string;
+    captchaTicket: string;
+    captcha: string;
+    consentVersion: string;
+  }) =>
+    isNative
+      ? tauriInvoke<CloudAccountView>("cloud_register", payload)
+      : Promise.reject(new Error("仅桌面版支持云端账号")),
   session: () =>
     isNative
       ? tauriInvoke<CloudAccountView | null>("cloud_session")
       : Promise.resolve(null),
+  sessionState: () =>
+    isNative
+      ? tauriInvoke<CloudSessionStateView>("cloud_session_state")
+      : Promise.resolve<CloudSessionStateView>({ state: "anonymous" }),
   logout: () =>
     isNative
       ? tauriInvoke<void>("cloud_logout")
       : Promise.resolve(),
+  workspace: () =>
+    isNative
+      ? tauriInvoke<CloudWorkspaceView>("cloud_workspace")
+      : Promise.reject(new Error("仅桌面版支持云端工作区")),
+  autoSyncStatus: () =>
+    isNative
+      ? tauriInvoke<CloudAutoSyncView>("cloud_auto_sync_status")
+      : Promise.resolve<CloudAutoSyncView>({ status: "notLoggedIn", updated: false }),
+  autoSync: () =>
+    isNative
+      ? tauriInvoke<CloudAutoSyncView>("cloud_auto_sync")
+      : Promise.resolve<CloudAutoSyncView>({ status: "notLoggedIn", updated: false }),
+  resolveAutoSyncConflict: (keep: "cloud" | "local") =>
+    isNative
+      ? tauriInvoke<CloudAutoSyncView>("cloud_auto_sync_resolve", { keep })
+      : Promise.reject(new Error("仅桌面版支持云端同步")),
+  sipCapability: () =>
+    isNative
+      ? tauriInvoke<SipCapability>("cloud_sip_capability")
+      : Promise.reject(new Error("仅桌面版支持云端定投状态")),
+  sipPlans: () =>
+    isNative
+      ? tauriInvoke<SipPlanListResponse>("cloud_sip_plans")
+      : Promise.reject(new Error("仅桌面版支持云端定投计划")),
+  sipPlan: (planId: string) =>
+    isNative
+      ? tauriInvoke<SipPlanDetailResponse>("cloud_sip_plan", { planId })
+      : Promise.reject(new Error("仅桌面版支持云端定投计划")),
+  sipBatch: (planId: string, effectiveDate: string) =>
+    isNative
+      ? tauriInvoke<SipBatchDetailResponse>("cloud_sip_batch", { planId, effectiveDate })
+      : Promise.reject(new Error("仅桌面版支持云端定投批次")),
+  sipPreview: (payload: SipCreatePlanRequest) =>
+    isNative
+      ? tauriInvoke<SipPlanPreviewResponse>("cloud_sip_preview_plan", { payload })
+      : Promise.reject(new Error("仅桌面版支持云端定投预览")),
+  sipCreatePlan: (payload: SipCreatePlanRequest, idempotencyKey: string) =>
+    isNative
+      ? tauriInvoke<SipPlanDetailResponse>("cloud_sip_create_plan", {
+          payload,
+          idempotencyKey
+        })
+      : Promise.reject(new Error("仅桌面版支持云端定投创建")),
+  sipRevisePlan: (planId: string, payload: SipRevisePlanRequest) =>
+    isNative
+      ? tauriInvoke<SipPlanDetailResponse>("cloud_sip_revise_plan", { planId, payload })
+      : Promise.reject(new Error("仅桌面版支持云端定投修改")),
+  sipPausePlan: (planId: string, payload: SipStatusChangeRequest) =>
+    isNative
+      ? tauriInvoke<SipPlanDetailResponse>("cloud_sip_pause_plan", { planId, payload })
+      : Promise.reject(new Error("仅桌面版支持云端定投暂停")),
+  sipResumePlan: (planId: string, payload: SipStatusChangeRequest) =>
+    isNative
+      ? tauriInvoke<SipPlanDetailResponse>("cloud_sip_resume_plan", { planId, payload })
+      : Promise.reject(new Error("仅桌面版支持云端定投继续")),
+  sipStopPlan: (planId: string, payload: SipStatusChangeRequest) =>
+    isNative
+      ? tauriInvoke<SipPlanDetailResponse>("cloud_sip_stop_plan", { planId, payload })
+      : Promise.reject(new Error("仅桌面版支持云端定投停止")),
+  sipNotDebited: (planId: string, effectiveDate: string) =>
+    isNative
+      ? tauriInvoke<SipBatchActionResponse>("cloud_sip_not_debited", {
+          planId,
+          effectiveDate
+        })
+      : Promise.reject(new Error("仅桌面版支持云端定投未扣款")),
   upload: (baseVersion: number, force = false) =>
     isNative
       ? tauriInvoke<CloudSyncView>("cloud_sync_upload", { baseVersion, force })
@@ -1152,8 +1611,6 @@ export const api = {
     downloadText(data.filename, data.text);
     return true;
   },
-  restorePoints: () => invoke<RestorePoint[]>("restore_points"),
-  restoreRestorePoint: (id: string) => invoke<BoardView>("restore_restore_point", { id }),
   restoreBoardBackup: (text: string) => invoke<BoardView>("restore_board_backup", { text }),
   openDataDirectory: () => invoke<void>("open_data_directory"),
   cleanupUselessFiles: () => invoke<CleanupReport>("cleanup_useless_files"),
@@ -1188,7 +1645,7 @@ export const api = {
     invoke<HoldingsImportResult>("import_holdings", { rows, overwrite }),
   bootstrap: () => invoke<Bootstrap>("bootstrap"),
   boardRefreshRemaining: () => invoke<number | null>("board_refresh_remaining"),
-  refreshBoard: () => invoke<void>("refresh_board"),
+  refreshBoard: () => invoke<BoardView>("refresh_board"),
   indices: (refresh = true) =>
     isNative
       ? tauriInvoke<void>("indices", { refresh })
@@ -1239,6 +1696,7 @@ export const api = {
   writePublishManifest: (folder: string, manifest: string) =>
     invoke<string>("write_publish_manifest", { folder, manifest }),
   fundDetail: (code: string, force = false) => invoke<FundDetail>("fund_detail", { code, force }),
+  fundFeeRate: (code: string) => invoke<FundFeeRate>("fund_fee_rate", { code }),
   fundThemeNews: (code: string, force = false) =>
     invoke<ThemeNews>("fund_theme_news", { code, force }),
   stockHistory: (symbol: string, range: StockHistoryRange) =>
@@ -1335,37 +1793,43 @@ export function formatSwiftTime(value: number, timeZone = "Asia/Shanghai"): stri
   });
 }
 
+const chinaDateTimeFormatter = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false
+});
+
+const chinaClockFormatter = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Shanghai",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false
+});
+
+const chinaDayFormatter = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit"
+});
+
 export function formatChinaDateTime(value: number): string {
   const date = new Date((value + SWIFT_EPOCH) * 1000);
-  const parts = new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false
-  }).formatToParts(date);
+  const parts = chinaDateTimeFormatter.formatToParts(date);
   const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value ?? "";
   return `${part("year")}-${part("month")}-${part("day")} ${part("hour")}:${part("minute")}`;
 }
 
 export function formatChinaTime(value: number): string {
-  return new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "Asia/Shanghai",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false
-  }).format(new Date((value + SWIFT_EPOCH) * 1000));
+  return chinaClockFormatter.format(new Date((value + SWIFT_EPOCH) * 1000));
 }
 
 export function chinaTodayText(): string {
-  return new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit"
-  }).format(new Date());
+  return chinaDayFormatter.format(new Date());
 }
 
 /** 数据时间：统一显示为 MM-DD HH:mm，完整日期保留在 title 中。 */
@@ -1381,15 +1845,7 @@ export function formatDataStamp(value: string): string {
 
 /** 获取时间：当天显示 HH:mm，跨天显示 MM-DD HH:mm。 */
 export function formatFetchTime(value: number = Date.now()): string {
-  const text = new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false
-  }).format(new Date(value));
+  const text = chinaDateTimeFormatter.format(new Date(value));
   return text.startsWith(chinaTodayText()) ? text.slice(11, 16) : text.slice(5, 16);
 }
 

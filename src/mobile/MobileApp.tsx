@@ -31,18 +31,6 @@ import { Banner, BottomSheet, Button, Icon, Page, Spinner } from "./ui";
 import DashboardScreen from "./screens/Dashboard";
 import MeScreen from "./screens/Me";
 import {
-  AboutScreen,
-  AppearanceScreen,
-  CommunityScreen,
-  DataScreen,
-  DisclaimerScreen,
-  GuideScreen,
-  ImportScreen,
-  ShareScreen,
-  SupportScreen,
-  VersionNotesScreen
-} from "./screens/DataPages";
-import {
   DRAFT_CLEARED_EVENT,
   cacheScope,
   clearDraft,
@@ -52,12 +40,13 @@ import {
   writeMobileCache
 } from "./cache";
 import { MOBILE_MIN_REFRESH_GAP_MS, MOBILE_REFRESH_SECONDS } from "./config";
+import { SipProvider } from "./sipContext";
 import {
   applyMobileTheme,
-  normalizeMobileTheme,
+  MOBILE_THEME_CHANGE_EVENT,
   readStoredMobileTheme,
   resolveMobileTheme,
-  storeMobileTheme
+  type MobileThemeSetting
 } from "./theme";
 import { useNativeUpdate } from "./nativeUpdate";
 import "./mobile.css";
@@ -68,6 +57,9 @@ const IndexDetailScreen = lazy(() =>
   import("./screens/Market").then((module) => ({ default: module.IndexDetailScreen }))
 );
 const FuturesScreen = lazy(() => import("./screens/Futures"));
+const FuturesDetailScreen = lazy(() =>
+  import("./screens/Futures").then((module) => ({ default: module.FuturesDetailScreen }))
+);
 const RedIndexScreen = lazy(() =>
   import("./screens/RedTemperature").then((module) => ({ default: module.RedIndexScreen }))
 );
@@ -83,6 +75,45 @@ const AddFundScreen = lazy(() =>
 const HoldingEditorScreen = lazy(() =>
   import("./screens/Tools").then((module) => ({ default: module.HoldingEditorScreen }))
 );
+// 二级页面按需加载，减少首屏入口包体积；启动后空闲时再预取并交由 SW 缓存。
+const AccountScreen = lazy(() => import("./screens/Account"));
+const HelpScreen = lazy(() =>
+  import("./screens/Hubs").then((module) => ({ default: module.HelpScreen }))
+);
+const SocialScreen = lazy(() =>
+  import("./screens/Hubs").then((module) => ({ default: module.SocialScreen }))
+);
+const AboutScreen = lazy(() =>
+  import("./screens/DataPages").then((module) => ({ default: module.AboutScreen }))
+);
+const AppearanceScreen = lazy(() =>
+  import("./screens/DataPages").then((module) => ({ default: module.AppearanceScreen }))
+);
+const CommunityScreen = lazy(() =>
+  import("./screens/DataPages").then((module) => ({ default: module.CommunityScreen }))
+);
+const DataScreen = lazy(() =>
+  import("./screens/DataPages").then((module) => ({ default: module.DataScreen }))
+);
+const DisclaimerScreen = lazy(() =>
+  import("./screens/DataPages").then((module) => ({ default: module.DisclaimerScreen }))
+);
+const GuideScreen = lazy(() =>
+  import("./screens/DataPages").then((module) => ({ default: module.GuideScreen }))
+);
+const ShareScreen = lazy(() =>
+  import("./screens/DataPages").then((module) => ({ default: module.ShareScreen }))
+);
+const SupportScreen = lazy(() =>
+  import("./screens/DataPages").then((module) => ({ default: module.SupportScreen }))
+);
+const VersionNotesScreen = lazy(() =>
+  import("./screens/DataPages").then((module) => ({ default: module.VersionNotesScreen }))
+);
+const SipPlansScreen = lazy(() => import("./screens/SipPlans"));
+const SipPlanNewScreen = lazy(() => import("./screens/SipPlanNew"));
+const SipPlanDetailScreen = lazy(() => import("./screens/SipPlanDetail"));
+const SipBatchDetailScreen = lazy(() => import("./screens/SipBatchDetail"));
 
 const EMPTY_INDICES: IndexRefresh = {
   quotes: [],
@@ -108,6 +139,44 @@ function syncEpoch(sync: SyncStatus | null | undefined): number {
   if (!sync?.syncedAt) return 0;
   const parsed = Date.parse(sync.syncedAt.replace(" ", "T"));
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function prefetchSecondaryScreens() {
+  const load = () => {
+    void Promise.allSettled([
+      import("./screens/Account"),
+      import("./screens/Hubs"),
+      import("./screens/DataPages"),
+      import("./screens/SipPlans"),
+      import("./screens/SipPlanNew"),
+      import("./screens/SipPlanDetail"),
+      import("./screens/SipBatchDetail")
+    ]);
+  };
+  if (!("serviceWorker" in navigator)) {
+    load();
+    return;
+  }
+  const waitForController = async () => {
+    try {
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) {
+        await new Promise<void>((resolve) => {
+          const timer = window.setTimeout(resolve, 2000);
+          navigator.serviceWorker.addEventListener("controllerchange", () => {
+            window.clearTimeout(timer);
+            resolve();
+          }, { once: true });
+        });
+      }
+    } catch {
+      // 不支持或注册失败时仍然预取，由浏览器 HTTP 缓存兜底。
+    }
+  };
+  void Promise.race([
+    waitForController(),
+    new Promise<void>((resolve) => window.setTimeout(resolve, 2500))
+  ]).then(load);
 }
 
 type DraftRecovery = {
@@ -140,12 +209,20 @@ function routeKey(route: Route): string {
       return `stock:${route.symbol}`;
     case "index":
       return `index:${route.code}`;
+    case "futures":
+      return `futures:${route.symbol}`;
     case "red-index":
       return `red-index:${route.selected ?? ""}`;
     case "add-fund":
       return `add-fund:${route.group ?? ""}`;
     case "holding":
       return `holding:${route.code}`;
+    case "sip-plan-new":
+      return `sip-plan-new:${route.fundCode ?? ""}`;
+    case "sip-plan-detail":
+      return `sip-plan-detail:${route.planId}`;
+    case "sip-batch-detail":
+      return `sip-batch-detail:${route.planId}:${route.effectiveDate}`;
     default:
       return route.kind;
   }
@@ -217,6 +294,9 @@ export default function MobileApp() {
   const [systemDark, setSystemDark] = useState(() =>
     window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false
   );
+  const [themeSetting, setThemeSetting] = useState<MobileThemeSetting>(() =>
+    readStoredMobileTheme()
+  );
   const [routes, setRoutes] = useState<Route[]>([
     { kind: "tab", tab: storedTab() }
   ]);
@@ -243,9 +323,19 @@ export default function MobileApp() {
     asianIndicesRef.current = asianIndices;
   }, [asianIndices]);
 
+  const boardRevision = useRef(0);
   const updateBoard = useCallback((next: BoardView) => {
+    boardRevision.current += 1;
     setBoard(next);
   }, []);
+  const prefetchedSecondary = useRef(false);
+
+  useEffect(() => {
+    if (loading || prefetchedSecondary.current) return;
+    prefetchedSecondary.current = true;
+    const timer = window.setTimeout(prefetchSecondaryScreens, 900);
+    return () => window.clearTimeout(timer);
+  }, [loading]);
 
   const toast = useCallback((message: string) => {
     window.clearTimeout(toastTimer.current);
@@ -295,9 +385,16 @@ export default function MobileApp() {
     refreshBusy.current = true;
     setRefreshing(true);
     try {
-      await api.refreshBoard();
-      const latest = await api.bootstrap();
-      setBoard(latest.board);
+      const startRevision = boardRevision.current;
+      const refreshed = await api.refreshBoard();
+      // 网页端 refresh_board 已返回刷新后的看板；桌面端命令仍返回空值，此时按原逻辑再取一次看板。
+      // 若刷新期间本机有其他修改，也再取一次最新看板，避免覆盖本机编辑。
+      const latestBoard = refreshed
+        && Array.isArray(refreshed.rows)
+        && boardRevision.current === startRevision
+        ? refreshed
+        : (await api.bootstrap()).board;
+      setBoard(latestBoard);
       setError("");
       const [latestIndices, asianQuotes] = await Promise.all([
         api.indices(false),
@@ -314,7 +411,7 @@ export default function MobileApp() {
       const syncedAt = syncEpoch(auth?.sync);
       writeMobileCache(
         scope,
-        latest.board,
+        latestBoard,
         latestIndices ?? null,
         Number.isFinite(syncedAt) ? syncedAt : 0,
         auth?.sync.version ?? 0,
@@ -342,12 +439,19 @@ export default function MobileApp() {
   useEffect(() => {
     let active = true;
     const unlisteners: (() => void)[] = [];
+    // 已有本地缓存且本次会自动刷新时，直接由 refresh_board 返回最新看板，省掉一次 bootstrap 请求；
+    // 冷启动、桌面端或距离上次刷新太近时仍走原有 bootstrap 流程。
+    const refreshOnlyBoot = !isNative
+      && Boolean(cachedSnapshot?.board)
+      && Date.now() - lastAttemptAt.current >= MOBILE_MIN_REFRESH_GAP_MS;
     void (async () => {
       try {
-        const bootstrap = await api.bootstrap();
-        if (!active) return;
-        setBoard(bootstrap.board);
-        setError("");
+        if (!refreshOnlyBoot) {
+          const bootstrap = await api.bootstrap();
+          if (!active) return;
+          setBoard(bootstrap.board);
+        }
+        if (active) setError("");
       } catch (reason) {
         if (active) setError(formatError(reason));
       } finally {
@@ -359,7 +463,7 @@ export default function MobileApp() {
       if (!active) return;
       if (isNative) {
         const boardListener = await listen<BoardView>("board://updated", (event) => {
-          if (active) setBoard(event.payload);
+          if (active) updateBoard(event.payload);
         });
         const indexListener = await listen<IndexRefresh>("market://indices", (event) => {
           if (active) setIndices(event.payload);
@@ -387,16 +491,22 @@ export default function MobileApp() {
     return () => media.removeEventListener("change", update);
   }, []);
 
-  const themeSetting = board?.settings.theme ?? readStoredMobileTheme();
+  useEffect(() => {
+    const syncStoredTheme = () => setThemeSetting(readStoredMobileTheme());
+    window.addEventListener(MOBILE_THEME_CHANGE_EVENT, syncStoredTheme);
+    window.addEventListener("storage", syncStoredTheme);
+    return () => {
+      window.removeEventListener(MOBILE_THEME_CHANGE_EVENT, syncStoredTheme);
+      window.removeEventListener("storage", syncStoredTheme);
+    };
+  }, []);
+
+  // 外观只保存在本机浏览器，不跟随账号看板的主题配置，云端同步或恢复也不会覆盖。
   const effectiveTheme = resolveMobileTheme(themeSetting, systemDark);
 
   useEffect(() => {
     applyMobileTheme(effectiveTheme);
   }, [effectiveTheme]);
-
-  useEffect(() => {
-    if (board?.settings.theme) storeMobileTheme(normalizeMobileTheme(board.settings.theme));
-  }, [board?.settings.theme]);
 
   useEffect(() => {
     const interval = MOBILE_REFRESH_SECONDS * 1000;
@@ -669,6 +779,8 @@ export default function MobileApp() {
         return <StockScreen symbol={current.symbol} title={current.title} />;
       case "index":
         return <IndexDetailScreen code={current.code} />;
+      case "futures":
+        return <FuturesDetailScreen symbol={current.symbol} title={current.title} quote={current.quote} />;
       case "red-index":
         return <RedIndexScreen selected={current.selected} />;
       case "table":
@@ -679,8 +791,12 @@ export default function MobileApp() {
         return <HoldingEditorScreen code={current.code} />;
       case "data":
         return <DataScreen />;
-      case "import":
-        return <ImportScreen />;
+      case "account":
+        return <AccountScreen />;
+      case "help":
+        return <HelpScreen />;
+      case "social":
+        return <SocialScreen />;
       case "appearance":
         return <AppearanceScreen />;
       case "about":
@@ -697,6 +813,19 @@ export default function MobileApp() {
         return <SupportScreen />;
       case "guide":
         return <GuideScreen />;
+      case "sip-plans":
+        return <SipPlansScreen />;
+      case "sip-plan-new":
+        return <SipPlanNewScreen fundCode={current.fundCode} />;
+      case "sip-plan-detail":
+        return <SipPlanDetailScreen planId={current.planId} />;
+      case "sip-batch-detail":
+        return (
+          <SipBatchDetailScreen
+            planId={current.planId}
+            effectiveDate={current.effectiveDate}
+          />
+        );
       case "tab":
         switch (current.tab) {
           case "market":
@@ -716,7 +845,8 @@ export default function MobileApp() {
 
   return (
     <MobileContext.Provider value={context}>
-      <div className={`m-app ${tab ? "with-tabbar" : ""}`}>
+      <SipProvider>
+        <div className={`m-app ${tab ? "with-tabbar" : ""}`}>
         {(error || showSyncBanner) && (
           <div className="m-global-stack">
             {error && (
@@ -779,7 +909,8 @@ export default function MobileApp() {
             </>
           )}
         </BottomSheet>
-      </div>
+        </div>
+      </SipProvider>
     </MobileContext.Provider>
   );
 }

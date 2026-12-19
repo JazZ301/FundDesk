@@ -383,6 +383,35 @@ export function ActionRow({
   );
 }
 
+export function DirectoryRow({
+  icon,
+  title,
+  subtitle,
+  badge,
+  pill,
+  onClick
+}: {
+  icon: string;
+  title: ReactNode;
+  subtitle?: ReactNode;
+  badge?: ReactNode;
+  pill?: ReactNode;
+  onClick?: () => void;
+}) {
+  return (
+    <button type="button" className="m-directory-row" onClick={onClick}>
+      <span className="m-action-icon"><Icon name={icon} size={19} /></span>
+      <span className="m-action-copy">
+        <b>{title}</b>
+        {subtitle && <small>{subtitle}</small>}
+      </span>
+      {badge && <span className="m-action-badge">{badge}</span>}
+      {pill}
+      <Icon name="next" size={16} className="m-action-next" />
+    </button>
+  );
+}
+
 export function Toggle({
   checked,
   onChange,

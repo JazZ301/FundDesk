@@ -28,7 +28,7 @@ export default class ErrorBoundary extends Component<Props, State> {
       typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
     const logPathHint = nativeDesktop
       ? "可在「设置 → 版本与存储 → 查看错误日志」中查看记录。"
-      : "可在「我的 → 数据与备份 → 查看错误日志」中查看记录。";
+      : "可在「我的 → 帮助与关于 → 查看错误日志」中查看记录。";
     return (
       <div
         role="alert"
