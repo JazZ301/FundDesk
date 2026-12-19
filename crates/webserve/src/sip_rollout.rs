@@ -16,6 +16,7 @@ const MAX_INTERNAL_ACCOUNTS: usize = 1_000;
 pub(crate) enum SipEntryMode {
     Off,
     Internal,
+    All,
 }
 
 impl SipEntryMode {
@@ -23,6 +24,7 @@ impl SipEntryMode {
         match self {
             Self::Off => "off",
             Self::Internal => "internal",
+            Self::All => "all",
         }
     }
 
@@ -30,6 +32,7 @@ impl SipEntryMode {
         match value.trim().to_ascii_lowercase().as_str() {
             "off" | "disabled" | "false" | "0" => Some(Self::Off),
             "internal" | "allowlist" => Some(Self::Internal),
+            "all" | "public" | "everyone" | "open" => Some(Self::All),
             _ => None,
         }
     }
@@ -119,7 +122,11 @@ impl SipRolloutPolicy {
     }
 
     pub(crate) fn allows_new_entry(&self, user_id: u64) -> bool {
-        self.mode == SipEntryMode::Internal && self.internal_account_ids.contains(&user_id)
+        match self.mode {
+            SipEntryMode::All => true,
+            SipEntryMode::Internal => self.internal_account_ids.contains(&user_id),
+            SipEntryMode::Off => false,
+        }
     }
 }
 
@@ -304,6 +311,14 @@ mod tests {
         assert!(!policy.allows_new_entry(33));
         assert!(!SipRolloutPolicy::default().allows_new_entry(11));
         assert!(SipRolloutPolicy::new(SipEntryMode::Internal, [0]).is_err());
+
+        let all = SipRolloutPolicy::new(SipEntryMode::All, []).unwrap();
+        assert!(all.allows_new_entry(11));
+        assert!(all.allows_new_entry(123_456_789));
+        let encoded = all.to_storage_json();
+        assert_eq!(SipRolloutPolicy::from_storage_json(&encoded).unwrap(), all);
+        assert_eq!(SipEntryMode::parse("all"), Some(SipEntryMode::All));
+        assert_eq!(SipEntryMode::parse("public"), Some(SipEntryMode::All));
     }
 
     #[test]
@@ -322,6 +337,15 @@ mod tests {
         let outsider = resolve_capabilities(true, &internal, 8, false);
         assert!(!outsider.entry_enabled);
         assert!(!outsider.existing_access);
+
+        let all = SipRolloutPolicy::new(SipEntryMode::All, []).unwrap();
+        let public_user = resolve_capabilities(true, &all, 8, false);
+        assert!(public_user.build_enabled);
+        assert!(public_user.entry_enabled);
+        assert!(public_user.existing_access);
+        let no_build_all = resolve_capabilities(false, &all, 8, false);
+        assert!(!no_build_all.entry_enabled);
+        assert!(!no_build_all.existing_access);
     }
 
     #[test]

@@ -4129,10 +4129,10 @@ async fn admin_set_sip_rollout(
     let store = require_store(&ctx)?;
     let policy = sip_rollout::SipRolloutPolicy::new(req.mode, req.internal_account_ids)
         .map_err(|message| AuthError::bad_request("sip_invalid_rollout_policy", message))?;
-    if policy.mode == sip_rollout::SipEntryMode::Internal && !ctx.config.sip_entry_build_enabled {
+    if policy.mode != sip_rollout::SipEntryMode::Off && !ctx.config.sip_entry_build_enabled {
         return Err(AuthError::conflict(
             "sip_entry_build_disabled",
-            "当前服务构建未包含定投新入口，不能切换到 internal。",
+            "当前服务构建未包含定投新入口，不能切换到 internal 或 all。",
         ));
     }
     let fallback = ctx.config.sip_rollout_policy.clone();

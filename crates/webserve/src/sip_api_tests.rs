@@ -5303,6 +5303,30 @@ async fn t_sip_rollout_admin_toggle_is_atomic_and_audited() {
         "/internal/admin/sip-rollout",
         h.internal_headers("ops-admin"),
         Some(json!({
+            "mode": "all",
+            "internalAccountIds": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "admin all failed: {body}");
+    assert_eq!(body["effectiveMode"], json!("all"));
+    let (_, capability) = call(
+        &h.app,
+        Method::GET,
+        "/api/sip/capability",
+        user.headers(),
+        None,
+    )
+    .await;
+    assert_eq!(capability["entryEnabled"], json!(true));
+    assert_eq!(capability["existingAccess"], json!(true));
+
+    let (status, body) = call(
+        &h.app,
+        Method::POST,
+        "/internal/admin/sip-rollout",
+        h.internal_headers("ops-admin"),
+        Some(json!({
             "mode": "off",
             "internalAccountIds": []
         })),
@@ -5344,7 +5368,7 @@ async fn t_sip_rollout_admin_toggle_is_atomic_and_audited() {
         )
         .expect("query audit")
         .expect("audit count");
-    assert_eq!(audit_count, 2);
+    assert_eq!(audit_count, 3);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
