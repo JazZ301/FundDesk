@@ -9,6 +9,7 @@ import {
   formatDataTime,
   formatError,
   formatFetchTime,
+  formatInputDecimal,
   formatMoney,
   formatPercent,
   formatSigned,
@@ -254,8 +255,8 @@ export default function FundDetail({
 
   useEffect(() => {
     if (!row) return;
-    setShares(row.shares != null ? String(row.shares) : "");
-    setCost(row.cost != null ? String(row.cost) : "");
+    setShares(formatInputDecimal(row.shares));
+    setCost(formatInputDecimal(row.cost));
     setEditing(false);
     setShowPositionHelp(false);
     setSaved(false);
@@ -707,7 +708,7 @@ export default function FundDetail({
                   )}
                 </div>
                 <div className="position-actions">
-                  <button className="ghost small" onClick={() => { setEditing(false); setShares(row?.shares != null ? String(row.shares) : ""); setCost(row?.cost != null ? String(row.cost) : ""); }}>取消</button>
+                  <button className="ghost small" onClick={() => { setEditing(false); setShares(formatInputDecimal(row?.shares)); setCost(formatInputDecimal(row?.cost)); }}>取消</button>
                   <button className="primary small" disabled={busy || !canSave} onClick={() => void saveHolding()}>保存持仓</button>
                 </div>
               </div>
@@ -743,8 +744,8 @@ export default function FundDetail({
                   </button>
                 )}
                 <button className="primary small" onClick={() => {
-                  setShares(row?.shares != null ? String(row.shares) : "");
-                  setCost(row?.cost != null ? String(row.cost) : "");
+                  setShares(formatInputDecimal(row?.shares));
+                  setCost(formatInputDecimal(row?.cost));
                   setShowPositionHelp(false);
                   setEditing(true);
                   setSaved(false);

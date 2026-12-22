@@ -1880,6 +1880,13 @@ export function formatMoney(value?: number, digits = 2): string {
   return fraction === undefined ? grouped : `${grouped}.${fraction}`;
 }
 
+/** 编辑框里的十进制文本：最多 8 位小数，去掉 f64 尾差（8111.360000000001 → 8111.36）。 */
+export function formatInputDecimal(value?: number | null): string {
+  if (value === undefined || value === null || !Number.isFinite(value)) return "";
+  const fixed = value.toFixed(8).replace(/(\.\d*?[1-9])0+$/, "$1").replace(/\.0+$/, "");
+  return fixed === "-0" ? "0" : fixed;
+}
+
 export function formatSigned(value?: number, digits = 2): string {
   if (value === undefined || value === null || !Number.isFinite(value)) return "—";
   if (value === 0) return formatMoney(0, digits);

@@ -233,6 +233,57 @@ fn now_on(day: NaiveDate) -> DateTime<Utc> {
         .unwrap()
 }
 
+#[test]
+fn waiting_job_with_legacy_long_backoff_is_probed_again() {
+    let now = now_on(date(2026, 12, 22));
+    let job = SipJobSnapshot {
+        key: SipJobKey {
+            user_id: 1,
+            plan_id: "legacy-backoff".to_string(),
+            effective_date: date(2026, 12, 22),
+        },
+        state: SipJobState::Waiting,
+        reason: Some(SipJobReason::WaitingForNav),
+        attempts: 0,
+        lease_owner: None,
+        lease_token: 0,
+        lease_expires_at: None,
+        next_attempt_at: Some(now + ChronoDuration::minutes(1280)),
+        completed_at: None,
+    };
+    assert!(job_is_due(&job, now));
+    assert!(job_is_due(&job, now + ChronoDuration::minutes(1)));
+    assert!(!job_is_due(
+        &SipJobSnapshot {
+            next_attempt_at: Some(now + ChronoDuration::minutes(60)),
+            ..job.clone()
+        },
+        now
+    ));
+    assert!(job_is_due(
+        &SipJobSnapshot {
+            next_attempt_at: Some(now + ChronoDuration::seconds(3601)),
+            ..job.clone()
+        },
+        now
+    ));
+    assert!(job_is_due(
+        &SipJobSnapshot {
+            next_attempt_at: Some(now),
+            ..job.clone()
+        },
+        now
+    ));
+    assert!(!job_is_due(
+        &SipJobSnapshot {
+            state: SipJobState::RetryScheduled,
+            next_attempt_at: Some(now + ChronoDuration::minutes(1280)),
+            ..job
+        },
+        now
+    ));
+}
+
 fn nav(day: NaiveDate, value: &str) -> Nav {
     Nav {
         day: day.format("%Y-%m-%d").to_string(),
@@ -1007,6 +1058,161 @@ async fn t_nav_07_same_fund_requests_batch_once_and_restart_reuses_archive() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(batch_count(&db.pool, user_a), 1);
     assert_eq!(batch_count(&db.pool, user_b), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires local MariaDB database funddesk_sip_test"]
+async fn t_nav_09_archive_hit_wakes_sleeping_batch_before_backoff_due() {
+    let _lock = SIP_DB_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut db = TestDb::new(&["930001"]);
+    let user_id = db.create_user();
+    let repository = db.repository();
+    create_daily_plan(
+        &repository,
+        user_id,
+        "archive-wake",
+        "930001",
+        date(2026, 12, 21),
+        "100",
+    );
+    let phase = Arc::new(AtomicUsize::new(0));
+    let source_phase = phase.clone();
+    let (source, calls) = ScriptedSource::new(move |request, _| {
+        if source_phase.load(Ordering::SeqCst) == 0 {
+            series(&request.fund_code, vec![nav(date(2026, 12, 18), "1.100")])
+        } else {
+            series(
+                &request.fund_code,
+                vec![
+                    nav(date(2026, 12, 18), "1.100"),
+                    nav(date(2026, 12, 21), "1.200"),
+                ],
+            )
+        }
+    });
+    let calendar = Arc::new(MutableCalendarSource::new(SipCalendar::standard(1)));
+    let policy: Arc<dyn SipScanFundPolicy> = Arc::new(|_: &str| false);
+    let t0 = now_on(date(2026, 12, 21));
+    let scanner = db.scanner(source.clone(), calendar.clone(), policy.clone());
+
+    let first = scanner.scan_once(t0).await.unwrap();
+    assert_eq!(first.counts.waiting_for_nav, 1);
+    assert_eq!(first.counts.nav_available, 0);
+    let job = job_snapshot(&repository, user_id, "archive-wake", date(2026, 12, 21));
+    let next_check = job.next_attempt_at.unwrap();
+    assert!(next_check >= t0 + ChronoDuration::seconds(300));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    phase.store(1, Ordering::SeqCst);
+    let archived = scanner
+        .nav
+        .lookup_unit_nav(
+            SipNavLookupRequest {
+                request_id: "other-request".to_string(),
+                fund_code: "930001".to_string(),
+                effective_date: date(2026, 12, 21),
+                cross_border: false,
+            },
+            next_check,
+        )
+        .await;
+    assert!(matches!(
+        archived,
+        SipNavLookupOutcome::Available {
+            archive_hit: false,
+            ..
+        }
+    ));
+
+    let woken_at = next_check + ChronoDuration::seconds(1);
+    let woken = scanner.scan_once(woken_at).await.unwrap();
+    assert_eq!(woken.counts.nav_available, 1);
+    assert_eq!(woken.counts.waiting_for_nav, 0);
+    assert_eq!(woken.candidates.len(), 1);
+    assert!(woken.candidates[0].archive_hit);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let woken_job = job_snapshot(&repository, user_id, "archive-wake", date(2026, 12, 21));
+    assert_eq!(woken_job.state, SipJobState::Ready);
+}
+
+#[tokio::test]
+#[ignore = "requires local MariaDB database funddesk_sip_test"]
+async fn t_nav_10_due_batch_fetch_wakes_sleeping_batch_of_same_fund() {
+    let _lock = SIP_DB_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut db = TestDb::new(&["930002"]);
+    let user_id = db.create_user();
+    let repository = db.repository();
+    create_daily_plan(
+        &repository,
+        user_id,
+        "same-scan",
+        "930002",
+        date(2026, 12, 21),
+        "100",
+    );
+    let phase = Arc::new(AtomicUsize::new(0));
+    let source_phase = phase.clone();
+    let (source, calls) = ScriptedSource::new(move |request, _| {
+        if source_phase.load(Ordering::SeqCst) == 0 {
+            series(&request.fund_code, vec![nav(date(2026, 12, 18), "1.100")])
+        } else {
+            series(
+                &request.fund_code,
+                vec![
+                    nav(date(2026, 12, 18), "1.100"),
+                    nav(date(2026, 12, 21), "1.200"),
+                    nav(date(2026, 12, 22), "1.300"),
+                ],
+            )
+        }
+    });
+    let calendar = Arc::new(MutableCalendarSource::new(SipCalendar::standard(1)));
+    let policy: Arc<dyn SipScanFundPolicy> = Arc::new(|_: &str| false);
+    // 12-21 23:58 CST：12-21 批次首次探测未出净值，退避到 12-22 00:03 CST。
+    let t0 = Utc
+        .with_ymd_and_hms(2026, 12, 21, 15, 58, 0)
+        .single()
+        .unwrap();
+    let scanner = db.scanner(source.clone(), calendar.clone(), policy.clone());
+    let first = scanner.scan_once(t0).await.unwrap();
+    assert_eq!(first.counts.waiting_for_nav, 1);
+    let job = job_snapshot(&repository, user_id, "same-scan", date(2026, 12, 21));
+    let next_check = job.next_attempt_at.unwrap();
+    assert!(next_check >= t0 + ChronoDuration::seconds(300));
+
+    // 12-22 00:01 CST：新一天批次到期抓取并归档了 12-21/12-22 净值，
+    // 仍在退避中的 12-21 批次应在同一轮扫描内被唤醒。
+    phase.store(1, Ordering::SeqCst);
+    let t1 = Utc
+        .with_ymd_and_hms(2026, 12, 21, 16, 1, 0)
+        .single()
+        .unwrap();
+    assert!(t1 < next_check);
+    let second = scanner.scan_once(t1).await.unwrap();
+    assert_eq!(second.counts.batches_created, 1);
+    assert_eq!(second.counts.nav_available, 2);
+    assert_eq!(second.counts.waiting_for_nav, 0);
+    let mut dates = second
+        .candidates
+        .iter()
+        .map(|candidate| candidate.effective_date)
+        .collect::<Vec<_>>();
+    dates.sort();
+    assert_eq!(dates, vec![date(2026, 12, 21), date(2026, 12, 22)]);
+    for candidate in &second.candidates {
+        if candidate.effective_date == date(2026, 12, 21) {
+            assert!(candidate.archive_hit);
+        } else {
+            assert!(!candidate.archive_hit);
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let woken_job = job_snapshot(&repository, user_id, "same-scan", date(2026, 12, 21));
+    assert_eq!(woken_job.state, SipJobState::Ready);
 }
 
 #[tokio::test]

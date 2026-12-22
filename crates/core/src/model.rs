@@ -6,6 +6,19 @@ use std::collections::HashMap;
 /// 单账号最多持有 20 只基金，防止异常导入把行情扇出放大。
 pub const MAX_HOLDINGS: usize = 20;
 
+/// 份额与单位成本最多保留的小数位数。超过这个位数的值只可能是 f64 二进制尾差。
+pub const HOLDING_DECIMAL_SCALE: u32 = 8;
+
+/// 把份额/单位成本里的二进制浮点尾差收回，例如
+/// 8111.35999999999967258190736 → 8111.36。
+pub fn clean_holding_decimal(value: Decimal) -> Decimal {
+    if value.scale() > HOLDING_DECIMAL_SCALE {
+        value.round_dp(HOLDING_DECIMAL_SCALE).normalize()
+    } else {
+        value
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Fund {
@@ -74,6 +87,26 @@ pub struct Holding {
 impl Holding {
     pub fn id(&self) -> &str {
         &self.fund.code
+    }
+
+    /// 清理旧版把前端 f64 直接存成 Decimal 时留下的浮点尾差，返回是否有改动。
+    pub fn clean_decimal_noise(&mut self) -> bool {
+        let mut changed = false;
+        if let Some(shares) = self.shares {
+            let cleaned = clean_holding_decimal(shares);
+            if cleaned != shares {
+                self.shares = Some(cleaned);
+                changed = true;
+            }
+        }
+        if let Some(cost) = self.cost_per_share {
+            let cleaned = clean_holding_decimal(cost);
+            if cleaned != cost {
+                self.cost_per_share = Some(cleaned);
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn group_values(&self) -> &[FundGroup] {
@@ -385,7 +418,10 @@ pub struct BoardBackup {
 
 #[cfg(test)]
 mod tests {
-    use super::{Board, MenuBarItem};
+    use super::{clean_holding_decimal, Board, Fund, Holding, MenuBarItem};
+    use rust_decimal::prelude::ToPrimitive;
+    use rust_decimal::Decimal;
+    use std::str::FromStr;
 
     #[test]
     fn menu_bar_items_keep_saved_order() {
@@ -408,5 +444,31 @@ mod tests {
                 MenuBarItem::Rate,
             ]
         );
+    }
+
+    #[test]
+    fn cleans_binary_float_noise_from_holding_decimals() {
+        let mut holding = Holding {
+            fund: Fund {
+                code: "008701".to_string(),
+                name: "华夏黄金ETF联接A".to_string(),
+                kind: "指数型-其他".to_string(),
+                initials: String::new(),
+                pinyin: String::new(),
+            },
+            shares: Some(Decimal::from_f64_retain(8111.36).unwrap()),
+            cost_per_share: Some(Decimal::from_f64_retain(1.8579).unwrap()),
+            groups: None,
+        };
+        assert!(holding.clean_decimal_noise());
+        assert_eq!(holding.shares.unwrap().to_string(), "8111.36");
+        assert_eq!(holding.cost_per_share.unwrap().to_string(), "1.8579");
+        assert_eq!(holding.shares.unwrap().to_f64(), Some(8111.36));
+        assert_eq!(holding.cost_per_share.unwrap().to_f64(), Some(1.8579));
+        assert!(!holding.clean_decimal_noise());
+
+        // 8 位以内的小数原样保留。
+        let precise = Decimal::from_str("1.23456789").unwrap();
+        assert_eq!(clean_holding_decimal(precise), precise);
     }
 }

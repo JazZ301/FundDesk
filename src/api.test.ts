@@ -5,6 +5,7 @@ import {
   formatChinaDateTime,
   formatChinaTime,
   formatFetchTime,
+  formatInputDecimal,
   formatMoney,
   formatSigned,
   sipApi
@@ -21,6 +22,17 @@ describe("money formatting", () => {
   it("groups signed values after the sign", () => {
     expect(formatSigned(1234567.8)).toBe("+1,234,567.80");
     expect(formatSigned(-1234567.8)).toBe("−1,234,567.80");
+  });
+
+  it("formats holding inputs without binary float noise", () => {
+    expect(formatInputDecimal(8111.360000000001)).toBe("8111.36");
+    expect(formatInputDecimal(1.8579000000000001)).toBe("1.8579");
+    expect(formatInputDecimal(100)).toBe("100");
+    expect(formatInputDecimal(0.0000001)).toBe("0.0000001");
+    expect(formatInputDecimal(0)).toBe("0");
+    expect(formatInputDecimal(null)).toBe("");
+    expect(formatInputDecimal(undefined)).toBe("");
+    expect(formatInputDecimal(Number.NaN)).toBe("");
   });
 });
 

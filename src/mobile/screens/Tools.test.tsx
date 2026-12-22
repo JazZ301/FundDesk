@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, type BoardView, type FundRow } from "../../api";
 import { MobileContext, type MobileContextValue } from "../context";
-import { TableScreen } from "./Tools";
+import { HoldingEditorScreen, TableScreen } from "./Tools";
 
 function fund(
   code: string,
@@ -360,5 +360,48 @@ describe("TableScreen", () => {
         ["000001", "000002", "000003"]
       );
     });
+  });
+});
+
+describe("HoldingEditorScreen", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("prefills holding inputs without binary float noise", () => {
+    const noisyRow: FundRow = {
+      ...fund("008701", "华夏黄金ETF联接A", 14165.68, -0.29, -904.42),
+      shares: 8111.360000000001,
+      cost: 1.8579000000000001
+    };
+    const board = { ...boardView(), rows: [noisyRow] };
+    const context: MobileContextValue = {
+      board,
+      indices: { quotes: [], checkedAt: null, failed: false, incomplete: false },
+      asianIndices: [],
+      loading: false,
+      refreshing: false,
+      error: "",
+      updateBoard: vi.fn(),
+      refresh: vi.fn(async () => {}),
+      push: vi.fn(),
+      back: vi.fn(),
+      selectTab: vi.fn(),
+      toast: vi.fn(),
+      syncNoticeVersion: 0,
+      syncReminderDismissed: false,
+      dismissSyncReminder: vi.fn(),
+      showSyncReminder: vi.fn(),
+      draftRecoveryPending: false,
+      openDraftRecovery: vi.fn()
+    };
+    render(
+      <MobileContext.Provider value={context}>
+        <HoldingEditorScreen code="008701" />
+      </MobileContext.Provider>
+    );
+
+    expect(screen.getByDisplayValue("8111.36")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("1.8579")).toBeInTheDocument();
   });
 });

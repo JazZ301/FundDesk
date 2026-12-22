@@ -21,8 +21,8 @@ use funddesk_core::market::{
 };
 use funddesk_core::metrics::{DayProfitExclusion, EstimateHealth, FundMetrics, Portfolio};
 use funddesk_core::model::{
-    Board, Estimate, Fund, FundGroup, FundObservation, Holding, MenuBarItem, Nav, ObservationPoint,
-    Snapshot, MAX_HOLDINGS,
+    clean_holding_decimal, Board, Estimate, Fund, FundGroup, FundObservation, Holding, MenuBarItem,
+    Nav, ObservationPoint, Snapshot, MAX_HOLDINGS,
 };
 use funddesk_core::news::{self, ThemeNewsItem};
 use funddesk_core::observation::{self, ObservationInput};
@@ -173,7 +173,17 @@ impl AppState {
         cache: ResearchCache,
         catalog: Arc<Mutex<Option<Vec<Fund>>>>,
     ) -> Self {
-        let board = storage.open().board;
+        let mut board = storage.open().board;
+        let mut cleaned_holdings = false;
+        for holding in &mut board.holdings {
+            if holding.clean_decimal_noise() {
+                cleaned_holdings = true;
+            }
+        }
+        if cleaned_holdings {
+            // 旧版把前端 f64 直接存成 Decimal 留下的尾差，加载时顺手清洗并落盘。
+            let _ = storage.save(&board);
+        }
         let custom_futures = load_custom_futures(&storage);
         let futures_hidden = load_hidden_futures(&storage);
         let futures_order = load_futures_order(&storage);
@@ -615,6 +625,18 @@ fn to_f64(value: Option<Decimal>) -> Option<f64> {
     value.and_then(|value| value.to_f64())
 }
 
+/// 前端传来的 f64 按最短十进制表示还原成 Decimal，避免把二进制浮点尾差写进持仓：
+/// 8111.36_f64 直接 `Decimal::from_f64_retain` 会得到 8111.35999999999967258190736，
+/// 再转回 f64 就显示成 8111.360000000001。
+fn decimal_from_f64_input(value: f64) -> Option<Decimal> {
+    if !value.is_finite() {
+        return None;
+    }
+    Decimal::from_str(&value.to_string())
+        .ok()
+        .map(clean_holding_decimal)
+}
+
 fn sw_date_text(value: Option<SwiftDate>) -> Option<String> {
     let instant = value?.to_utc()?;
     Some(
@@ -669,8 +691,8 @@ pub fn build_view(
                     })
                     .map(str::to_string)
                     .collect(),
-                shares: to_f64(holding.shares),
-                cost: to_f64(holding.cost_per_share),
+                shares: to_f64(holding.shares.map(clean_holding_decimal)),
+                cost: to_f64(holding.cost_per_share.map(clean_holding_decimal)),
                 value: to_f64(metrics.value),
                 profit: to_f64(metrics.profit),
                 profit_rate: to_f64(metrics.rate),
@@ -1399,10 +1421,10 @@ pub fn set_holding(
         .iter_mut()
         .find(|holding| holding.id() == code)
         .ok_or_else(|| "未找到基金".to_string())?;
-    holding.shares = shares.and_then(Decimal::from_f64_retain);
+    holding.shares = shares.and_then(decimal_from_f64_input);
     holding.cost_per_share = cost
         .filter(|value| *value > 0.0)
-        .and_then(Decimal::from_f64_retain);
+        .and_then(decimal_from_f64_input);
     persist_board(&state.storage, &mut current, &board)?;
     drop(current);
     Ok(build_view(&board, &state.storage, chrono::Utc::now()))
@@ -4448,5 +4470,84 @@ mod tests {
         assert!(row.value.is_some_and(|value| value > 0.0), "应算出持有金额");
         assert!(view.summary.value.is_some_and(|value| value > 0.0));
         assert!(board.snapshots.is_empty());
+    }
+
+    #[test]
+    fn set_holding_cleans_binary_float_noise() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-set-holding-decimal-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let state = AppState::open_with(
+            directory.clone(),
+            MarketClient::new().unwrap(),
+            ResearchCache::new(&directory),
+            Arc::new(Mutex::new(None)),
+        );
+        let mut board = Board::default();
+        board.holdings.push(test_holding("008701"));
+        *state.board.lock().unwrap() = board;
+
+        let view = set_holding(&state, "008701", Some(8111.36), Some(1.8579)).unwrap();
+        assert_eq!(view.rows[0].shares, Some(8111.36));
+        assert_eq!(view.rows[0].cost, Some(1.8579));
+
+        let stored: Board =
+            serde_json::from_slice(&std::fs::read(directory.join("board.json")).unwrap()).unwrap();
+        assert_eq!(stored.holdings[0].shares.unwrap().to_string(), "8111.36");
+        assert_eq!(
+            stored.holdings[0].cost_per_share.unwrap().to_string(),
+            "1.8579"
+        );
+
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn opening_board_cleans_legacy_holding_decimal_noise() {
+        let directory = std::env::temp_dir().join(format!(
+            "funddesk-open-holding-decimal-{}-{}",
+            std::process::id(),
+            funddesk_core::cache::now_seconds().to_bits()
+        ));
+        let mut legacy = test_holding("008701");
+        legacy.shares = Some(Decimal::from_f64_retain(8111.36).unwrap());
+        legacy.cost_per_share = Some(Decimal::from_f64_retain(1.8579).unwrap());
+        let mut board = Board::default();
+        board.holdings.push(legacy);
+        BoardStorage::new(&directory).save(&board).unwrap();
+
+        let state = AppState::open_with(
+            directory.clone(),
+            MarketClient::new().unwrap(),
+            ResearchCache::new(&directory),
+            Arc::new(Mutex::new(None)),
+        );
+        {
+            let cleaned = state.board.lock().unwrap();
+            assert_eq!(cleaned.holdings[0].shares.unwrap().to_string(), "8111.36");
+            assert_eq!(
+                cleaned.holdings[0].cost_per_share.unwrap().to_string(),
+                "1.8579"
+            );
+        }
+        let view = build_view(
+            &state.board.lock().unwrap(),
+            &state.storage,
+            chrono::Utc::now(),
+        );
+        assert_eq!(view.rows[0].shares, Some(8111.36));
+        assert_eq!(view.rows[0].cost, Some(1.8579));
+
+        let stored: Board =
+            serde_json::from_slice(&std::fs::read(directory.join("board.json")).unwrap()).unwrap();
+        assert_eq!(stored.holdings[0].shares.unwrap().to_string(), "8111.36");
+        assert_eq!(
+            stored.holdings[0].cost_per_share.unwrap().to_string(),
+            "1.8579"
+        );
+
+        let _ = std::fs::remove_dir_all(directory);
     }
 }

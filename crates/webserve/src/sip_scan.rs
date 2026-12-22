@@ -5,6 +5,7 @@ use funddesk_service::sip_nav::{
     SipNavMetricsSnapshot, SipOfficialNavRecord, SipOfficialNavService,
     SIP_NAV_CONFIGURATION_COOLDOWN_SECONDS, SIP_NAV_FAILURE_BASE_SECONDS,
     SIP_NAV_FAILURE_MAX_SECONDS, SIP_NAV_INVALID_SOURCE_COOLDOWN_SECONDS,
+    SIP_NAV_WAIT_RETRY_CAP_SECONDS,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -191,37 +192,58 @@ impl SipScheduleScanner {
         }
 
         let pending = self.repository.list_pending_nav_candidates(today, now)?;
-        let mut due_candidates = Vec::new();
-        for candidate in pending {
+        let mut batch_created_flags = Vec::with_capacity(pending.len());
+        let mut archive_requests = Vec::with_capacity(pending.len());
+        for (index, candidate) in pending.iter().enumerate() {
             accounts.insert(candidate.job.key.user_id);
             let key = (
                 candidate.job.key.user_id,
                 candidate.job.key.plan_id.clone(),
                 candidate.job.key.effective_date,
             );
-            if !created_batches.contains(&key) {
+            let batch_created_by_scan = created_batches.contains(&key);
+            if !batch_created_by_scan {
                 reused_batches.insert(key);
+            }
+            batch_created_flags.push(batch_created_by_scan);
+            archive_requests.push(SipNavLookupRequest {
+                request_id: format!("archive:{index}"),
+                fund_code: candidate.fund_code.clone(),
+                effective_date: candidate.job.key.effective_date,
+                cross_border: self.fund_policy.is_cross_border(&candidate.fund_code),
+            });
+        }
+
+        // 先查官方净值归档：同基金其他任务已归档的净值无需等退避到期，立即置 Ready。
+        let archived_hits = self.archived_hits(&archive_requests);
+        let mut due_candidates = Vec::new();
+        let mut sleeping_candidates = Vec::new();
+        for (index, candidate) in pending.into_iter().enumerate() {
+            let archive_request_id = format!("archive:{index}");
+            if let Some((nav, archive_hit)) = archived_hits.get(&archive_request_id) {
+                self.record_ready_candidate(
+                    &mut report,
+                    &candidate,
+                    batch_created_flags[index],
+                    nav.clone(),
+                    *archive_hit,
+                    now,
+                )?;
+                continue;
             }
             if job_is_due(&candidate.job, now) {
                 let request_id = due_candidates.len().to_string();
                 due_candidates.push(DueNavCandidate {
                     request_id,
-                    batch_created_by_scan: created_batches.contains(&(
-                        candidate.job.key.user_id,
-                        candidate.job.key.plan_id.clone(),
-                        candidate.job.key.effective_date,
-                    )),
+                    batch_created_by_scan: batch_created_flags[index],
                     candidate,
                 });
             } else {
-                match candidate.job.state {
-                    SipJobState::Waiting => report.counts.waiting_for_nav += 1,
-                    SipJobState::RetryScheduled => report.counts.retry_scheduled += 1,
-                    _ => {}
-                }
+                sleeping_candidates.push((index, candidate));
             }
         }
 
+        let had_due_candidates = !due_candidates.is_empty();
         let requests = due_candidates
             .iter()
             .map(|entry| SipNavLookupRequest {
@@ -287,6 +309,42 @@ impl SipScheduleScanner {
             }
         }
 
+        // 本轮上游抓取可能刚归档了其他等待批次的净值：再查一次归档并立即唤醒，
+        // 避免同基金已有净值时还要等下一个退避周期。
+        let wake_hits = if had_due_candidates && !sleeping_candidates.is_empty() {
+            let wake_requests = sleeping_candidates
+                .iter()
+                .map(|(index, candidate)| SipNavLookupRequest {
+                    request_id: format!("wake:{index}"),
+                    fund_code: candidate.fund_code.clone(),
+                    effective_date: candidate.job.key.effective_date,
+                    cross_border: self.fund_policy.is_cross_border(&candidate.fund_code),
+                })
+                .collect::<Vec<_>>();
+            self.archived_hits(&wake_requests)
+        } else {
+            BTreeMap::new()
+        };
+        for (index, candidate) in sleeping_candidates {
+            let wake_request_id = format!("wake:{index}");
+            if let Some((nav, archive_hit)) = wake_hits.get(&wake_request_id) {
+                self.record_ready_candidate(
+                    &mut report,
+                    &candidate,
+                    batch_created_flags[index],
+                    nav.clone(),
+                    *archive_hit,
+                    now,
+                )?;
+                continue;
+            }
+            match candidate.job.state {
+                SipJobState::Waiting => report.counts.waiting_for_nav += 1,
+                SipJobState::RetryScheduled => report.counts.retry_scheduled += 1,
+                _ => {}
+            }
+        }
+
         report.counts.accounts_scanned = accounts.len();
         report.counts.idempotent_hits = reused_batches.len();
         report.candidates.sort_by(|left, right| {
@@ -304,6 +362,57 @@ impl SipScheduleScanner {
                 ))
         });
         Ok(report)
+    }
+
+    fn archived_hits(
+        &self,
+        requests: &[SipNavLookupRequest],
+    ) -> BTreeMap<String, (SipOfficialNavRecord, bool)> {
+        self.nav
+            .lookup_archived_batch(requests)
+            .into_iter()
+            .filter_map(|item| match item.outcome {
+                SipNavLookupOutcome::Available { nav, archive_hit } => {
+                    Some((item.request_id, (nav, archive_hit)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn record_ready_candidate(
+        &self,
+        report: &mut SipScanReport,
+        candidate: &SipPendingNavCandidate,
+        batch_created_by_scan: bool,
+        nav: SipOfficialNavRecord,
+        archive_hit: bool,
+        now: DateTime<Utc>,
+    ) -> Result<(), SipScanError> {
+        let updated = self
+            .repository
+            .record_scanned_nav_observation(&RecordSipScannedNavCommand {
+                key: candidate.job.key.clone(),
+                now,
+                observation: SipScannedNavObservation::Ready,
+            })?;
+        let Some(updated) = updated else {
+            return Ok(());
+        };
+        if updated.state != SipJobState::Ready {
+            return Ok(());
+        }
+        report.counts.nav_available += 1;
+        report.candidates.push(SipScanCandidate {
+            user_id: updated.key.user_id,
+            plan_id: updated.key.plan_id,
+            fund_code: candidate.fund_code.clone(),
+            effective_date: updated.key.effective_date,
+            nav,
+            archive_hit,
+            batch_created_by_scan,
+        });
+        Ok(())
     }
 
     fn scan_plan(
@@ -609,7 +718,15 @@ fn latest_date(left: Option<NaiveDate>, right: Option<NaiveDate>) -> Option<Naiv
 fn job_is_due(job: &SipJobSnapshot, now: DateTime<Utc>) -> bool {
     match job.state {
         SipJobState::Ready => true,
-        SipJobState::Waiting | SipJobState::RetryScheduled => {
+        SipJobState::Waiting => match job.next_attempt_at {
+            None => true,
+            Some(next) => {
+                // 兼容旧版本写入的超长等待（最长 24 小时）：超过 1 小时上限的等待直接视为到期重探。
+                next <= now
+                    || next > now + ChronoDuration::seconds(SIP_NAV_WAIT_RETRY_CAP_SECONDS)
+            }
+        },
+        SipJobState::RetryScheduled => {
             job.next_attempt_at.is_none_or(|next| next <= now)
         }
         SipJobState::Leased => job.lease_expires_at.is_some_and(|expires| expires <= now),

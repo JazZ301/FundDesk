@@ -16,7 +16,7 @@ function statusText(state: AutoSyncUiState): string {
     case "checking":
       return state.running ? "正在检查云端更新…" : "正在加载同步状态…";
     case "notLoggedIn":
-      return "未登录云端账号；登录后每天自动同步一次，保持本地持仓与云端一致。";
+      return "未登录云端账号；登录后每天自动同步，保持本地持仓与云端一致。";
     case "idle":
       return "尚未同步；登录后会在每日窗口自动检查云端更新。";
     case "upToDate":
@@ -34,7 +34,7 @@ function statusText(state: AutoSyncUiState): string {
     case "error":
       return `自动同步失败：${state.message || "请稍后重试"}`;
     default:
-      return "登录后每天自动同步一次，保持本地持仓与云端一致。";
+      return "登录后每天自动同步，保持本地持仓与云端一致。";
   }
 }
 
@@ -59,7 +59,7 @@ export default function CloudAutoSyncPanel() {
     <div className="cloud-auto-sync" aria-label="每日自动同步">
       <div className="cloud-auto-sync-head">
         <strong>每日自动同步</strong>
-        <span className="cloud-auto-sync-badge">每日最多 1 次</span>
+        <span className="cloud-auto-sync-badge">每日定时 · 晚间校准</span>
       </div>
       <p className="cloud-auto-sync-status" role="status">{statusText(state)}</p>
       {conflict && (
@@ -99,7 +99,7 @@ export default function CloudAutoSyncPanel() {
           {state.running ? "正在同步…" : "立即检查"}
         </button>
         <span>
-          每天 22:00 后错峰同步一次，仅同步持仓与期货自选；主题、列顺序等设置保留本机，PC 关机时下次启动补同步。
+          每天 22:00 后错峰自动校验一次；若白天已同步过，晚间会再做一次轻量校验，让当天入账的定投及时反映到本机（云端没变不传数据）。仅同步持仓与期货自选，主题、列顺序等设置保留本机，PC 关机时下次启动补同步。
         </span>
       </div>
     </div>

@@ -2,7 +2,6 @@ import { useVisibleRefresh } from "./useVisibleRefresh";
 import { ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   api,
-  formatDataStamp,
   formatDataTime,
   formatError,
   formatFetchTime,
@@ -53,32 +52,6 @@ const INDEX_PERIODS = [
   { months: 36, label: "近3年" },
   { months: 60, label: "近5年" }
 ];
-
-function indexCodeLabel(code: string) {
-  if (code.startsWith("sh")) return `SH${code.slice(2)}`;
-  if (code.startsWith("sz")) return `SZ${code.slice(2)}`;
-  if (code.startsWith("hk")) return `HK${code.slice(2)}`;
-  if (code === "usINX") return "US.SPX";
-  if (code === "usIXIC") return "US.IXIC";
-  if (code === "jpN225") return "JP.N225";
-  if (code === "krKS11") return "KR.KOSPI";
-  return code.toUpperCase();
-}
-
-function indexMarketLabel(code: string) {
-  if (code.startsWith("sh") || code.startsWith("sz")) return "沪深市场";
-  if (code.startsWith("hk")) return "港股市场";
-  if (code.startsWith("us")) return "美股市场";
-  if (code.startsWith("jp")) return "日股市场";
-  if (code.startsWith("kr")) return "韩股市场";
-  return "公开市场";
-}
-
-function indexQuoteSource(code: string) {
-  return code.startsWith("jp") || code.startsWith("kr")
-    ? "Naver Finance"
-    : "腾讯行情";
-}
 
 function compactMarketNumber(value?: number, suffix = "") {
   if (value == null || !Number.isFinite(value)) return "—";
@@ -157,9 +130,6 @@ function IndexDetail({
   const quoteValue = quote?.value ?? latest?.value;
   const previousClose = quote?.previousClose ?? trend?.previousClose ?? bars[0]?.close;
   const quoteChange = quote?.change ?? (quoteValue != null && previousClose != null ? quoteValue - previousClose : undefined);
-  const quoteRate = quote?.rate ?? (quoteChange != null && previousClose
-    ? quoteChange / previousClose * 100
-    : undefined);
   const open = quote?.open ?? trend?.points[0]?.value ?? lastBar?.open;
   const high = quote?.high ?? (intradayValues.length ? Math.max(...intradayValues) : undefined) ?? lastBar?.high;
   const low = quote?.low ?? (intradayValues.length ? Math.min(...intradayValues) : undefined) ?? lastBar?.low;
@@ -171,15 +141,6 @@ function IndexDetail({
   const amplitude = high != null && low != null && previousClose
     ? (high - low) / Math.abs(previousClose) * 100
     : undefined;
-  const quoteTimestamp = quote?.timestamp
-    ? formatDataStamp(quote.timestamp)
-    : latest
-      ? new Intl.DateTimeFormat("sv-SE", {
-          timeZone: session?.time_zone,
-          dateStyle: "short",
-          timeStyle: "short"
-        }).format(swiftDate(latest.time))
-      : "等待行情";
   const interval = shownMonths <= 3 ? "日线" : shownMonths <= 12 ? "周线" : "月线";
   const rangeChange = firstBar && lastBar && firstBar.close !== 0
     ? (lastBar.close - firstBar.close) / firstBar.close * 100
@@ -216,48 +177,17 @@ function IndexDetail({
   }, [active]);
   return (
     <>
-      <section className={`panel index-quote-panel ${quoteTone}`}>
-        <div className="index-quote-head">
-          <div className="index-quote-identity">
-            <span className="index-code-pill">{indexCodeLabel(code)}</span>
-            <div>
-              <h2>{indexTitle(code)}</h2>
-              <p>{indexMarketLabel(code)} · 指数行情</p>
-            </div>
-          </div>
-          <button className="ghost small index-quote-refresh" onClick={refresh}
-            disabled={pending || refreshingQuote}>
-            {pending || refreshingQuote ? "刷新中…" : "⟳ 刷新行情"}
-          </button>
-        </div>
-        <div className="index-quote-body">
-          <div className="index-quote-primary">
-            <div className="index-quote-price">
-              <strong>{quoteValue != null ? formatMoney(quoteValue) : "—"}</strong>
-              <span>
-                <b>{quoteChange != null ? formatSigned(quoteChange) : "—"}</b>
-                <b>{quoteRate != null ? formatPercent(quoteRate) : "—"}</b>
-              </span>
-            </div>
-            <p className="index-quote-time">
-              {quoteTimestamp}
-              <span>·</span>
-              {quote ? "行情快照" : "最近可用行情"}
-              <span>·</span>
-              {quote?.timestamp ? indexQuoteSource(code) : history?.source ?? trend?.source ?? "公开行情"}
-            </p>
-          </div>
-          <dl className="index-quote-stats">
-            <div><dt>今开</dt><dd>{open != null ? formatMoney(open) : "—"}</dd></div>
-            <div><dt>最高</dt><dd className="up">{high != null ? formatMoney(high) : "—"}</dd></div>
-            <div><dt>最低</dt><dd className="down">{low != null ? formatMoney(low) : "—"}</dd></div>
-            <div><dt>昨收</dt><dd>{previousClose != null ? formatMoney(previousClose) : "—"}</dd></div>
-            <div><dt>成交量</dt><dd>{compactMarketNumber(volume)}</dd></div>
-            <div><dt>成交额</dt><dd>{compactMarketNumber(amount, "元")}</dd></div>
-            <div><dt>振幅</dt><dd>{amplitude != null ? formatPercent(amplitude) : "—"}</dd></div>
-            <div><dt>涨跌点</dt><dd className={quoteTone}>{quoteChange != null ? formatSigned(quoteChange) : "—"}</dd></div>
-          </dl>
-        </div>
+      <section className="panel index-quote-panel" aria-label="指数行情明细">
+        <dl className="index-quote-stats">
+          <div><dt>今开</dt><dd>{open != null ? formatMoney(open) : "—"}</dd></div>
+          <div><dt>最高</dt><dd className="up">{high != null ? formatMoney(high) : "—"}</dd></div>
+          <div><dt>最低</dt><dd className="down">{low != null ? formatMoney(low) : "—"}</dd></div>
+          <div><dt>昨收</dt><dd>{previousClose != null ? formatMoney(previousClose) : "—"}</dd></div>
+          <div><dt>成交量</dt><dd>{compactMarketNumber(volume)}</dd></div>
+          <div><dt>成交额</dt><dd>{compactMarketNumber(amount, "元")}</dd></div>
+          <div><dt>振幅</dt><dd>{amplitude != null ? formatPercent(amplitude) : "—"}</dd></div>
+          <div><dt>涨跌点</dt><dd className={quoteTone}>{quoteChange != null ? formatSigned(quoteChange) : "—"}</dd></div>
+        </dl>
       </section>
       <section className="panel market-panel index-chart-panel">
         <div className="section-head">
@@ -441,9 +371,20 @@ export default function MarketCenter({
     if (category === "overview") return !message.startsWith("板块");
     return !message.startsWith("资金流") && !message.startsWith("两市统计");
   });
+  const breadthFailed = Boolean(error || visibleErrors.some((message) => message.startsWith("两市统计")));
+  const flowsFailed = Boolean(error || visibleErrors.some((message) => message.startsWith("资金流")));
+  const activeFlowLabel = FLOWS.find((item) => item.id === flow)?.label ?? "主力";
+  const breadthCounts = [breadth?.advancing, breadth?.flat, breadth?.declining];
+  const breadthTotal = breadthCounts.every((value) => value != null && Number.isFinite(value))
+    ? breadthCounts.reduce<number>((sum, value) => sum + (value ?? 0), 0)
+    : 0;
+  const advancingPercent = breadthTotal > 0 && breadth?.advancing != null
+    ? (breadth.advancing / breadthTotal) * 100
+    : undefined;
+  const overviewFocus = !focusIndex && category === "overview";
 
   return (
-    <div className="market-center">
+    <div className={`market-center${overviewFocus ? " market-center-overview" : ""}`}>
       <header className="topbar">
         <div className={focusIndex ? "page-heading page-heading-back" : "page-heading"}>
           {focusIndex && (
@@ -501,69 +442,52 @@ export default function MarketCenter({
       ) : (
         <>
           {category === "overview" ? (
-            <>
-              <section className="panel market-panel">
-                <div className="section-head">
-                  <h3>沪深两市</h3>
-                  <div className="section-actions">
-                    {receivedAt?.breadth && <span className="hint">
-                      {(error || visibleErrors.some((message) => message.startsWith("两市统计")))
-                        ? "刷新失败 · 显示上次数据，获取于"
-                        : "获取于"} {receivedAt.breadth}
-                    </span>}
-                    <button className="ghost small" disabled={loading} onClick={() => setRefreshTick((value) => value + 1)}>
-                      {loading ? "刷新中…" : "⟳ 刷新"}
-                    </button>
-                  </div>
+            <section className="panel market-overview-panel" aria-label="大盘资金">
+              <div className="market-breadth">
+                <h3 className="market-strip-title">沪深两市</h3>
+                <div className="market-breadth-figures">
+                  <span className="market-breadth-turnover">
+                    <i>成交额</i>
+                    <strong>{breadth ? formatMoney(breadth.turnover / 100_000_000) : "—"}</strong>
+                    <em>亿元</em>
+                  </span>
+                  <span className="market-breadth-count up"><i>上涨</i><b>{formatMoney(breadth?.advancing, 0)}</b></span>
+                  <span className="market-breadth-count flat"><i>平盘</i><b>{formatMoney(breadth?.flat, 0)}</b></span>
+                  <span className="market-breadth-count down"><i>下跌</i><b>{formatMoney(breadth?.declining, 0)}</b></span>
                 </div>
-                <div className="market-stats">
-                  <div className="market-stat">
-                    <span>成交额</span>
-                    <strong>{breadth ? `${formatMoney(breadth.turnover / 100_000_000)} 亿元` : "—"}</strong>
-                  </div>
-                  <div className="market-stat">
-                    <span>上涨</span>
-                    <strong className="up">{formatMoney(breadth?.advancing, 0)}</strong>
-                  </div>
-                  <div className="market-stat">
-                    <span>平盘</span>
-                    <strong>{formatMoney(breadth?.flat, 0)}</strong>
-                  </div>
-                  <div className="market-stat">
-                    <span>下跌</span>
-                    <strong className="down">{formatMoney(breadth?.declining, 0)}</strong>
-                  </div>
-                </div>
-                {breadth && (
-                  <div className="market-meta-row">
-                    <span>
-                      成交额 · {breadth.asOf ? formatDataTime(breadth.asOf) : "行情时间未提供"} · {breadth.source}
+                {advancingPercent !== undefined && breadth && (
+                  <div
+                    className="market-breadth-dist"
+                    aria-label={`上涨 ${formatMoney(breadth.advancing, 0)} 家，平盘 ${formatMoney(breadth.flat, 0)} 家，下跌 ${formatMoney(breadth.declining, 0)} 家`}
+                    title="上涨 / 平盘 / 下跌家数占比"
+                  >
+                    <span className="market-breadth-track">
+                      <i className="up" style={{ width: `${advancingPercent}%` }} />
+                      <i className="flat" style={{ width: `${(breadth.flat ?? 0) / breadthTotal * 100}%` }} />
+                      <i className="down" style={{ width: `${(breadth.declining ?? 0) / breadthTotal * 100}%` }} />
                     </span>
-                    <span>
-                      涨跌家数 · {breadth.asOf ? formatDataTime(breadth.asOf) : "行情时间未提供"}
-                    </span>
+                    <em>上涨占比 {advancingPercent.toFixed(1)}%</em>
                   </div>
                 )}
-                {breadth?.advancing == null && !loading && (
-                  <p className="note">涨跌家数暂缺；成交额由可用来源补充。</p>
-                )}
-              </section>
-
-              <section className="panel market-panel">
-                <div className="section-head">
-                  <h3>两市资金流向</h3>
-                  <div className="section-actions">
-                    {receivedAt?.flows && <span className="hint">
-                      {(error || visibleErrors.some((message) => message.startsWith("资金流")))
-                        ? "刷新失败 · 显示上次数据，获取于"
-                        : "获取于"} {receivedAt.flows}
-                    </span>}
-                    <button className="ghost small" disabled={loading} onClick={() => setRefreshTick((value) => value + 1)}>
-                      {loading ? "刷新中…" : "⟳ 刷新"}
-                    </button>
-                  </div>
+                <div className="market-strip-meta">
+                  {receivedAt?.breadth && (
+                    <span>
+                      {breadthFailed ? "刷新失败 · 显示上次数据，获取于" : "获取于"} {receivedAt.breadth}
+                      {breadth?.asOf ? ` · 行情 ${formatDataTime(breadth.asOf)}` : ""}
+                      {breadth?.source ? ` · ${breadth.source}` : ""}
+                    </span>
+                  )}
+                  <button className="ghost small" disabled={loading} onClick={() => setRefreshTick((value) => value + 1)}>
+                    {loading ? "刷新中…" : "⟳ 刷新"}
+                  </button>
                 </div>
-                <div className="flow-switch">
+              </div>
+              {breadth?.advancing == null && !loading && (
+                <p className="note">涨跌家数暂缺；成交额由可用来源补充。</p>
+              )}
+              <div className="market-flow-bar">
+                <h3 className="market-strip-title">两市资金流向</h3>
+                <div className="market-flow-switch" role="group" aria-label="资金流向口径">
                   {FLOWS.map((item) => {
                     const amount = latestFlow?.[item.id];
                     const unavailable = backupFlow && item.id !== "main";
@@ -571,12 +495,13 @@ export default function MarketCenter({
                       <button
                         key={item.id}
                         className={flow === item.id ? "active" : ""}
+                        aria-pressed={flow === item.id}
                         onClick={() => setFlow(item.id)}
                         disabled={unavailable}
                         title={unavailable ? "备用源仅提供主力口径" : undefined}
                       >
                         <span>{item.label}</span>
-                        <b className={unavailable ? "flat" : (amount ?? 0) >= 0 ? "up" : "down"}>
+                        <b className={unavailable || amount == null ? "flat" : amount >= 0 ? "up" : "down"}>
                           {unavailable
                             ? "—"
                             : amount != null
@@ -587,23 +512,34 @@ export default function MarketCenter({
                     );
                   })}
                 </div>
-                {latestFlow && (
-                  <p className="hint market-flow-caption">
-                    行情 {formatDataTime(latestFlow.time)} · {data?.flows?.intraday ? "分时" : "日线"} ·{" "}
-                    {data?.flows?.source ?? "东方财富"} · {FLOWS.find((item) => item.id === flow)?.label}净流入
-                  </p>
+              </div>
+              <div className="market-flow-caption">
+                {flowsFailed && (
+                  <span>
+                    刷新失败 · 显示上次数据{receivedAt?.flows ? `（获取于 ${receivedAt.flows}）` : ""}
+                  </span>
                 )}
-                <TrendChart
-                  labels={flowLabels}
-                  values={flowValues}
-                  height={260}
-                  digits={2}
-                  area={false}
-                  emptyText={loading ? "正在获取资金流…" : "暂无资金流数据"}
-                />
-                {backupFlow && <p className="hint">新浪行业汇总备用口径</p>}
-              </section>
-            </>
+                {latestFlow && (
+                  <span>
+                    {activeFlowLabel}净流入 · {data?.flows?.intraday ? "分时" : "日线"} · {formatDataTime(latestFlow.time)} ·{" "}
+                    {data?.flows?.source ?? "东方财富"}
+                    {backupFlow ? " · 备用口径仅提供主力" : ""}
+                  </span>
+                )}
+                {latestFlow && <span>单位：亿元</span>}
+              </div>
+              <TrendChart
+                labels={flowLabels}
+                values={flowValues}
+                fill
+                baseline={0}
+                baselineLabel="0"
+                valueLabel="净流入(亿)"
+                digits={2}
+                area={false}
+                emptyText={loading ? "正在获取资金流…" : "暂无资金流数据"}
+              />
+            </section>
           ) : (
             <div className="sector-page">
               <div className="sector-controls">

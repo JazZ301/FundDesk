@@ -1,12 +1,26 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, type IndexHistorySeries, type IndexQuote, type IndexTrend } from "./api";
+import { api, type IndexHistorySeries, type IndexQuote, type IndexTrend, type MarketCenter as MarketCenterData } from "./api";
 import MarketCenter from "./MarketCenter";
 
 vi.mock("./chart", () => ({
   IndexSessionChart: () => <div data-testid="session-chart" />,
   IndexHistoryChart: () => <div data-testid="history-chart" />,
-  TrendChart: () => null
+  TrendChart: (props: {
+    labels: string[];
+    values: number[];
+    fill?: boolean;
+    baseline?: number;
+    valueLabel?: string;
+  }) => (
+    <div
+      data-testid="trend-chart"
+      data-fill={String(Boolean(props.fill))}
+      data-baseline={props.baseline === undefined ? "" : String(props.baseline)}
+      data-value-label={props.valueLabel ?? ""}
+      data-last-value={props.values.at(-1) === undefined ? "" : String(props.values.at(-1))}
+    />
+  )
 }));
 
 const quote: IndexQuote = {
@@ -97,6 +111,21 @@ describe("desktop MarketCenter index chart", () => {
     cleanup();
   });
 
+  it("shows quote stats in a compact strip without repeating the index header or price", async () => {
+    const main = renderMarket();
+    await screen.findByTestId("session-chart");
+
+    const strip = main.querySelector(".index-quote-panel");
+    expect(strip).toBeTruthy();
+    expect(strip?.querySelector(".index-quote-head")).toBeNull();
+    expect(strip?.textContent).toContain("今开");
+    expect(strip?.textContent).toContain("3,630.06");
+    expect(strip?.textContent).toContain("昨收");
+    expect(strip?.textContent).toContain("3,629.10");
+    expect(screen.queryByRole("heading", { level: 2 })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /刷新行情/ })).not.toBeInTheDocument();
+  });
+
   it("keeps the displayed chart while another period loads", async () => {
     renderMarket();
     await screen.findByTestId("session-chart");
@@ -172,5 +201,156 @@ describe("desktop MarketCenter index chart", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("网络错误");
     expect(screen.getByTestId("session-chart")).toBeInTheDocument();
     expect(main.scrollTop).toBe(500);
+  });
+});
+
+const SWIFT_EPOCH = 978307200;
+
+function swiftAt(hour: number, minute: number) {
+  return Math.floor(Date.UTC(2026, 11, 21, hour - 8, minute) / 1000) - SWIFT_EPOCH;
+}
+
+function overviewData(): MarketCenterData {
+  return {
+    breadth: {
+      turnover: 1344472000000,
+      advancing: 4434,
+      flat: 107,
+      declining: 751,
+      asOf: swiftAt(14, 57),
+      source: "东方财富"
+    },
+    flows: {
+      intraday: true,
+      source: "东方财富",
+      points: [{
+        time: swiftAt(14, 59),
+        main: 216.05e8,
+        huge: 196.45e8,
+        large: 19.61e8,
+        medium: -208.37e8,
+        small: -7.72e8
+      }]
+    },
+    sectors: [],
+    errors: []
+  };
+}
+
+function renderOverview() {
+  render(
+    <main className="main">
+      <MarketCenter
+        indexStrip={<div />}
+        quotes={[]}
+        selectedIndex={null}
+        onSelect={vi.fn()}
+        onBack={vi.fn()}
+        backLabel="返回行情分类"
+        onRefreshIndices={vi.fn(async () => {})}
+        indicesRefreshing={false}
+        refreshSeconds={60}
+      />
+    </main>
+  );
+  return screen.getByRole("main");
+}
+
+describe("desktop MarketCenter overview (大盘资金)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("merges breadth and fund flow into one compact panel with a filled chart", async () => {
+    vi.spyOn(api, "marketCenter").mockResolvedValue(overviewData());
+    const main = renderOverview();
+
+    await screen.findByText("13,444.72");
+    const panel = main.querySelector(".market-overview-panel");
+    expect(panel).toBeTruthy();
+    expect(panel?.querySelector(".market-stats")).toBeNull();
+    expect(panel?.querySelector(".market-meta-row")).toBeNull();
+
+    const breadth = panel?.querySelector(".market-breadth");
+    expect(breadth?.textContent).toContain("沪深两市");
+    expect(breadth?.textContent).toContain("13,444.72");
+    expect(breadth?.textContent).toContain("4,434");
+    expect(breadth?.textContent).toContain("107");
+    expect(breadth?.textContent).toContain("751");
+    expect(breadth?.textContent).toContain("上涨占比 83.8%");
+    expect(breadth?.textContent).toContain("行情 12-21 14:57");
+    expect(breadth?.textContent).toContain("东方财富");
+
+    const segments = Array.from(panel?.querySelectorAll<HTMLElement>(".market-breadth-track i") ?? []);
+    expect(segments).toHaveLength(3);
+    expect(parseFloat(segments[0].style.width)).toBeCloseTo(4434 / 5292 * 100, 1);
+    expect(parseFloat(segments[2].style.width)).toBeCloseTo(751 / 5292 * 100, 1);
+
+    const switches = Array.from(panel?.querySelectorAll<HTMLButtonElement>(".market-flow-switch button") ?? []);
+    expect(switches).toHaveLength(5);
+    expect(switches[0]).toHaveAttribute("aria-pressed", "true");
+    expect(switches[0].textContent).toContain("主力");
+    expect(switches[0].textContent).toContain("+216.05 亿");
+    expect(switches[4].textContent).toContain("小单");
+    expect(switches[4].textContent).toContain("−7.72 亿");
+
+    // 合并后整个大盘资金区只保留一个面板级刷新按钮，不再每个子卡片各一个
+    expect(panel?.querySelectorAll("button.ghost.small")).toHaveLength(1);
+
+    const chart = screen.getByTestId("trend-chart");
+    expect(chart).toHaveAttribute("data-fill", "true");
+    expect(chart).toHaveAttribute("data-baseline", "0");
+    expect(chart).toHaveAttribute("data-value-label", "净流入(亿)");
+    expect(chart).toHaveAttribute("data-last-value", "216.05");
+    expect(panel?.textContent).toContain("主力净流入 · 分时 · 12-21 14:59 · 东方财富");
+    expect(panel?.textContent).toContain("单位：亿元");
+  });
+
+  it("switches the flow caliber and chart series from the compact selector", async () => {
+    vi.spyOn(api, "marketCenter").mockResolvedValue(overviewData());
+    const main = renderOverview();
+
+    await screen.findByText("13,444.72");
+    const switches = Array.from(main.querySelectorAll<HTMLButtonElement>(".market-flow-switch button"));
+    fireEvent.click(switches[1]);
+
+    expect(switches[1]).toHaveAttribute("aria-pressed", "true");
+    expect(switches[0]).toHaveAttribute("aria-pressed", "false");
+    await waitFor(() => expect(screen.getByTestId("trend-chart")).toHaveAttribute("data-last-value", "196.45"));
+    expect(main.querySelector(".market-flow-caption")?.textContent).toContain("超大单净流入");
+  });
+
+  it("keeps the last overview data and marks a failed refresh", async () => {
+    const spy = vi.spyOn(api, "marketCenter").mockResolvedValue(overviewData());
+    renderOverview();
+
+    await screen.findByText("13,444.72");
+    spy.mockRejectedValueOnce(new Error("网络错误"));
+    fireEvent.click(screen.getByRole("button", { name: "⟳ 刷新" }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/刷新失败 · 显示上次数据，获取于/)).toBeInTheDocument()
+    );
+    expect(screen.getByText("13,444.72")).toBeInTheDocument();
+  });
+
+  it("explains a failed fund-flow refresh while keeping the last series", async () => {
+    const spy = vi.spyOn(api, "marketCenter").mockResolvedValue(overviewData());
+    renderOverview();
+
+    await screen.findByText("13,444.72");
+    spy.mockResolvedValueOnce({
+      ...overviewData(),
+      flows: undefined,
+      errors: ["资金流：上游超时"]
+    });
+    fireEvent.click(screen.getByRole("button", { name: "⟳ 刷新" }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/刷新失败 · 显示上次数据/)).toBeInTheDocument()
+    );
+    expect(screen.getByTestId("trend-chart")).toHaveAttribute("data-last-value", "216.05");
+    expect(screen.getByText(/资金流：上游超时/)).toBeInTheDocument();
   });
 });

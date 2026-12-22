@@ -23,6 +23,8 @@ export type AutoSyncUiState = {
   syncedAt: string | null;
   lastAutoDate: string | null;
   lastAutoAt: number | null;
+  /** 晚间纠错窗口（22:00+错峰）已完成校验的日期；白天同步过也会在晚间再条件检查一次。 */
+  lastEveningDate: string | null;
   failureCount: number;
   failDate: string | null;
   nextRetryAt: number | null;
@@ -61,6 +63,7 @@ export function defaultAutoSyncState(): AutoSyncUiState {
     syncedAt: null,
     lastAutoDate: null,
     lastAutoAt: null,
+    lastEveningDate: null,
     failureCount: 0,
     failDate: null,
     nextRetryAt: null,
@@ -143,6 +146,21 @@ export function autoSyncSlotMinute(userId: number | null): number {
   return (Math.imul(Math.trunc(userId), 2654435761) >>> 0) % AUTO_SYNC_WINDOW_MINUTES;
 }
 
+export function autoSyncEveningWindow(
+  userId: number | null,
+  now: number
+): { start: number; end: number } {
+  const date = new Date(now);
+  const startOfDay = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const start = startOfDay + (AUTO_SYNC_START_MINUTE + autoSyncSlotMinute(userId)) * 60 * 1000;
+  return { start, end: startOfDay + 24 * 60 * 60 * 1000 };
+}
+
+export function inAutoSyncEveningWindow(userId: number | null, now: number): boolean {
+  const { start, end } = autoSyncEveningWindow(userId, now);
+  return now >= start && now < end;
+}
+
 export function canRunAutoSync(state: AutoSyncUiState, now: number, reason: AutoSyncReason): boolean {
   if (state.running) return false;
   if (reason === "manual" || reason === "login") return true;
@@ -154,13 +172,18 @@ export function canRunAutoSync(state: AutoSyncUiState, now: number, reason: Auto
   } else if (state.nextRetryAt != null && now < state.nextRetryAt) {
     return false;
   }
-  if (state.lastAutoDate === today) return false;
   if (reason === "timer") {
-    const date = new Date(now);
-    const startOfDay = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-    const target = startOfDay + (AUTO_SYNC_START_MINUTE + autoSyncSlotMinute(state.userId)) * 60 * 1000;
-    return now >= target && now < startOfDay + 24 * 60 * 60 * 1000;
+    const { start, end } = autoSyncEveningWindow(state.userId, now);
+    if (now < start || now >= end) return false;
+    if (state.lastAutoDate === today) {
+      // 白天已自动同步过（例如早间启动补同步）：晚间窗口仍补一次条件校验，
+      // 让傍晚才入账的定投份额能及时反映到本机；晚间已校验过则不再重复请求。
+      if (state.lastAutoAt == null || state.lastAutoAt >= start) return false;
+      return state.lastEveningDate !== today;
+    }
+    return true;
   }
+  if (state.lastAutoDate === today) return false;
   if (state.lastAutoAt == null) return true;
   return now - state.lastAutoAt >= AUTO_SYNC_EVENT_GAP_MS;
 }
@@ -187,12 +210,14 @@ function parseError(reason: unknown): ParsedError {
 function applyResult(result: CloudAutoSyncView) {
   const now = Date.now();
   const today = localDateKey(now);
+  const userId = result.userId ?? snapshot.userId;
+  const lastEveningDate = inAutoSyncEveningWindow(userId, now) ? today : snapshot.lastEveningDate;
   const base: AutoSyncUiState = {
     ...snapshot,
     running: false,
     message: result.message ?? null,
     syncedAt: result.syncedAt ?? snapshot.syncedAt,
-    userId: result.userId ?? snapshot.userId,
+    userId,
     boardVersion: result.boardVersion ?? snapshot.boardVersion,
     sipRevision: result.sipRevision ?? snapshot.sipRevision,
     updated: Boolean(result.updated)
@@ -214,6 +239,7 @@ function applyResult(result: CloudAutoSyncView) {
         conflict: result.conflict ?? null,
         lastAutoDate: today,
         lastAutoAt: now,
+        lastEveningDate,
         failureCount: 0,
         failDate: null,
         nextRetryAt: null
@@ -230,6 +256,7 @@ function applyResult(result: CloudAutoSyncView) {
         message: result.status === "idle" ? base.message : null,
         lastAutoDate: result.status === "idle" ? snapshot.lastAutoDate : today,
         lastAutoAt: result.status === "idle" ? snapshot.lastAutoAt : now,
+        lastEveningDate: result.status === "idle" ? snapshot.lastEveningDate : lastEveningDate,
         failureCount: 0,
         failDate: null,
         nextRetryAt: null

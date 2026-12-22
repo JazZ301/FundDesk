@@ -36,6 +36,27 @@ describe("cloudAutoSync schedule", () => {
     expect(canRunAutoSync({ ...state, lastAutoDate: "2026-12-19" }, at(2026, 12, 20, 22, slot), "timer")).toBe(true);
   });
 
+  it("evening verification runs once after the day already synced earlier", () => {
+    const userId = 42;
+    const slot = autoSyncSlotMinute(userId);
+    const target = at(2026, 12, 19, 22, slot);
+    const state: AutoSyncUiState = {
+      ...defaultAutoSyncState(),
+      userId,
+      lastAutoDate: "2026-12-19",
+      lastAutoAt: at(2026, 12, 19, 9, 31)
+    };
+    expect(canRunAutoSync(state, target - 60_000, "timer")).toBe(false);
+    expect(canRunAutoSync(state, target, "timer")).toBe(true);
+    expect(
+      canRunAutoSync({ ...state, lastEveningDate: "2026-12-19" }, target + 60_000, "timer")
+    ).toBe(false);
+    expect(
+      canRunAutoSync({ ...state, lastAutoAt: target + 60_000 }, target + 120_000, "timer")
+    ).toBe(false);
+    expect(canRunAutoSync(state, at(2026, 12, 20, 22, slot), "timer")).toBe(true);
+  });
+
   it("startup catch-up requires an eight-hour gap and respects same-day sync", () => {
     const last = at(2026, 12, 18, 22, 15);
     const state: AutoSyncUiState = {

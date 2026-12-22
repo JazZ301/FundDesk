@@ -1,4 +1,4 @@
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, type FundDetail as FundDetailData, type FundRow } from "./api";
 import FundDetail from "./FundDetail";
@@ -76,5 +76,29 @@ describe("desktop FundDetail default tab", () => {
     await waitFor(() =>
       expect(document.querySelector('[data-detail-tab="holdings"]')).toHaveClass("active")
     );
+  });
+
+  it("prefills holding editor inputs without binary float noise", async () => {
+    const fund = {
+      ...row([]),
+      shares: 8111.360000000001,
+      cost: 1.8579000000000001
+    };
+    render(
+      <FundDetail
+        code={fund.code}
+        row={fund}
+        tabs={TABS}
+        onTabsChanged={vi.fn()}
+        onSetGroups={vi.fn(async () => {})}
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /编辑持仓/ }));
+
+    expect(screen.getByDisplayValue("8111.36")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("1.8579")).toBeInTheDocument();
   });
 });

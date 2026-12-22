@@ -16,6 +16,9 @@ pub const SIP_CALENDAR_CACHE_TTL_SECONDS: i64 = 24 * 60 * 60;
 pub const SIP_NAV_DOMESTIC_WAIT_BASE_SECONDS: i64 = 5 * 60;
 pub const SIP_NAV_QDII_WAIT_BASE_SECONDS: i64 = 30 * 60;
 pub const SIP_NAV_WAIT_MAX_SECONDS: i64 = 24 * 60 * 60;
+/// 等待官方净值时的单次重试间隔上限：封顶 1 小时，避免净值在深夜披露后
+/// 因指数退避拉长到二十多小时，拖到次日傍晚才重新探测。
+pub const SIP_NAV_WAIT_RETRY_CAP_SECONDS: i64 = 60 * 60;
 pub const SIP_NAV_FAILURE_BASE_SECONDS: i64 = 60;
 pub const SIP_NAV_FAILURE_MAX_SECONDS: i64 = 60 * 60;
 pub const SIP_NAV_INVALID_SOURCE_COOLDOWN_SECONDS: i64 = 6 * 60 * 60;
@@ -630,6 +633,33 @@ impl SipOfficialNavService {
         }
     }
 
+    /// 只读官方净值归档，命中即返回 `Available`，不访问上游、不改变退避状态。
+    /// 扫描器每轮先调用它，把净值已被同基金其他任务归档的等待批次立即唤醒。
+    pub fn lookup_archived_batch(&self, requests: &[SipNavLookupRequest]) -> Vec<SipNavBatchItem> {
+        let mut items = Vec::new();
+        for request in requests {
+            if !valid_sip_fund_code(&request.fund_code) {
+                continue;
+            }
+            let window = match self.store.lookup_nav_window(&request.fund_code, request.effective_date) {
+                Ok(window) => window,
+                Err(_) => continue,
+            };
+            let Some(nav) = resolve_archive_window(&window, request.effective_date) else {
+                continue;
+            };
+            self.increment(|counters| counters.archive_hits += 1);
+            items.push(SipNavBatchItem {
+                request_id: request.request_id.clone(),
+                outcome: SipNavLookupOutcome::Available {
+                    nav,
+                    archive_hit: true,
+                },
+            });
+        }
+        items
+    }
+
     pub async fn lookup_unit_nav(
         &self,
         request: SipNavLookupRequest,
@@ -1155,7 +1185,7 @@ fn waiting_delay(cross_border: bool, probes: u32) -> i64 {
         .checked_shl(exponent)
         .unwrap_or(SIP_NAV_WAIT_MAX_SECONDS);
     base.saturating_mul(multiplier)
-        .min(SIP_NAV_WAIT_MAX_SECONDS)
+        .min(SIP_NAV_WAIT_RETRY_CAP_SECONDS)
 }
 
 fn failure_delay(failures: u32) -> i64 {
@@ -1263,6 +1293,29 @@ mod tests {
         sources.eastmoney.fund_api = base.to_string();
         sources.eastmoney.fund = base.to_string();
         MarketClient::with_sources(sources).unwrap()
+    }
+
+    #[test]
+    fn waiting_delay_is_capped_at_one_hour() {
+        assert_eq!(waiting_delay(false, 1), SIP_NAV_DOMESTIC_WAIT_BASE_SECONDS);
+        assert_eq!(waiting_delay(false, 2), SIP_NAV_DOMESTIC_WAIT_BASE_SECONDS * 2);
+        assert_eq!(waiting_delay(false, 4), SIP_NAV_DOMESTIC_WAIT_BASE_SECONDS * 8);
+        for probes in 1..=20 {
+            assert!(
+                waiting_delay(false, probes) <= SIP_NAV_WAIT_RETRY_CAP_SECONDS,
+                "domestic probes={probes}"
+            );
+            assert!(
+                waiting_delay(true, probes) <= SIP_NAV_WAIT_RETRY_CAP_SECONDS,
+                "qdii probes={probes}"
+            );
+        }
+        assert_eq!(waiting_delay(false, 4), 40 * 60);
+        assert_eq!(waiting_delay(false, 5), SIP_NAV_WAIT_RETRY_CAP_SECONDS);
+        assert_eq!(waiting_delay(false, 12), SIP_NAV_WAIT_RETRY_CAP_SECONDS);
+        assert_eq!(waiting_delay(true, 1), SIP_NAV_QDII_WAIT_BASE_SECONDS);
+        assert_eq!(waiting_delay(true, 2), SIP_NAV_WAIT_RETRY_CAP_SECONDS);
+        assert_eq!(waiting_delay(true, 9), SIP_NAV_WAIT_RETRY_CAP_SECONDS);
     }
 
     #[tokio::test]

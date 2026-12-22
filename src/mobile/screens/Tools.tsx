@@ -9,6 +9,7 @@ import {
   api,
   COLUMN_TITLES,
   formatError,
+  formatInputDecimal,
   formatMoney,
   formatPercent,
   formatSigned,
@@ -669,8 +670,8 @@ export function AddFundScreen({ group }: { group?: "macd" | "red" }) {
 export function HoldingEditorScreen({ code }: { code: string }) {
   const { board, back, updateBoard, toast } = useMobile();
   const row = board.rows.find((item) => item.code === code);
-  const [shares, setShares] = useState(row?.shares?.toString() ?? "");
-  const [cost, setCost] = useState(row?.cost?.toString() ?? "");
+  const [shares, setShares] = useState(formatInputDecimal(row?.shares));
+  const [cost, setCost] = useState(formatInputDecimal(row?.cost));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const nav = row?.estimateValue ?? row?.nav;

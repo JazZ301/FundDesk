@@ -874,6 +874,10 @@ export type TrendChartProps = {
   baselineLabel?: string;
   digits?: number;
   height?: number;
+  /** 填满剩余容器高度（配合外部 flex 布局使用），忽略 height。 */
+  fill?: boolean;
+  /** tooltip 中数值的名称，默认「点位」。 */
+  valueLabel?: string;
   emptyText?: string;
   average?: (number | null)[];
   area?: boolean;
@@ -887,6 +891,8 @@ export function TrendChart({
   baselineLabel = "昨收",
   digits = 2,
   height = 340,
+  fill = false,
+  valueLabel = "点位",
   emptyText = "暂无分时数据",
   average,
   area = true
@@ -990,7 +996,7 @@ export function TrendChart({
           const list = Array.isArray(params) ? params : [params];
           const index = (list[0] as { dataIndex: number }).dataIndex;
           const lines = [`<b>${labels[index] ?? ""}</b>`];
-          if (values[index] !== undefined) lines.push(`点位 ${values[index].toFixed(digits)}`);
+          if (values[index] !== undefined) lines.push(`${valueLabel} ${values[index].toFixed(digits)}`);
           const mean = average?.[index];
           if (mean != null) lines.push(`均价 ${mean.toFixed(digits)}`);
           if (baseline !== undefined && baseline !== 0) {
@@ -1070,13 +1076,15 @@ export function TrendChart({
           },
       series
     };
-  }, [labels, values, volumes, baseline, baselineLabel, digits, emptyText, average, area, showVolume, palette]);
+  }, [labels, values, volumes, baseline, baselineLabel, digits, valueLabel, emptyText, average, area, showVolume, palette]);
 
   useEffect(() => {
     instance.current?.setOption(option, true);
   }, [option]);
 
-  return <div className="chart" style={{ height }} ref={container} />;
+  return fill
+    ? <div className="chart chart-fill" ref={container} />
+    : <div className="chart" style={{ height }} ref={container} />;
 }
 
 export type CandlePoint = {
