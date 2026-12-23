@@ -176,13 +176,13 @@ describe("SipBatchDetailScreen", () => {
 
     renderScreen();
 
-    expect(await screen.findByRole("heading", { name: /等待官方净值/ })).toBeInTheDocument();
-    expect(screen.getByText(/取得后会自动计算份额并更新持仓/)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /等待确认份额/ })).toBeInTheDocument();
+    expect(screen.getByText(/后才计算份额并计入持仓/)).toBeInTheDocument();
     expect(screen.getByText("本期尚无持仓变化。")).toBeInTheDocument();
     expect(screen.queryByRole("table", { name: "持仓前后变化" })).not.toBeInTheDocument();
     expect(screen.queryByText("净值日期")).not.toBeInTheDocument();
     expect(screen.getByText("等待自动处理")).toBeInTheDocument();
-    expect(screen.getByText(/等待官方净值，系统会自动处理/)).toBeInTheDocument();
+    expect(screen.getByText(/等待确认份额，系统会自动处理/)).toBeInTheDocument();
   });
 
   it("marks reversed batches and absorbed baselines without changing the retained posting", async () => {

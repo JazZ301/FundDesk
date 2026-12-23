@@ -641,7 +641,10 @@ impl SipOfficialNavService {
             if !valid_sip_fund_code(&request.fund_code) {
                 continue;
             }
-            let window = match self.store.lookup_nav_window(&request.fund_code, request.effective_date) {
+            let window = match self
+                .store
+                .lookup_nav_window(&request.fund_code, request.effective_date)
+            {
                 Ok(window) => window,
                 Err(_) => continue,
             };
@@ -1298,8 +1301,14 @@ mod tests {
     #[test]
     fn waiting_delay_is_capped_at_one_hour() {
         assert_eq!(waiting_delay(false, 1), SIP_NAV_DOMESTIC_WAIT_BASE_SECONDS);
-        assert_eq!(waiting_delay(false, 2), SIP_NAV_DOMESTIC_WAIT_BASE_SECONDS * 2);
-        assert_eq!(waiting_delay(false, 4), SIP_NAV_DOMESTIC_WAIT_BASE_SECONDS * 8);
+        assert_eq!(
+            waiting_delay(false, 2),
+            SIP_NAV_DOMESTIC_WAIT_BASE_SECONDS * 2
+        );
+        assert_eq!(
+            waiting_delay(false, 4),
+            SIP_NAV_DOMESTIC_WAIT_BASE_SECONDS * 8
+        );
         for probes in 1..=20 {
             assert!(
                 waiting_delay(false, probes) <= SIP_NAV_WAIT_RETRY_CAP_SECONDS,

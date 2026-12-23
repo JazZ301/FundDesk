@@ -10,7 +10,7 @@ use crate::sip_repo::{
 };
 use crate::sip_scan::{SipScanCounts, SipScanFundPolicy, SipScanReport, SipScheduleScanner};
 use crate::sip_store::{ensure_schema, SIP_DB_TEST_LOCK};
-use chrono::{Datelike, Duration as ChronoDuration, NaiveDate, TimeZone};
+use chrono::{Datelike, Duration as ChronoDuration, FixedOffset, NaiveDate, TimeZone};
 use funddesk_core::model::Nav;
 use funddesk_core::sip::{
     SipApplyOutcome, SipBatch, SipBatchKey, SipBatchPosting, SipBatchStatus, SipCalendar,
@@ -230,6 +230,19 @@ fn now_on(day: NaiveDate) -> DateTime<Utc> {
         .unwrap()
 }
 
+fn now_after_confirmation(day: NaiveDate) -> DateTime<Utc> {
+    let mut next = day.succ_opt().unwrap();
+    while next.weekday().number_from_monday() > 5 {
+        next = next.succ_opt().unwrap();
+    }
+    FixedOffset::east_opt(8 * 3600)
+        .unwrap()
+        .with_ymd_and_hms(next.year(), next.month(), next.day(), 16, 0, 0)
+        .single()
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
 fn at_seconds(base: DateTime<Utc>, seconds: i64) -> DateTime<Utc> {
     base + ChronoDuration::seconds(seconds)
 }
@@ -274,7 +287,7 @@ fn create_plan(
                 SipSchedule {
                     frequency: SipFrequency::Daily,
                     start_date: start,
-                    end_date: None,
+                    end_date: Some(start),
                 },
                 dec(amount),
                 dec(fee_rate),
@@ -595,7 +608,7 @@ async fn t_cal_01_03_05_07_first_posting_uses_core_fee_and_precision() {
     let repository = db.repository();
     let day = date(2026, 12, 18);
     create_plan(&repository, user_id, "first", "940001", day, "150", "0.015");
-    let now = now_on(day);
+    let now = now_after_confirmation(day);
     let report = scan_static(&db, "940001", day, "1.234567890123456789", now).await;
     let engine = SipPostingEngine::new(repository.clone());
     let result = engine
@@ -653,7 +666,7 @@ async fn t_cal_02_existing_cost_appends_weighted_projection() {
             submitted_watermark: 0,
         })
         .unwrap();
-    let now = now_on(day);
+    let now = now_after_confirmation(day);
     let report = scan_static(&db, "940002", day, "2", now).await;
     let result = SipPostingEngine::new(repository.clone())
         .post_scan_report(&report, &options("worker-a", now, 60))
@@ -695,7 +708,7 @@ async fn t_cal_06_missing_cost_stays_incomplete_after_posting() {
             submitted_watermark: 0,
         })
         .unwrap();
-    let now = now_on(day);
+    let now = now_after_confirmation(day);
     let report = scan_static(&db, "940006", day, "2", now).await;
     SipPostingEngine::new(repository.clone())
         .post_scan_report(&report, &options("worker-a", now, 60))
@@ -782,7 +795,7 @@ async fn t_cal_08_multi_plan_same_fund_same_day_uses_stable_plan_order() {
     let day = date(2026, 12, 18);
     create_plan(&repository, user_id, "z-plan", "940008", day, "200", "0");
     create_plan(&repository, user_id, "a-plan", "940008", day, "100", "0");
-    let now = now_on(day);
+    let now = now_after_confirmation(day);
     let mut report = scan_static(&db, "940008", day, "2", now).await;
     report.candidates.reverse();
     let result = SipPostingEngine::new(repository.clone())
@@ -896,7 +909,7 @@ async fn t_cal_12_invalid_or_closed_candidates_do_not_apply() {
     let repository = db.repository();
     let day = date(2026, 12, 18);
     create_plan(&repository, user_id, "invalid", "940012", day, "100", "0");
-    let now = now_on(day);
+    let now = now_after_confirmation(day);
     let mut report = scan_static(&db, "940012", day, "1.2", now).await;
     report.candidates[0].nav.unit_nav = Decimal::ZERO;
     let engine = SipPostingEngine::new(repository.clone());
@@ -1012,7 +1025,7 @@ async fn t_idem_01_02_two_workers_and_redelivery_apply_once() {
     let repository = db.repository();
     let day = date(2026, 12, 18);
     create_plan(&repository, user_id, "once", "940101", day, "100", "0");
-    let now = now_on(day);
+    let now = now_after_confirmation(day);
     let report = scan_static(&db, "940101", day, "2", now).await;
     let engine = SipPostingEngine::new(repository.clone());
     let barrier = Arc::new(Barrier::new(2));
@@ -1069,7 +1082,7 @@ async fn t_idem_03_faults_roll_back_and_retry_only_once() {
     let repository = db.repository();
     let day = date(2026, 12, 18);
     create_plan(&repository, user_id, "fault", "940103", day, "100", "0");
-    let t0 = now_on(day);
+    let t0 = now_after_confirmation(day);
     let report = scan_static(&db, "940103", day, "2", t0).await;
     let engine = SipPostingEngine::new(repository.clone());
 
@@ -1139,7 +1152,7 @@ async fn t_idem_04_06_completion_recovery_and_expired_lease_restart() {
     let repository = db.repository();
     let day = date(2026, 12, 18);
     create_plan(&repository, user_id, "recover", "940104", day, "100", "0");
-    let t0 = now_on(day);
+    let t0 = now_after_confirmation(day);
     let report = scan_static(&db, "940104", day, "2", t0).await;
     let engine = SipPostingEngine::new(repository.clone());
     let interrupted = engine
@@ -1225,7 +1238,7 @@ async fn t_idem_07_stop_keeps_previously_materialized_pending_obligation() {
     let repository = db.repository();
     let day = date(2026, 12, 18);
     let plan = create_plan(&repository, user_id, "stop", "940107", day, "100", "0");
-    let now = now_on(day);
+    let now = now_after_confirmation(day);
     let report = scan_static(&db, "940107", day, "2", now).await;
     repository
         .change_status(&ChangeSipPlanStatusCommand {
@@ -1266,7 +1279,7 @@ async fn t_idem_08_manual_change_conflict_releases_then_retries_with_new_baselin
     let repository = db.repository();
     let day = date(2026, 12, 18);
     create_plan(&repository, user_id, "manual", "940108", day, "100", "0");
-    let now = now_on(day);
+    let now = now_after_confirmation(day);
     let report = scan_static(&db, "940108", day, "2", now).await;
     let claimed = repository
         .claim_job(&SipClaimSpecificJobCommand {
@@ -1331,7 +1344,7 @@ async fn sip_posting_cache_invalidation_warning_is_reported_after_commit() {
     let repository = SipRepository::with_cache(db.pool.clone(), Arc::new(FailingCache));
     let day = date(2026, 12, 18);
     create_plan(&repository, user_id, "cache", "940110", day, "100", "0");
-    let now = now_on(day);
+    let now = now_after_confirmation(day);
     let report = scan_static(&db, "940110", day, "2", now).await;
     let result = SipPostingEngine::new(repository.clone())
         .post_scan_report(&report, &options("worker-a", now, 60))
@@ -1371,7 +1384,7 @@ async fn t_idem_05_nav_wait_then_recovery_posts_once() {
     });
     let calendar = Arc::new(MutableCalendarSource::new(SipCalendar::standard(1)));
     let policy: Arc<dyn SipScanFundPolicy> = Arc::new(|_: &str| false);
-    let t0 = now_on(day);
+    let t0 = now_after_confirmation(day);
     let scanner = db.scanner(source.clone(), calendar.clone(), policy.clone());
     let waiting_report = scanner.scan_once(t0).await.unwrap();
     assert_eq!(waiting_report.counts.waiting_for_nav, 1);

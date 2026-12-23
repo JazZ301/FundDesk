@@ -9,7 +9,7 @@ use crate::sip_repo::{
 };
 use crate::sip_scan::{SipScanFundPolicy, SipScheduleScanner};
 use crate::sip_store::{ensure_schema, SIP_DB_TEST_LOCK};
-use chrono::{Datelike, Duration as ChronoDuration, NaiveDate, TimeZone};
+use chrono::{Datelike, Duration as ChronoDuration, FixedOffset, NaiveDate, TimeZone};
 use funddesk_core::model::Nav;
 use funddesk_core::sip::{
     SipCalendar, SipFrequency, SipOccurrence, SipPlanOccurrence, SipPlanVersion, SipSchedule,
@@ -238,9 +238,18 @@ fn date(year: i32, month: u32, day: u32) -> NaiveDate {
 }
 
 fn now_on(day: NaiveDate) -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(day.year(), day.month(), day.day(), 12, 0, 0)
+    // 普通基金 T+1 确认，测试统一从下一开放日 16:00（北京时间）开始扫描，
+    // 此时当日（day）批次的确认时点已过。
+    let mut next = day.succ_opt().unwrap();
+    while next.weekday().number_from_monday() > 5 {
+        next = next.succ_opt().unwrap();
+    }
+    FixedOffset::east_opt(8 * 3600)
+        .unwrap()
+        .with_ymd_and_hms(next.year(), next.month(), next.day(), 16, 0, 0)
         .single()
         .unwrap()
+        .with_timezone(&Utc)
 }
 
 fn at_seconds(base: DateTime<Utc>, seconds: i64) -> DateTime<Utc> {
@@ -286,7 +295,7 @@ fn create_daily_plan(
                 SipSchedule {
                     frequency: SipFrequency::Daily,
                     start_date: start,
-                    end_date: None,
+                    end_date: Some(start),
                 },
                 dec(amount),
                 dec("0"),
@@ -611,8 +620,8 @@ async fn t_ops_02_metrics_expose_due_waiting_retry_success_idempotent_oldest_and
         health.queue.oldest_waiting_batch.as_deref(),
         Some("2026-12-18")
     );
-    assert_eq!(health.queue.scan_cursor_min.as_deref(), Some("2026-12-18"));
-    assert_eq!(health.queue.scan_cursor_max.as_deref(), Some("2026-12-18"));
+    assert_eq!(health.queue.scan_cursor_min.as_deref(), Some("2026-12-21"));
+    assert_eq!(health.queue.scan_cursor_max.as_deref(), Some("2026-12-21"));
     assert_eq!(health.queue.plans_scanned_total, 3);
     assert_eq!(
         batch_state(&db.pool, user_id, "plan-ok", day),

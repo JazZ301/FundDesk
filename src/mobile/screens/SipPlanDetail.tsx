@@ -102,7 +102,7 @@ function processNote(status: SipBatchView["status"]): string {
     case "applied":
       return "系统已完成本期处理，无需确认或录入任何数字。";
     case "pending":
-      return "等待官方净值，系统会自动处理；无需保持页面打开。";
+      return "等待确认份额（普通基金 T+1、QDII 通常 T+2），确认后系统会自动处理；无需保持页面打开。";
     case "skipped":
       return "本期已跳过，不影响之后期次自动运行。";
     case "reversed":
@@ -863,7 +863,7 @@ export default function SipPlanDetailScreen({ planId }: { planId: string }) {
               <p className="m-sip-inline-loading" role="status">正在读取运行记录…</p>
             ) : (
               <p className="m-sip-inline-empty">
-                还没有自动处理记录。到达计划日后，云端会等待官方净值并自动入账。
+                还没有自动处理记录。到达计划日后，云端会等待官方净值与确认日并自动入账。
               </p>
             )}
           </Card>
@@ -910,7 +910,7 @@ export default function SipPlanDetailScreen({ planId }: { planId: string }) {
                                 {formatSipAmount(batch.plannedAmount)}
                               </SipHiddenMoney>
                               {" · "}
-                              {batch.status === "pending" ? "等待官方净值" : "未自动入账"}
+                              {batch.status === "pending" ? "等待确认份额" : "未自动入账"}
                             </>
                           )}
                         </span>

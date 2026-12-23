@@ -1,5 +1,7 @@
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
-use funddesk_core::sip::{schedule_date_in_shanghai, SipPlanOccurrence};
+use funddesk_core::sip::{
+    schedule_date_in_shanghai, sip_confirmation_available_at, SipCalendar, SipPlanOccurrence,
+};
 use funddesk_service::sip_nav::{
     SipCalendarCacheRecord, SipCalendarResolution, SipNavLookupOutcome, SipNavLookupRequest,
     SipNavMetricsSnapshot, SipOfficialNavRecord, SipOfficialNavService,
@@ -38,6 +40,7 @@ pub(crate) struct SipScanCounts {
     pub(crate) idempotent_hits: usize,
     pub(crate) nav_available: usize,
     pub(crate) waiting_for_nav: usize,
+    pub(crate) waiting_for_confirmation: usize,
     pub(crate) retry_scheduled: usize,
 }
 
@@ -192,9 +195,9 @@ impl SipScheduleScanner {
         }
 
         let pending = self.repository.list_pending_nav_candidates(today, now)?;
-        let mut batch_created_flags = Vec::with_capacity(pending.len());
+        let mut eligible_pending = Vec::with_capacity(pending.len());
         let mut archive_requests = Vec::with_capacity(pending.len());
-        for (index, candidate) in pending.iter().enumerate() {
+        for candidate in pending {
             accounts.insert(candidate.job.key.user_id);
             let key = (
                 candidate.job.key.user_id,
@@ -205,26 +208,36 @@ impl SipScheduleScanner {
             if !batch_created_by_scan {
                 reused_batches.insert(key);
             }
-            batch_created_flags.push(batch_created_by_scan);
+            if let Some(gate_at) =
+                self.confirmation_gate_at(&candidate, today, now, &mut calendar_cache)
+            {
+                if now < gate_at {
+                    report.counts.waiting_for_confirmation += 1;
+                    self.schedule_confirmation_wait(&candidate, gate_at, now)?;
+                    continue;
+                }
+            }
             archive_requests.push(SipNavLookupRequest {
-                request_id: format!("archive:{index}"),
+                request_id: format!("archive:{}", eligible_pending.len()),
                 fund_code: candidate.fund_code.clone(),
                 effective_date: candidate.job.key.effective_date,
                 cross_border: self.fund_policy.is_cross_border(&candidate.fund_code),
             });
+            eligible_pending.push((candidate, batch_created_by_scan));
         }
 
         // 先查官方净值归档：同基金其他任务已归档的净值无需等退避到期，立即置 Ready。
         let archived_hits = self.archived_hits(&archive_requests);
         let mut due_candidates = Vec::new();
         let mut sleeping_candidates = Vec::new();
-        for (index, candidate) in pending.into_iter().enumerate() {
+        for (index, (candidate, batch_created_by_scan)) in eligible_pending.into_iter().enumerate()
+        {
             let archive_request_id = format!("archive:{index}");
             if let Some((nav, archive_hit)) = archived_hits.get(&archive_request_id) {
                 self.record_ready_candidate(
                     &mut report,
                     &candidate,
-                    batch_created_flags[index],
+                    batch_created_by_scan,
                     nav.clone(),
                     *archive_hit,
                     now,
@@ -235,11 +248,11 @@ impl SipScheduleScanner {
                 let request_id = due_candidates.len().to_string();
                 due_candidates.push(DueNavCandidate {
                     request_id,
-                    batch_created_by_scan: batch_created_flags[index],
+                    batch_created_by_scan,
                     candidate,
                 });
             } else {
-                sleeping_candidates.push((index, candidate));
+                sleeping_candidates.push((index, candidate, batch_created_by_scan));
             }
         }
 
@@ -314,7 +327,7 @@ impl SipScheduleScanner {
         let wake_hits = if had_due_candidates && !sleeping_candidates.is_empty() {
             let wake_requests = sleeping_candidates
                 .iter()
-                .map(|(index, candidate)| SipNavLookupRequest {
+                .map(|(index, candidate, _)| SipNavLookupRequest {
                     request_id: format!("wake:{index}"),
                     fund_code: candidate.fund_code.clone(),
                     effective_date: candidate.job.key.effective_date,
@@ -325,13 +338,13 @@ impl SipScheduleScanner {
         } else {
             BTreeMap::new()
         };
-        for (index, candidate) in sleeping_candidates {
+        for (index, candidate, batch_created_by_scan) in sleeping_candidates {
             let wake_request_id = format!("wake:{index}");
             if let Some((nav, archive_hit)) = wake_hits.get(&wake_request_id) {
                 self.record_ready_candidate(
                     &mut report,
                     &candidate,
-                    batch_created_flags[index],
+                    batch_created_by_scan,
                     nav.clone(),
                     *archive_hit,
                     now,
@@ -380,6 +393,57 @@ impl SipScheduleScanner {
             .collect()
     }
 
+    fn confirmation_gate_at(
+        &self,
+        candidate: &SipPendingNavCandidate,
+        today: NaiveDate,
+        now: DateTime<Utc>,
+        calendar_cache: &mut HashMap<(String, NaiveDate, bool), SipCalendarResolution>,
+    ) -> Option<DateTime<Utc>> {
+        let cross_border = self.fund_policy.is_cross_border(&candidate.fund_code);
+        let key = (candidate.fund_code.clone(), today, cross_border);
+        let resolution = if let Some(cached) = calendar_cache.get(&key) {
+            cached.clone()
+        } else {
+            let resolved =
+                self.nav
+                    .resolve_execution_date(&candidate.fund_code, today, cross_border, now);
+            calendar_cache.insert(key, resolved.clone());
+            resolved
+        };
+        let calendar = match resolution {
+            SipCalendarResolution::Open { calendar, .. }
+            | SipCalendarResolution::Deferred { calendar, .. } => calendar.calendar,
+            // 日历源暂时不可用时也至少按标准交易日（跳过周末）延后确认，
+            // 不能在确认日之前提前入账。
+            _ => SipCalendar::standard(0),
+        };
+        sip_confirmation_available_at(candidate.job.key.effective_date, cross_border, &calendar)
+    }
+
+    fn schedule_confirmation_wait(
+        &self,
+        candidate: &SipPendingNavCandidate,
+        gate_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<(), SipScanError> {
+        if candidate.job.state == SipJobState::Waiting
+            && candidate.job.reason == Some(SipJobReason::WaitingForNav)
+            && candidate.job.next_attempt_at == Some(gate_at)
+        {
+            return Ok(());
+        }
+        self.repository
+            .record_scanned_nav_observation(&RecordSipScannedNavCommand {
+                key: candidate.job.key.clone(),
+                now,
+                observation: SipScannedNavObservation::WaitingForNav {
+                    next_check_at: gate_at,
+                },
+            })?;
+        Ok(())
+    }
+
     fn record_ready_candidate(
         &self,
         report: &mut SipScanReport,
@@ -389,13 +453,13 @@ impl SipScheduleScanner {
         archive_hit: bool,
         now: DateTime<Utc>,
     ) -> Result<(), SipScanError> {
-        let updated = self
-            .repository
-            .record_scanned_nav_observation(&RecordSipScannedNavCommand {
-                key: candidate.job.key.clone(),
-                now,
-                observation: SipScannedNavObservation::Ready,
-            })?;
+        let updated =
+            self.repository
+                .record_scanned_nav_observation(&RecordSipScannedNavCommand {
+                    key: candidate.job.key.clone(),
+                    now,
+                    observation: SipScannedNavObservation::Ready,
+                })?;
         let Some(updated) = updated else {
             return Ok(());
         };
@@ -722,13 +786,10 @@ fn job_is_due(job: &SipJobSnapshot, now: DateTime<Utc>) -> bool {
             None => true,
             Some(next) => {
                 // 兼容旧版本写入的超长等待（最长 24 小时）：超过 1 小时上限的等待直接视为到期重探。
-                next <= now
-                    || next > now + ChronoDuration::seconds(SIP_NAV_WAIT_RETRY_CAP_SECONDS)
+                next <= now || next > now + ChronoDuration::seconds(SIP_NAV_WAIT_RETRY_CAP_SECONDS)
             }
         },
-        SipJobState::RetryScheduled => {
-            job.next_attempt_at.is_none_or(|next| next <= now)
-        }
+        SipJobState::RetryScheduled => job.next_attempt_at.is_none_or(|next| next <= now),
         SipJobState::Leased => job.lease_expires_at.is_some_and(|expires| expires <= now),
         _ => false,
     }

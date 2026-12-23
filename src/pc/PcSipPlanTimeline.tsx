@@ -97,7 +97,7 @@ export function PcSipBatchTimeline({
         detail={posting
           ? `采用 ${formatSipDate(posting.navDate, asOfDate)} 官方净值`
           : pending
-            ? "等待官方净值，系统会自动处理"
+            ? "等待确认份额，系统会自动处理"
             : "本期未取得官方净值"}
         meta={posting
           ? (

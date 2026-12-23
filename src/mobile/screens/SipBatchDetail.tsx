@@ -75,8 +75,8 @@ function missingPostingCopy(status: SipBatchDetailCache["batch"]["status"]): {
   switch (status) {
     case "pending":
       return {
-        title: "等待官方净值",
-        body: "到计划日后，云端等待采用日当天或之后第一份官方披露净值；取得后会自动计算份额并更新持仓，无需手动操作。"
+        title: "等待确认份额",
+        body: "到计划日后，云端等待官方净值，并在确认日（普通基金 T+1、QDII 通常 T+2）后才计算份额并计入持仓；确认前不提前计入，无需手动操作。"
       };
     case "skipped":
       return {

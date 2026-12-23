@@ -155,7 +155,7 @@ describe("SipPlanDetailScreen", () => {
     expect(screen.getByText("已暂停")).toBeInTheDocument();
     expect(screen.getByText("暂停期间不生成新期次")).toBeInTheDocument();
     expect(screen.getByText(/暂停期间不会生成新期次；已有批次与持仓保持不变/)).toBeInTheDocument();
-    expect(within(timeline).getByText("等待官方净值，系统会自动处理")).toBeInTheDocument();
+    expect(within(timeline).getByText("等待确认份额，系统会自动处理")).toBeInTheDocument();
     expect(within(timeline).getByText(/合并原计划日 12月19日、12月20日、12月21日/)).toBeInTheDocument();
     expect(within(timeline).getAllByText("等待中").length).toBeGreaterThanOrEqual(2);
     expect(within(timeline).getByText("取得官方净值后自动计算份额并计入持仓")).toBeInTheDocument();

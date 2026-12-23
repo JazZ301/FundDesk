@@ -374,14 +374,14 @@ describe("PC SIP-20 plan table and read-only drawer", () => {
     const pendingTimeline = await within(drawer).findByRole("list", {
       name: "最近一期处理时间线"
     });
-    expect(within(pendingTimeline).getByText("等待官方净值，系统会自动处理")).toBeInTheDocument();
+    expect(within(pendingTimeline).getByText("等待确认份额，系统会自动处理")).toBeInTheDocument();
     expect(within(pendingTimeline).getAllByText("等待中").length).toBeGreaterThan(0);
     expect(within(pendingTimeline).queryByText(/1\.198/)).not.toBeInTheDocument();
     expect(within(pendingTimeline).queryByText(/834\.03/)).not.toBeInTheDocument();
     expect(within(drawer).queryByRole("table", { name: "最近一期持仓前后变化" }))
       .not.toBeInTheDocument();
     expect(
-      within(drawer).getByText("等待官方净值，公布后由云端自动完成，无需保持页面打开。")
+      within(drawer).getByText("等待确认份额（普通基金 T+1、QDII 通常 T+2），确认后由云端自动完成，无需保持页面打开。")
     ).toBeInTheDocument();
 
     await user.click(within(grid).getAllByRole("row")[2]);

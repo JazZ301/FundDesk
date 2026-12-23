@@ -57,7 +57,7 @@ function processNote(batch: SipBatchView): string {
     case "applied":
       return "自动结果为估算口径：按公开净值、计划金额与预计费率计算，不连接交易平台，也不代表成交回执。";
     case "pending":
-      return "等待官方净值，公布后由云端自动完成，无需保持页面打开。";
+      return "等待确认份额（普通基金 T+1、QDII 通常 T+2），确认后由云端自动完成，无需保持页面打开。";
     case "skipped":
       return "本期未自动入账，不影响之后期次。";
     case "reversed":
@@ -696,7 +696,7 @@ function DrawerContent({
           </p>
         ) : (
           <p className="hint">
-            还没有自动处理记录。到达计划日后，云端会等待官方净值并自动入账。
+            还没有自动处理记录。到达计划日后，云端会等待官方净值与确认日并自动入账。
           </p>
         )}
       </section>

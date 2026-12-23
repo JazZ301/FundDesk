@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc, Weekday};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc, Weekday};
 use chrono_tz::Asia::Shanghai;
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
@@ -1108,6 +1108,38 @@ impl SipCalendar {
 
 pub fn schedule_date_in_shanghai(instant: DateTime<Utc>) -> NaiveDate {
     instant.with_timezone(&Shanghai).date_naive()
+}
+
+/// 支付宝/基金公司确认节奏：普通基金 T+1 确认，QDII 通常 T+2 确认；
+/// 确认日按下一批开放日顺延，份额在确认日 15:00（北京时间）后计入持仓。
+pub fn sip_confirmation_date(
+    effective_date: NaiveDate,
+    cross_border: bool,
+    calendar: &SipCalendar,
+) -> Result<NaiveDate, SipScheduleError> {
+    let confirm_open_days = if cross_border { 2 } else { 1 };
+    let mut cursor = effective_date;
+    for _ in 0..confirm_open_days {
+        let next = cursor.succ_opt().ok_or(SipScheduleError::NoOpenDay {
+            from: cursor,
+            days: MAX_CALENDAR_LOOKAHEAD_DAYS,
+        })?;
+        cursor = calendar.next_open_day(next)?;
+    }
+    Ok(cursor)
+}
+
+pub fn sip_confirmation_available_at(
+    effective_date: NaiveDate,
+    cross_border: bool,
+    calendar: &SipCalendar,
+) -> Option<DateTime<Utc>> {
+    let confirmation_date = sip_confirmation_date(effective_date, cross_border, calendar).ok()?;
+    let local = confirmation_date.and_hms_opt(15, 0, 0)?;
+    Shanghai
+        .from_local_datetime(&local)
+        .single()
+        .map(|instant| instant.with_timezone(&Utc))
 }
 
 /// Expands original scheduled dates through the supplied date, then groups deferred dates by
@@ -2934,6 +2966,39 @@ mod tests {
         assert_eq!(
             SipPlan::restore(vec![second, first], Vec::new()),
             Err(SipError::InvalidVersionOrder)
+        );
+    }
+
+    #[test]
+    fn sip_confirmation_follows_next_open_day_at_three_pm_shanghai() {
+        let calendar = SipCalendar::standard(1);
+        // 2026-12-18 周五确认日顺延到 12-21 周一 15:00（UTC 07:00）
+        assert_eq!(
+            sip_confirmation_available_at(date(2026, 12, 18), false, &calendar),
+            DateTime::parse_from_rfc3339("2026-12-21T07:00:00Z")
+                .ok()
+                .map(|value| value.with_timezone(&Utc))
+        );
+        // QDII 按 T+2 确认，12-18 对应 12-22 周二 15:00
+        assert_eq!(
+            sip_confirmation_available_at(date(2026, 12, 18), true, &calendar),
+            DateTime::parse_from_rfc3339("2026-12-22T07:00:00Z")
+                .ok()
+                .map(|value| value.with_timezone(&Utc))
+        );
+    }
+
+    #[test]
+    fn sip_confirmation_skips_closed_dates_in_calendar() {
+        let mut calendar = SipCalendar::standard(1);
+        calendar.closed_dates.insert(date(2026, 12, 21));
+        assert_eq!(
+            sip_confirmation_date(date(2026, 12, 18), false, &calendar).unwrap(),
+            date(2026, 12, 22)
+        );
+        assert_eq!(
+            sip_confirmation_date(date(2026, 12, 18), true, &calendar).unwrap(),
+            date(2026, 12, 23)
         );
     }
 }

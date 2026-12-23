@@ -1528,7 +1528,7 @@ dependencies = [
 
 [[package]]
 name = "funddesk"
-version = "1.0.50"
+version = "1.0.51"
 dependencies = [
  "base64 0.22.1",
  "block2",

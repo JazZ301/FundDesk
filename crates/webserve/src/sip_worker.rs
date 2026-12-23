@@ -233,6 +233,7 @@ pub(crate) struct SipRoundScanView {
     pub(crate) idempotent_hits: usize,
     pub(crate) nav_available: usize,
     pub(crate) waiting_for_nav: usize,
+    pub(crate) waiting_for_confirmation: usize,
     pub(crate) retry_scheduled: usize,
     pub(crate) issues: usize,
     pub(crate) retryable_issues: usize,
@@ -247,6 +248,7 @@ impl From<&SipScanReport> for SipRoundScanView {
             idempotent_hits: report.counts.idempotent_hits,
             nav_available: report.counts.nav_available,
             waiting_for_nav: report.counts.waiting_for_nav,
+            waiting_for_confirmation: report.counts.waiting_for_confirmation,
             retry_scheduled: report.counts.retry_scheduled,
             issues: report.issues.len(),
             retryable_issues: report.issues.iter().filter(|issue| issue.retryable).count(),
@@ -766,7 +768,9 @@ impl SipWorker {
                 || posting_report.counts.candidates_considered > 0;
             let waiting_only = !has_backlog
                 && retryable_issues == 0
-                && (queue.waiting_jobs > 0 || scan_report.counts.waiting_for_nav > 0);
+                && (queue.waiting_jobs > 0
+                    || scan_report.counts.waiting_for_nav > 0
+                    || scan_report.counts.waiting_for_confirmation > 0);
             let delay = next_poll_delay(
                 &self.config,
                 &mut state,
@@ -1054,7 +1058,8 @@ impl SipWorker {
         metrics.scan_batches_created_total += report.counts.batches_created as u64;
         metrics.scan_idempotent_hits_total += report.counts.idempotent_hits as u64;
         metrics.scan_nav_available_total += report.counts.nav_available as u64;
-        metrics.scan_waiting_total += report.counts.waiting_for_nav as u64;
+        metrics.scan_waiting_total +=
+            (report.counts.waiting_for_nav + report.counts.waiting_for_confirmation) as u64;
         metrics.scan_retry_scheduled_total += report.counts.retry_scheduled as u64;
         metrics.scan_issues_total += report.issues.len() as u64;
         metrics.scan_retryable_issues_total +=
