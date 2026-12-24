@@ -1,5 +1,6 @@
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
 use funddesk_core::sip::schedule_date_in_shanghai;
+use funddesk_service::sip_holiday::ExchangeHolidaySyncOutcome;
 use funddesk_service::sip_nav::SipNavAlert;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -687,6 +688,7 @@ impl SipWorker {
             state.metrics.rounds_total += 1;
         }
         self.maybe_run_retention(now);
+        self.ensure_holiday_calendar(as_of_date, now).await;
 
         let pre_queue = match self.repository.queue_snapshot(now, as_of_date) {
             Ok(queue) => Some(queue),
@@ -811,6 +813,31 @@ impl SipWorker {
         }
         self.maybe_log_metrics(now);
         Ok(report)
+    }
+
+    async fn ensure_holiday_calendar(&self, today: NaiveDate, now: DateTime<Utc>) {
+        for outcome in
+            funddesk_service::sip_holiday::ensure_upcoming_exchange_holiday_calendars(today).await
+        {
+            match outcome {
+                ExchangeHolidaySyncOutcome::Loaded(calendar) => self.log_json(
+                    "sip_holiday_calendar_loaded",
+                    json!({
+                        "year": calendar.year,
+                        "closed_dates": calendar.closed_dates.len(),
+                        "source": calendar.source_name,
+                        "source_url": calendar.source_url,
+                    }),
+                    now,
+                ),
+                ExchangeHolidaySyncOutcome::Failed { year, message } => self.log_json(
+                    "sip_holiday_calendar_sync_failed",
+                    json!({"year": year, "message": sanitize_log_text(&message)}),
+                    now,
+                ),
+                ExchangeHolidaySyncOutcome::NotPublished { .. } => {}
+            }
+        }
     }
 
     fn maybe_run_retention(&self, now: DateTime<Utc>) {
@@ -1925,7 +1952,7 @@ fn build_worker_from_env() -> Result<Arc<SipWorker>, String> {
         .map_err(|error| format!("创建行情客户端失败：{error}"))?;
     let nav = funddesk_service::sip_nav::SipOfficialNavService::new(
         Arc::new(funddesk_service::sip_nav::MarketSipNavSource::new(market)),
-        Arc::new(funddesk_service::sip_nav::ChinaExchangeCalendarSource),
+        Arc::new(funddesk_service::sip_nav::ChinaExchangeCalendarSource::default()),
         Arc::new(crate::sip_nav_store::MySqlSipNavStore::new(pool.clone())),
     );
     let repository = SipRepository::new(pool);

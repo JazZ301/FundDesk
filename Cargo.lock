@@ -1528,7 +1528,7 @@ dependencies = [
 
 [[package]]
 name = "funddesk"
-version = "1.0.53"
+version = "1.0.54"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -1584,6 +1584,7 @@ dependencies = [
  "axum",
  "chrono",
  "funddesk-core",
+ "reqwest 0.12.28",
  "rust_decimal",
  "serde",
  "serde_json",

@@ -552,7 +552,7 @@ impl SipScheduleScanner {
                             retryable: !missing_year,
                             message: if missing_year {
                                 format!(
-                                    "缺少 {} 年交易日历数据（已登记年份：{}），定投计划在该年份不会生成批次；请在 crates/core/src/clock.rs 补充国务院节假日安排",
+                                    "缺少 {} 年交易日历数据（已登记年份：{}）；系统会自动从上海证券交易所休市安排公告获取并重试，定投计划在该年份暂不会生成批次",
                                     today.year(),
                                     covered
                                         .iter()

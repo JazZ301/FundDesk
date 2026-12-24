@@ -508,7 +508,7 @@ mod tests {
     fn service(pool: &Pool, source: Arc<dyn SipNavSource>) -> SipOfficialNavService {
         SipOfficialNavService::new(
             source,
-            Arc::new(ChinaExchangeCalendarSource),
+            Arc::new(ChinaExchangeCalendarSource::bundled_only()),
             Arc::new(MySqlSipNavStore::new(pool.clone())),
         )
     }

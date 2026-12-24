@@ -1,4 +1,5 @@
 pub mod quote_hub;
+pub mod sip_holiday;
 pub mod sip_nav;
 pub mod temperature;
 

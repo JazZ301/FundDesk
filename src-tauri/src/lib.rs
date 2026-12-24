@@ -1100,6 +1100,15 @@ fn setup_desktop(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>>
     }
     update_tray(app.handle());
     start_board_loop(app.handle().clone());
+    tauri::async_runtime::spawn(async {
+        loop {
+            let today = funddesk_core::sip::schedule_date_in_shanghai(chrono::Utc::now());
+            let _ =
+                funddesk_service::sip_holiday::ensure_upcoming_exchange_holiday_calendars(today)
+                    .await;
+            tokio::time::sleep(Duration::from_secs(6 * 60 * 60)).await;
+        }
+    });
     Ok(())
 }
 

@@ -1,5 +1,5 @@
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
-use funddesk_core::clock::{estimate_market_closure, has_exchange_holiday_calendar};
+use funddesk_core::clock::{exchange_holiday_closed_dates, has_exchange_holiday_calendar};
 use funddesk_core::market::FundUnitNavHistory;
 use funddesk_core::model::{Fund, Nav};
 use funddesk_core::provider::ProviderError;
@@ -189,8 +189,23 @@ pub trait SipCalendarSource: Send + Sync {
     ) -> Result<Option<SipCalendarSourceSeries>, SipNavSourceError>;
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ChinaExchangeCalendarSource;
+#[derive(Clone, Copy, Debug)]
+pub struct ChinaExchangeCalendarSource {
+    auto_fetch: bool,
+}
+
+impl Default for ChinaExchangeCalendarSource {
+    fn default() -> Self {
+        Self { auto_fetch: true }
+    }
+}
+
+impl ChinaExchangeCalendarSource {
+    /// 只使用内置休市日表，不访问网络（测试和离线场景使用）。
+    pub fn bundled_only() -> Self {
+        Self { auto_fetch: false }
+    }
+}
 
 impl SipCalendarSource for ChinaExchangeCalendarSource {
     fn calendar_for(
@@ -198,26 +213,24 @@ impl SipCalendarSource for ChinaExchangeCalendarSource {
         request: SipCalendarSourceRequest,
     ) -> Result<Option<SipCalendarSourceSeries>, SipNavSourceError> {
         let year = request.date.year();
-        // 没有登记休市日表的年份不猜：宁可让计划停在"日历不可用"并告警，
-        // 也不能把节假日当成交易日生成批次（那会导致批次永远等不到净值）。
+        // 内置表未登记的年份先尝试从上海证券交易所年度休市安排公告自动获取；
+        // 获取不到时不猜：宁可让计划停在"日历不可用"并告警，也不能把节假日当成交易日。
         if !has_exchange_holiday_calendar(year) {
-            return Ok(None);
+            if self.auto_fetch {
+                let _ = crate::sip_holiday::ensure_exchange_holiday_calendar_blocking(year);
+            }
+            if !has_exchange_holiday_calendar(year) {
+                return Ok(None);
+            }
         }
+        let Some(closed_dates) = exchange_holiday_closed_dates(year) else {
+            return Ok(None);
+        };
         let start = NaiveDate::from_ymd_opt(year, 1, 1).expect("valid calendar year");
         let end = NaiveDate::from_ymd_opt(year, 12, 31).expect("valid calendar year end");
         let mut calendar = SipCalendar::standard(u64::try_from(year).unwrap_or(0) * 10_000 + 101);
-        let mut date = start;
-        while date <= end {
-            if date.weekday().number_from_monday() <= 5 {
-                let noon_utc = date
-                    .and_hms_opt(4, 0, 0)
-                    .expect("valid calendar noon")
-                    .and_utc();
-                if estimate_market_closure(noon_utc).is_some() {
-                    calendar.closed_dates.insert(date);
-                }
-            }
-            date += Duration::days(1);
+        for date in closed_dates {
+            calendar.closed_dates.insert(date);
         }
         Ok(Some(SipCalendarSourceSeries {
             fund_code: request.fund_code,
@@ -1316,7 +1329,7 @@ mod tests {
 
     #[test]
     fn exchange_calendar_source_covers_registered_years_only() {
-        let source = ChinaExchangeCalendarSource;
+        let source = ChinaExchangeCalendarSource::bundled_only();
         let series = source
             .calendar_for(SipCalendarSourceRequest {
                 fund_code: "000001".to_string(),
@@ -1370,6 +1383,31 @@ mod tests {
             })
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn calendar_source_uses_runtime_installed_holiday_dates() {
+        let dates: Vec<NaiveDate> = ["2097-05-01", "2097-10-01"]
+            .iter()
+            .map(|text| NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap())
+            .collect();
+        funddesk_core::clock::install_exchange_holiday_calendar(2097, &dates).unwrap();
+        let source = ChinaExchangeCalendarSource::bundled_only();
+        let series = source
+            .calendar_for(SipCalendarSourceRequest {
+                fund_code: "000001".to_string(),
+                date: dates[0],
+                cross_border: false,
+            })
+            .unwrap()
+            .expect("自动获取的年份应可生成日历");
+        assert_eq!(series.calendar.version, 2097_0101);
+        assert!(!series.calendar.is_open(dates[0]));
+        assert!(!series.calendar.is_open(dates[1]));
+        assert!(series
+            .calendar
+            .is_open(NaiveDate::from_ymd_opt(2097, 5, 6).unwrap()));
+        assert_eq!(series.calendar.closed_dates.len(), 2);
     }
 
     #[test]

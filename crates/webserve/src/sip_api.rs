@@ -2039,7 +2039,7 @@ fn fallback_calendar_preview(
     fund_code: &str,
     today: NaiveDate,
 ) -> Option<SipCalendarPreviewRecord> {
-    let series = ChinaExchangeCalendarSource
+    let series = ChinaExchangeCalendarSource::default()
         .calendar_for(SipCalendarSourceRequest {
             fund_code: fund_code.to_string(),
             date: today,

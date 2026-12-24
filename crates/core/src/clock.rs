@@ -2,6 +2,8 @@ use crate::model::Estimate;
 use crate::swift::SwiftDate;
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeZone, Timelike, Utc};
 use chrono_tz::Asia::Shanghai;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{OnceLock, RwLock};
 
 pub fn shanghai() -> chrono_tz::Tz {
     Shanghai
@@ -36,10 +38,10 @@ pub fn minutes_of_day(date: DateTime<Utc>) -> i64 {
     i64::from(local.hour()) * 60 + i64::from(local.minute())
 }
 
-/// 交易所休市日（不含周末），按国务院办公厅公布的节假日安排逐年登记。
+/// 交易所休市日（不含周末）的内置表，按国务院办公厅公布的节假日安排逐年登记。
 ///
-/// 每年国务院安排公布后必须在这里补一行，否则 `has_exchange_holiday_calendar`
-/// 会返回 false，定投日历源会拒绝该年份并让计划停止生成批次。
+/// 这里只作为离线兜底；运行时还会从上海证券交易所的年度休市安排公告自动获取
+/// 后续年份并登记到 `FETCHED_EXCHANGE_HOLIDAYS`。
 const EXCHANGE_HOLIDAYS: &[(i32, &[(u32, u32, u32, u32)])] = &[
     // 2026：https://www.sse.com.cn/disclosure/dealinstruc/closed/c/c_20251222_10802510.shtml
     (
@@ -71,29 +73,117 @@ const EXCHANGE_HOLIDAYS: &[(i32, &[(u32, u32, u32, u32)])] = &[
     ),
 ];
 
+/// 运行时自动获取到的交易所休市日（仅工作日），按年份存放。
+static FETCHED_EXCHANGE_HOLIDAYS: OnceLock<RwLock<BTreeMap<i32, BTreeSet<(u32, u32)>>>> =
+    OnceLock::new();
+
+fn fetched_exchange_holidays() -> &'static RwLock<BTreeMap<i32, BTreeSet<(u32, u32)>>> {
+    FETCHED_EXCHANGE_HOLIDAYS.get_or_init(|| RwLock::new(BTreeMap::new()))
+}
+
+/// 登记从公开来源自动获取的某年交易所休市日（工作日日期）。
+///
+/// 周末本来就休市，会被忽略；至少要有一个工作日休市日，避免把解析失败的空结果
+/// 当成有效日历。
+pub fn install_exchange_holiday_calendar(
+    year: i32,
+    closed_dates: &[NaiveDate],
+) -> Result<(), String> {
+    if !(1990..=2100).contains(&year) {
+        return Err(format!("交易日历年份超出范围：{year}"));
+    }
+    let mut days = BTreeSet::new();
+    for date in closed_dates {
+        if date.year() != year {
+            return Err(format!("{date} 不属于 {year} 年"));
+        }
+        if date.weekday().num_days_from_monday() >= 5 {
+            continue;
+        }
+        days.insert((date.month(), date.day()));
+    }
+    if days.is_empty() {
+        return Err(format!("{year} 年交易日历缺少工作日休市日"));
+    }
+    if days.len() > 60 {
+        return Err(format!("{year} 年交易日历休市日数量异常：{}", days.len()));
+    }
+    let mut fetched = fetched_exchange_holidays()
+        .write()
+        .map_err(|_| "交易日历缓存不可用".to_string())?;
+    fetched.insert(year, days);
+    Ok(())
+}
+
 /// 该年份是否已登记交易日历（休市日表）。
 pub fn has_exchange_holiday_calendar(year: i32) -> bool {
-    EXCHANGE_HOLIDAYS.iter().any(|(known, _)| *known == year)
+    if EXCHANGE_HOLIDAYS.iter().any(|(known, _)| *known == year) {
+        return true;
+    }
+    fetched_exchange_holidays()
+        .read()
+        .map(|fetched| fetched.contains_key(&year))
+        .unwrap_or(false)
 }
 
 /// 已登记交易日历的年份，升序。
 pub fn exchange_holiday_calendar_years() -> Vec<i32> {
     let mut years: Vec<i32> = EXCHANGE_HOLIDAYS.iter().map(|(year, _)| *year).collect();
+    if let Ok(fetched) = fetched_exchange_holidays().read() {
+        years.extend(fetched.keys().copied());
+    }
     years.sort_unstable();
+    years.dedup();
     years
 }
 
 fn is_exchange_holiday(year: i32, month: u32, day: u32) -> bool {
-    let Some((_, ranges)) = EXCHANGE_HOLIDAYS.iter().find(|(known, _)| *known == year) else {
-        return false;
-    };
-    ranges
-        .iter()
-        .any(|(start_month, start_day, end_month, end_day)| {
-            let after_start = (month, day) >= (*start_month, *start_day);
-            let before_end = (month, day) <= (*end_month, *end_day);
-            after_start && before_end
-        })
+    if let Some((_, ranges)) = EXCHANGE_HOLIDAYS.iter().find(|(known, _)| *known == year) {
+        return ranges
+            .iter()
+            .any(|(start_month, start_day, end_month, end_day)| {
+                let after_start = (month, day) >= (*start_month, *start_day);
+                let before_end = (month, day) <= (*end_month, *end_day);
+                after_start && before_end
+            });
+    }
+    fetched_exchange_holidays()
+        .read()
+        .ok()
+        .and_then(|fetched| fetched.get(&year).cloned())
+        .is_some_and(|days| days.contains(&(month, day)))
+}
+
+/// 返回某年已登记的交易所休市日（仅工作日，升序）。
+pub fn exchange_holiday_closed_dates(year: i32) -> Option<Vec<NaiveDate>> {
+    if let Some((_, ranges)) = EXCHANGE_HOLIDAYS.iter().find(|(known, _)| *known == year) {
+        let mut dates = BTreeSet::new();
+        for (start_month, start_day, end_month, end_day) in *ranges {
+            let Some(mut cursor) = NaiveDate::from_ymd_opt(year, *start_month, *start_day) else {
+                continue;
+            };
+            let Some(end) = NaiveDate::from_ymd_opt(year, *end_month, *end_day) else {
+                continue;
+            };
+            while cursor <= end {
+                if cursor.weekday().num_days_from_monday() < 5 {
+                    dates.insert(cursor);
+                }
+                let Some(next) = cursor.succ_opt() else {
+                    break;
+                };
+                cursor = next;
+            }
+        }
+        return Some(dates.into_iter().collect());
+    }
+    let fetched = fetched_exchange_holidays().read().ok()?;
+    let days = fetched.get(&year)?;
+    Some(
+        days.iter()
+            .filter_map(|(month, day)| NaiveDate::from_ymd_opt(year, *month, *day))
+            .collect(),
+    )
 }
 
 pub fn estimate_market_closure(date: DateTime<Utc>) -> Option<&'static str> {
@@ -322,12 +412,46 @@ mod tests {
     }
 
     #[test]
-    fn exchange_holiday_calendar_covers_2026_and_2027_only() {
+    fn bundled_exchange_calendar_covers_2026_and_2027() {
         assert!(has_exchange_holiday_calendar(2026));
         assert!(has_exchange_holiday_calendar(2027));
         assert!(!has_exchange_holiday_calendar(2025));
         assert!(!has_exchange_holiday_calendar(2028));
-        assert_eq!(exchange_holiday_calendar_years(), vec![2026, 2027]);
+        let years = exchange_holiday_calendar_years();
+        assert!(years.contains(&2026));
+        assert!(years.contains(&2027));
+        assert!(!years.contains(&2025));
+        assert!(!years.contains(&2028));
+        assert_eq!(
+            exchange_holiday_closed_dates(2027)
+                .expect("2027 已内置")
+                .len(),
+            18
+        );
+    }
+
+    #[test]
+    fn installed_exchange_calendar_drives_closure_and_trading_day() {
+        let dates: Vec<NaiveDate> = ["2099-01-02", "2099-02-03"]
+            .iter()
+            .map(|text| NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap())
+            .collect();
+        install_exchange_holiday_calendar(2099, &dates).unwrap();
+        assert!(has_exchange_holiday_calendar(2099));
+        assert!(exchange_holiday_calendar_years().contains(&2099));
+        assert_eq!(
+            estimate_market_closure(at("2099-01-02", "10:00")),
+            Some("holiday")
+        );
+        assert_eq!(estimate_market_closure(at("2099-01-06", "10:00")), None);
+        assert_eq!(exchange_holiday_closed_dates(2099), Some(dates.clone()),);
+        // 周末本来自动休市，不能作为唯一的数据写入；
+        // 跨年日期和空列表同样拒绝。
+        let weekend = [NaiveDate::from_ymd_opt(2099, 1, 3).unwrap()];
+        assert!(install_exchange_holiday_calendar(2099, &weekend).is_err());
+        assert!(install_exchange_holiday_calendar(2099, &[]).is_err());
+        let other_year = [NaiveDate::from_ymd_opt(2098, 12, 31).unwrap()];
+        assert!(install_exchange_holiday_calendar(2099, &other_year).is_err());
     }
 
     #[test]

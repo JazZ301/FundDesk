@@ -4861,8 +4861,16 @@ async fn background(ctx: Arc<Ctx>) {
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let limit = Arc::new(tokio::sync::Semaphore::new(4));
     let mut last_login_log_prune = Instant::now();
+    let mut last_holiday_sync: Option<Instant> = None;
     loop {
         ticker.tick().await;
+        if last_holiday_sync.is_none_or(|last| last.elapsed() >= Duration::from_secs(60 * 60)) {
+            last_holiday_sync = Some(Instant::now());
+            let today = funddesk_core::sip::schedule_date_in_shanghai(chrono::Utc::now());
+            let _ =
+                funddesk_service::sip_holiday::ensure_upcoming_exchange_holiday_calendars(today)
+                    .await;
+        }
         if last_login_log_prune.elapsed() >= Duration::from_secs(24 * 60 * 60) {
             if let Some(store) = ctx.store.clone() {
                 let _ = tokio::task::spawn_blocking(move || {
