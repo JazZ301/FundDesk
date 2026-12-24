@@ -8,8 +8,10 @@ import type {
 import {
   formatSipAmount,
   formatSipBatchStatus,
+  formatSipCostBasis,
+  formatSipCostPerShare,
   formatSipDate,
-  formatSipDecimalFull
+  formatSipShares
 } from "./sipFormat";
 import { Icon } from "./ui";
 
@@ -88,7 +90,7 @@ function TimelineStep({
 
 function costPerShareText(projection: SipHoldingProjectionView | null): string {
   if (!projection || projection.costPerShare == null) return "成本待补全";
-  return `¥${formatSipDecimalFull(projection.costPerShare)}`;
+  return formatSipCostPerShare(projection.costPerShare);
 }
 
 export function SipBatchTimeline({
@@ -159,7 +161,7 @@ export function SipBatchTimeline({
             <>
               自动入账份额{" "}
               <SipHiddenMoney hidden={hidden}>
-                {formatSipDecimalFull(posting.shares)} 份
+                {formatSipShares(posting.shares)} 份
               </SipHiddenMoney>
               {reversed ? "（本期已撤回）" : ""}
             </>
@@ -193,7 +195,7 @@ export function SipBatchTimeline({
             <>
               持有份额{" "}
               <SipHiddenMoney hidden={hidden}>
-                {formatSipDecimalFull(batch.holdingAfter.shares)} 份
+                {formatSipShares(batch.holdingAfter.shares)} 份
               </SipHiddenMoney>
               {" · "}每份成本{" "}
               {batch.holdingAfter.costPerShare == null
@@ -225,7 +227,7 @@ export function SipHoldingSummary({
         <span>持有份额</span>
         <b>
           <SipHiddenMoney hidden={hidden}>
-            {formatSipDecimalFull(holding.shares)} 份
+            {formatSipShares(holding.shares)} 份
           </SipHiddenMoney>
         </b>
       </div>
@@ -236,7 +238,7 @@ export function SipHoldingSummary({
             ? "成本待补全"
             : (
               <SipHiddenMoney hidden={hidden}>
-                ¥{formatSipDecimalFull(holding.costPerShare)}
+                {formatSipCostPerShare(holding.costPerShare)}
               </SipHiddenMoney>
             )}
         </b>
@@ -248,7 +250,7 @@ export function SipHoldingSummary({
             ? "成本待补全"
             : (
               <SipHiddenMoney hidden={hidden}>
-                {formatSipAmount(holding.costBasis)}
+                {formatSipCostBasis(holding.costBasis)}
               </SipHiddenMoney>
             )}
         </b>
@@ -266,7 +268,7 @@ function projectionCell(
   if (field === "shares") {
     return (
       <SipHiddenMoney hidden={hidden}>
-        {formatSipDecimalFull(projection.shares)} 份
+        {formatSipShares(projection.shares)} 份
       </SipHiddenMoney>
     );
   }
@@ -274,14 +276,14 @@ function projectionCell(
     if (projection.costBasis == null) return "成本待补全";
     return (
       <SipHiddenMoney hidden={hidden}>
-        {formatSipAmount(projection.costBasis)}
+        {formatSipCostBasis(projection.costBasis)}
       </SipHiddenMoney>
     );
   }
   if (projection.costPerShare == null) return "成本待补全";
   return (
     <SipHiddenMoney hidden={hidden}>
-      ¥{formatSipDecimalFull(projection.costPerShare)}
+      {formatSipCostPerShare(projection.costPerShare)}
     </SipHiddenMoney>
   );
 }

@@ -1220,6 +1220,23 @@ export type SipBatchActionResponse = {
   holding: SipHoldingView;
 };
 
+/** 校准"当前总持仓"：份额为支付宝/基金公司显示的总份额，成本基数可留空。 */
+export type SipTotalHoldingRequest = {
+  shares: string;
+  costBasis?: string;
+};
+
+export type SipTotalHoldingResponse = {
+  asOfDate: string;
+  fundCode: string;
+  changed: boolean;
+  settledWatermark: number;
+  previousManualWatermark: number;
+  absorbedAppliedBatches: number;
+  holding: SipHoldingView;
+  cacheWarning?: string;
+};
+
 export const authApi = {
   captcha: (purpose: "login" | "register" = "login") =>
     isNative
@@ -1380,6 +1397,15 @@ export const sipApi = {
         method: "POST",
         cache: "no-store"
       }
+    ),
+  setTotalHolding: (fundCode: string, payload: SipTotalHoldingRequest) =>
+    webRequest<SipTotalHoldingResponse>(
+      `/api/sip/holdings/${encodeURIComponent(fundCode)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+        cache: "no-store"
+      }
     )
 };
 
@@ -1430,6 +1456,8 @@ export type CloudAutoSyncConflict = {
   cloudVersion: number;
   sipRevision: number;
   fundCode?: string;
+  /** 定投冲突细分：holding_changed 可"以本机为准"转底稿，fund_removed 不可 */
+  reason?: string;
 };
 
 export type CloudAutoSyncView = {

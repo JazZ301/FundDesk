@@ -20,10 +20,12 @@ import { usePcSipPlans } from "./usePcSipPlans";
 import {
   formatSipAmount,
   formatSipBatchStatus,
+  formatSipCostBasis,
+  formatSipCostPerShare,
   formatSipDate,
   formatSipDateTime,
-  formatSipDecimalFull,
   formatSipPlanStatus,
+  formatSipShares,
   formatSipSchedule,
   planNextText,
   sipFundName
@@ -635,7 +637,7 @@ function DrawerContent({
                 <dt>持有份额</dt>
                 <dd className="num">
                   <PcHiddenMoney hidden={hidden}>
-                    {formatSipDecimalFull(holding.shares)} 份
+                    {formatSipShares(holding.shares)} 份
                   </PcHiddenMoney>
                 </dd>
               </div>
@@ -645,7 +647,7 @@ function DrawerContent({
                   <PcHiddenMoney hidden={hidden}>
                     {holding.costIncomplete || holding.costPerShare == null
                       ? "成本待补全"
-                      : `¥${formatSipDecimalFull(holding.costPerShare)}`}
+                      : formatSipCostPerShare(holding.costPerShare)}
                   </PcHiddenMoney>
                 </dd>
               </div>
@@ -655,12 +657,12 @@ function DrawerContent({
                   <PcHiddenMoney hidden={hidden}>
                     {holding.costIncomplete || holding.costBasis == null
                       ? "成本待补全"
-                      : formatSipAmount(holding.costBasis)}
+                      : formatSipCostBasis(holding.costBasis)}
                   </PcHiddenMoney>
                 </dd>
               </div>
             </dl>
-            <p className="hint">由云端按自动批次与底稿计算，只读展示服务端结果。</p>
+            <p className="hint">由云端按自动批次与底稿计算；份额保留 2 位、每份成本保留 4 位小数，底层计算仍使用精确值。</p>
           </>
         ) : (
           <p className="hint">当前云端持仓尚未缓存；联网读取计划详情后显示。</p>

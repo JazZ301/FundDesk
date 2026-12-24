@@ -448,13 +448,20 @@ impl AuthError {
     }
 
     fn sip_snapshot_conflict(conflict: &sip_sync::SipBoardMergeConflict) -> Self {
+        let message = match conflict.reason() {
+            "fund_removed" => format!(
+                "本机删除了已启用自动定投的基金 {}；删除无法用定投底稿表达，请先在移动端停止该基金的定投计划，或选择“以云端为准”。",
+                conflict.fund_code()
+            ),
+            _ => format!(
+                "基金 {} 已启用自动定投，本机修改不能直接覆盖其持仓；可选择“以本机为准”把本机份额与成本登记为定投底稿，或在移动端计划详情里“校准总持仓”。",
+                conflict.fund_code()
+            ),
+        };
         Self {
             status: StatusCode::CONFLICT,
             code: conflict.code(),
-            message: format!(
-                "基金 {} 已启用自动定投，旧快照不能直接覆盖其持仓；请通过云端总持仓命令更新。",
-                conflict.fund_code()
-            ),
+            message,
             captcha_required: false,
             extra: Some(json!({
                 "fundCode": conflict.fund_code(),
@@ -3031,6 +3038,7 @@ async fn sync_snapshot_restore(
             &files,
             Some(base_version),
             false,
+            false,
             Some(&restore),
             SYNC_KEEP_VERSIONS,
         )
@@ -3217,6 +3225,10 @@ struct SyncUploadReq {
     base_version: Option<u64>,
     #[serde(default)]
     force: bool,
+    /// 用户在冲突面板明确选择"以本机为准"时为 true：
+    /// 允许把本机对定投受管基金的持仓改动转成云端手动底稿，而不是拒绝上传。
+    #[serde(default)]
+    adopt_sip_baseline: bool,
 }
 
 async fn sync_upload(
@@ -3305,6 +3317,7 @@ async fn sync_upload(
             &files,
             req.base_version,
             req.force,
+            req.adopt_sip_baseline,
             None,
             SYNC_KEEP_VERSIONS,
         )

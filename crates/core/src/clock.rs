@@ -36,24 +36,72 @@ pub fn minutes_of_day(date: DateTime<Utc>) -> i64 {
     i64::from(local.hour()) * 60 + i64::from(local.minute())
 }
 
+/// 交易所休市日（不含周末），按国务院办公厅公布的节假日安排逐年登记。
+///
+/// 每年国务院安排公布后必须在这里补一行，否则 `has_exchange_holiday_calendar`
+/// 会返回 false，定投日历源会拒绝该年份并让计划停止生成批次。
+const EXCHANGE_HOLIDAYS: &[(i32, &[(u32, u32, u32, u32)])] = &[
+    // 2026：https://www.sse.com.cn/disclosure/dealinstruc/closed/c/c_20251222_10802510.shtml
+    (
+        2026,
+        &[
+            (1, 1, 1, 3),
+            (2, 15, 2, 23),
+            (4, 4, 4, 6),
+            (5, 1, 5, 5),
+            (6, 19, 6, 21),
+            (9, 25, 9, 27),
+            (10, 1, 10, 7),
+        ],
+    ),
+    // 2027：国务院办公厅关于2027年部分节假日安排的通知
+    // https://www.gov.cn/gongbao/2026/issue_13106/202611/content_7086651.html
+    // 调休上班的周末（1/31、2/14、5/8、9/26、10/9）交易所仍休市，无需单独登记。
+    (
+        2027,
+        &[
+            (1, 1, 1, 3),
+            (2, 5, 2, 13),
+            (4, 3, 4, 5),
+            (5, 1, 5, 5),
+            (6, 9, 6, 9),
+            (9, 15, 9, 15),
+            (10, 1, 10, 7),
+        ],
+    ),
+];
+
+/// 该年份是否已登记交易日历（休市日表）。
+pub fn has_exchange_holiday_calendar(year: i32) -> bool {
+    EXCHANGE_HOLIDAYS.iter().any(|(known, _)| *known == year)
+}
+
+/// 已登记交易日历的年份，升序。
+pub fn exchange_holiday_calendar_years() -> Vec<i32> {
+    let mut years: Vec<i32> = EXCHANGE_HOLIDAYS.iter().map(|(year, _)| *year).collect();
+    years.sort_unstable();
+    years
+}
+
+fn is_exchange_holiday(year: i32, month: u32, day: u32) -> bool {
+    let Some((_, ranges)) = EXCHANGE_HOLIDAYS.iter().find(|(known, _)| *known == year) else {
+        return false;
+    };
+    ranges
+        .iter()
+        .any(|(start_month, start_day, end_month, end_day)| {
+            let after_start = (month, day) >= (*start_month, *start_day);
+            let before_end = (month, day) <= (*end_month, *end_day);
+            after_start && before_end
+        })
+}
+
 pub fn estimate_market_closure(date: DateTime<Utc>) -> Option<&'static str> {
     let local = date.with_timezone(&Shanghai);
     if local.weekday().num_days_from_monday() >= 5 {
         return Some("weekend");
     }
-    // SSE 2026 calendar: https://www.sse.com.cn/disclosure/dealinstruc/closed/c/c_20251222_10802510.shtml
-    if local.year() == 2026
-        && matches!(
-            (local.month(), local.day()),
-            (1, 1..=3)
-                | (2, 15..=23)
-                | (4, 4..=6)
-                | (5, 1..=5)
-                | (6, 19..=21)
-                | (9, 25..=27)
-                | (10, 1..=7)
-        )
-    {
+    if is_exchange_holiday(local.year(), local.month(), local.day()) {
         return Some("holiday");
     }
     None
@@ -271,6 +319,110 @@ mod tests {
             Some("holiday")
         );
         assert_eq!(estimate_market_closure(at("2026-10-08", "08:00")), None);
+    }
+
+    #[test]
+    fn exchange_holiday_calendar_covers_2026_and_2027_only() {
+        assert!(has_exchange_holiday_calendar(2026));
+        assert!(has_exchange_holiday_calendar(2027));
+        assert!(!has_exchange_holiday_calendar(2025));
+        assert!(!has_exchange_holiday_calendar(2028));
+        assert_eq!(exchange_holiday_calendar_years(), vec![2026, 2027]);
+    }
+
+    #[test]
+    fn market_closure_follows_2027_state_council_arrangement() {
+        // 元旦 1/1（周五）至 1/3（周日）
+        assert_eq!(
+            estimate_market_closure(at("2027-01-01", "10:00")),
+            Some("holiday")
+        );
+        // 春节 2/5（周五）至 2/13（周六）；调休上班的 1/31、2/14 仍是周末休市
+        assert_eq!(
+            estimate_market_closure(at("2027-02-05", "10:00")),
+            Some("holiday")
+        );
+        assert_eq!(
+            estimate_market_closure(at("2027-02-08", "10:00")),
+            Some("holiday")
+        );
+        assert_eq!(
+            estimate_market_closure(at("2027-02-12", "10:00")),
+            Some("holiday")
+        );
+        assert_eq!(
+            estimate_market_closure(at("2027-02-14", "10:00")),
+            Some("weekend")
+        );
+        assert_eq!(estimate_market_closure(at("2027-02-15", "10:00")), None);
+        // 清明 4/3（周六）至 4/5（周一）
+        assert_eq!(
+            estimate_market_closure(at("2027-04-05", "10:00")),
+            Some("holiday")
+        );
+        assert_eq!(estimate_market_closure(at("2027-04-06", "10:00")), None);
+        // 劳动节 5/1（周六）至 5/5（周三）；5/8（周六）调休上班但交易所休市
+        assert_eq!(
+            estimate_market_closure(at("2027-05-03", "10:00")),
+            Some("holiday")
+        );
+        assert_eq!(
+            estimate_market_closure(at("2027-05-05", "10:00")),
+            Some("holiday")
+        );
+        assert_eq!(estimate_market_closure(at("2027-05-06", "10:00")), None);
+        assert_eq!(
+            estimate_market_closure(at("2027-05-08", "10:00")),
+            Some("weekend")
+        );
+        // 端午 6/9（周三）、中秋 9/15（周三）
+        assert_eq!(
+            estimate_market_closure(at("2027-06-09", "10:00")),
+            Some("holiday")
+        );
+        assert_eq!(
+            estimate_market_closure(at("2027-09-15", "10:00")),
+            Some("holiday")
+        );
+        // 国庆 10/1（周五）至 10/7（周四）
+        assert_eq!(
+            estimate_market_closure(at("2027-10-01", "10:00")),
+            Some("holiday")
+        );
+        assert_eq!(
+            estimate_market_closure(at("2027-10-07", "10:00")),
+            Some("holiday")
+        );
+        assert_eq!(estimate_market_closure(at("2027-10-08", "10:00")), None);
+    }
+
+    #[test]
+    fn market_closure_keeps_2026_arrangement_unchanged() {
+        for day in [
+            "2026-01-01",
+            "2026-01-02",
+            "2026-02-16",
+            "2026-02-20",
+            "2026-04-06",
+            "2026-05-04",
+            "2026-06-19",
+            "2026-09-25",
+            "2026-10-01",
+            "2026-10-07",
+        ] {
+            assert_eq!(
+                estimate_market_closure(at(day, "10:00")),
+                Some("holiday"),
+                "{day} 应为 2026 年休市日"
+            );
+        }
+        for day in ["2026-01-05", "2026-02-24", "2026-04-07", "2026-10-08"] {
+            assert_eq!(
+                estimate_market_closure(at(day, "10:00")),
+                None,
+                "{day} 应为交易日"
+            );
+        }
     }
 
     #[test]

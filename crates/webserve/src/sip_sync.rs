@@ -1,5 +1,5 @@
 use funddesk_core::model::{Board, Fund, Holding};
-use funddesk_core::sip::SipHoldingProjection;
+use funddesk_core::sip::{SipHoldingProjection, SipManualBaseline};
 use mysql::prelude::Queryable;
 use mysql::{Pool, Transaction, TxOpts};
 use rust_decimal::Decimal;
@@ -71,7 +71,7 @@ pub(crate) struct SavedSync {
 /// 与客户端 `HOLDING_DECIMAL_SCALE` 一致的持仓最多小数位。
 const HOLDING_DECIMAL_SCALE: u32 = 8;
 
-fn clean_board_decimal(value: Decimal) -> Decimal {
+pub(crate) fn clean_board_decimal(value: Decimal) -> Decimal {
     if value.scale() > HOLDING_DECIMAL_SCALE {
         value.round_dp(HOLDING_DECIMAL_SCALE).normalize()
     } else {
@@ -151,6 +151,22 @@ pub(crate) fn merge_sync_board_with_sip(
     base: Option<&Board>,
     projections: &[SipFundProjection],
 ) -> Result<Board, SipBoardMergeConflict> {
+    merge_with_adopt(current, incoming, base, projections, false).map(|(board, _)| board)
+}
+
+/// 与 [`merge_sync_board_with_sip`] 相同，但 `adopt` 为 true 时把"本机改了受管基金持仓"
+/// 的冲突收集起来交给调用方处理（转成手动底稿），而不是直接报错。
+///
+/// `FundRemoved`（本机删除了受管基金）仍然报错：删除无法用底稿表达，
+/// 需要用户先停止该基金的定投计划。
+fn merge_with_adopt(
+    current: &Board,
+    incoming: &Board,
+    base: Option<&Board>,
+    projections: &[SipFundProjection],
+    adopt: bool,
+) -> Result<(Board, Vec<SipBoardMergeConflict>), SipBoardMergeConflict> {
+    let mut conflicts = Vec::new();
     let mut merged = funddesk_core::sync::merge_sync_payload(current, incoming);
     for entry in projections {
         let code = entry.fund_code.as_str();
@@ -182,9 +198,13 @@ pub(crate) fn merge_sync_board_with_sip(
                     }
                 };
                 if !matches_projection && !unchanged_from_base {
-                    return Err(SipBoardMergeConflict::HoldingChanged {
+                    let conflict = SipBoardMergeConflict::HoldingChanged {
                         fund_code: code.to_string(),
-                    });
+                    };
+                    if !adopt {
+                        return Err(conflict);
+                    }
+                    conflicts.push(conflict);
                 }
                 let target = merged
                     .holdings
@@ -221,7 +241,50 @@ pub(crate) fn merge_sync_board_with_sip(
             }
         }
     }
-    Ok(merged)
+    Ok((merged, conflicts))
+}
+
+/// 用户明确选择"以本机为准"时，把本机持仓转成该基金的手动底稿。
+///
+/// 底稿水位取账号当前水位，因此所有已入账期次都会被并入底稿；
+/// 之后的投影 = 底稿 + 水位之后的新期次，本机值不会被覆盖。
+pub(crate) fn adopt_local_holding_as_baseline(
+    transaction: &mut Transaction<'_>,
+    user_id: u64,
+    fund_code: &str,
+    holding: &Holding,
+) -> Result<(), SyncSaveError> {
+    let shares = holding
+        .shares
+        .map(clean_board_decimal)
+        .unwrap_or(Decimal::ZERO);
+    let cost_basis = if shares > Decimal::ZERO {
+        holding
+            .cost_per_share
+            .map(clean_board_decimal)
+            .and_then(|cost_per_share| shares.checked_mul(cost_per_share))
+            .filter(|cost_basis| *cost_basis > Decimal::ZERO)
+            .map(clean_board_decimal)
+    } else {
+        Some(Decimal::ZERO)
+    };
+    transaction.exec_drop(
+        "INSERT INTO sip_account_state (user_id, committed_watermark) \
+         VALUES (?, 0) \
+         ON DUPLICATE KEY UPDATE committed_watermark = committed_watermark",
+        (user_id,),
+    )?;
+    let watermark: u64 = transaction
+        .exec_first(
+            "SELECT committed_watermark FROM sip_account_state \
+             WHERE user_id = ? FOR UPDATE",
+            (user_id,),
+        )?
+        .ok_or_else(|| SyncSaveError::Invalid("missing account watermark".to_string()))?;
+    let baseline = SipManualBaseline::new(shares, cost_basis, watermark)
+        .map_err(|error| SyncSaveError::Invalid(error.to_string()))?;
+    crate::sip_repo::upsert_manual_baseline(transaction, user_id, fund_code, &baseline)?;
+    Ok(())
 }
 
 /// 恢复云端旧快照：不改计划/批次，只把当前 SIP 投影叠加到旧快照的工作区内容上。
@@ -332,6 +395,7 @@ pub(crate) fn save_sync_merged(
     files: &HashMap<String, String>,
     base_version: Option<u64>,
     force: bool,
+    adopt_sip_baseline: bool,
     restore: Option<&SnapshotRestore>,
     keep_versions: u64,
 ) -> Result<SavedSync, SyncSaveError> {
@@ -371,13 +435,68 @@ pub(crate) fn save_sync_merged(
     } else {
         let base_board = load_base_board(&mut transaction, user_id, base_version)?;
         let projections = account_projections_in_tx(&mut transaction, user_id)?;
-        merge_sync_board_with_sip(
-            current_board,
-            incoming_board,
-            base_board.as_ref(),
-            &projections,
-        )
-        .map_err(SyncSaveError::SipConflict)?
+        if adopt_sip_baseline {
+            let (_, conflicts) = merge_with_adopt(
+                current_board,
+                incoming_board,
+                base_board.as_ref(),
+                &projections,
+                true,
+            )
+            .map_err(SyncSaveError::SipConflict)?;
+            let mut adopted: Vec<String> = Vec::new();
+            for conflict in &conflicts {
+                let fund_code = conflict.fund_code();
+                let holding = incoming_board
+                    .holdings
+                    .iter()
+                    .find(|holding| holding.id() == fund_code)
+                    .ok_or_else(|| {
+                        SyncSaveError::Invalid(format!("missing incoming holding {fund_code}"))
+                    })?;
+                adopt_local_holding_as_baseline(&mut transaction, user_id, fund_code, holding)?;
+                adopted.push(fund_code.to_string());
+                baseline_changed = true;
+            }
+            if adopted.is_empty() {
+                // 没有需要转底稿的基金：与普通合并完全等价。
+                merge_sync_board_with_sip(
+                    current_board,
+                    incoming_board,
+                    base_board.as_ref(),
+                    &projections,
+                )
+                .map_err(SyncSaveError::SipConflict)?
+            } else {
+                // 底稿写入后重算投影再合并一次。已采纳的基金即使仍被判为冲突
+                // （例如本机成本为 0 无法表达成底稿、或除不尽的每份成本舍入差异），
+                // 也以"底稿 + 新投影"为准落库，避免用户反复点"以本机为准"却一直冲突。
+                let projections = account_projections_in_tx(&mut transaction, user_id)?;
+                let (merged, remaining) = merge_with_adopt(
+                    current_board,
+                    incoming_board,
+                    base_board.as_ref(),
+                    &projections,
+                    true,
+                )
+                .map_err(SyncSaveError::SipConflict)?;
+                if let Some(conflict) = remaining
+                    .iter()
+                    .find(|conflict| !adopted.iter().any(|code| code == conflict.fund_code()))
+                {
+                    return Err(SyncSaveError::SipConflict(conflict.clone()));
+                }
+                merged
+            }
+        } else {
+            merge_sync_board_with_sip(
+                current_board,
+                incoming_board,
+                base_board.as_ref(),
+                &projections,
+            )
+            .map_err(SyncSaveError::SipConflict)?
+        }
     };
     let sip_section = crate::sip_backup::snapshot_section_in_tx(&mut transaction, user_id)?;
     let sip_section_value = serde_json::to_value(&sip_section)
@@ -478,8 +597,8 @@ pub(crate) fn save_sync_merged(
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_sip_projections, merge_sync_board_with_sip, restore_snapshot_board_with_sip,
-        SipBoardMergeConflict,
+        apply_sip_projections, merge_sync_board_with_sip, merge_with_adopt,
+        restore_snapshot_board_with_sip, SipBoardMergeConflict,
     };
     use crate::sip_repo::SipFundProjection;
     use funddesk_core::model::{Board, Fund, FundGroup, Holding};
@@ -568,6 +687,49 @@ mod tests {
                 .reason(),
             "holding_changed"
         );
+    }
+
+    #[test]
+    fn adopt_mode_collects_holding_changes_instead_of_failing() {
+        let current = board(vec![holding("900001", Some("100"), Some("1"))]);
+        let incoming = board(vec![holding("900001", Some("120"), Some("1.5"))]);
+        let projections = vec![projection("900001", "150", Some("150"))];
+        let (merged, conflicts) =
+            merge_with_adopt(&current, &incoming, Some(&current), &projections, true).unwrap();
+        assert_eq!(
+            conflicts,
+            vec![SipBoardMergeConflict::HoldingChanged {
+                fund_code: "900001".to_string()
+            }]
+        );
+        assert_eq!(conflicts[0].reason(), "holding_changed");
+        // 合并结果仍以投影为准；调用方把本机值转成底稿后会重算投影再合并一次。
+        assert_eq!(merged.holdings[0].shares, Some(dec("150")));
+        assert_eq!(merged.holdings[0].cost_per_share, Some(dec("1")));
+    }
+
+    #[test]
+    fn adopt_mode_keeps_fund_removed_as_hard_error() {
+        let current = board(vec![holding("900001", Some("150"), Some("1"))]);
+        let removed = board(vec![]);
+        let projections = vec![projection("900001", "150", Some("150"))];
+        assert_eq!(
+            merge_with_adopt(&current, &removed, Some(&current), &projections, true),
+            Err(SipBoardMergeConflict::FundRemoved {
+                fund_code: "900001".to_string()
+            })
+        );
+    }
+
+    #[test]
+    fn adopt_mode_reports_no_conflict_when_incoming_matches_projection() {
+        let current = board(vec![holding("900001", Some("100"), Some("1"))]);
+        let incoming = board(vec![holding("900001", Some("150"), Some("1"))]);
+        let projections = vec![projection("900001", "150", Some("150"))];
+        let (merged, conflicts) =
+            merge_with_adopt(&current, &incoming, Some(&current), &projections, true).unwrap();
+        assert!(conflicts.is_empty());
+        assert_eq!(merged.holdings[0].shares, Some(dec("150")));
     }
 
     #[test]

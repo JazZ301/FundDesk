@@ -121,16 +121,16 @@ describe("SipBatchDetailScreen", () => {
     expect(screen.getByText("招商基金")).toBeInTheDocument();
     expect(screen.getAllByText("0.0025").length).toBe(2);
     expect(screen.getByText("计算份额")).toBeInTheDocument();
-    expect(screen.getAllByText("405.186123 份").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("405.19 份").length).toBeGreaterThan(0);
     expect(screen.getAllByText("¥1,000").length).toBeGreaterThan(0);
 
     const table = screen.getByRole("table", { name: "持仓前后变化" });
-    expect(within(table).getByText("10 份")).toBeInTheDocument();
-    expect(within(table).getByText("415.186123 份")).toBeInTheDocument();
-    expect(within(table).getByText("¥20")).toBeInTheDocument();
-    expect(within(table).getByText("¥1,020")).toBeInTheDocument();
-    expect(within(table).getByText("¥2")).toBeInTheDocument();
-    expect(within(table).getByText("¥2.45678")).toBeInTheDocument();
+    expect(within(table).getByText("10.00 份")).toBeInTheDocument();
+    expect(within(table).getByText("415.19 份")).toBeInTheDocument();
+    expect(within(table).getByText("¥20.00")).toBeInTheDocument();
+    expect(within(table).getByText("¥1,020.00")).toBeInTheDocument();
+    expect(within(table).getByText("¥2.0000")).toBeInTheDocument();
+    expect(within(table).getByText("¥2.4568")).toBeInTheDocument();
     expect(screen.queryByText(/待确认|核对平台|保存实际份额|手动重试|去确认/)).not.toBeInTheDocument();
   });
 
@@ -226,7 +226,7 @@ describe("SipBatchDetailScreen", () => {
 
     expect(await screen.findByText(/离线中，仅显示上次同步的云端结果/)).toBeInTheDocument();
     expect(screen.getByText("3.21")).toBeInTheDocument();
-    expect(screen.getAllByText(/311\.526 份/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/311\.53 份/).length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "离线中，联网后自动刷新" })).toBeDisabled();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "本期管理" })).not.toBeInTheDocument();
@@ -321,7 +321,7 @@ describe("SipBatchDetailScreen", () => {
     expect(screen.queryByText(/834\.03/)).not.toBeInTheDocument();
     expect(screen.queryByText("1.198")).not.toBeInTheDocument();
     expect(screen.queryByText(/934\.03/)).not.toBeInTheDocument();
-    expect(screen.queryByText("¥1.183")).not.toBeInTheDocument();
+    expect(screen.queryByText("¥1.1830")).not.toBeInTheDocument();
     expect(screen.getAllByText("••••").length).toBeGreaterThanOrEqual(6);
     expect(screen.getAllByText("0.001").length).toBeGreaterThan(0);
 

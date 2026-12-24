@@ -67,7 +67,7 @@ describe("CloudAutoSyncPanel", () => {
     expect(mocks.resolve).toHaveBeenCalledWith("local");
   });
 
-  it("blocks local override for SIP-managed fund conflicts", () => {
+  it("blocks local override when the server gives no SIP conflict reason", () => {
     mocks.state = {
       ...defaultAutoSyncState(),
       status: "conflict",
@@ -85,5 +85,50 @@ describe("CloudAutoSyncPanel", () => {
     render(<CloudAutoSyncPanel />);
     expect(screen.getByRole("button", { name: "以本机为准（上传云端）" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "以云端为准（覆盖本机）" })).toBeEnabled();
+  });
+
+  it("allows local override for holding_changed SIP conflicts and explains the baseline", () => {
+    mocks.state = {
+      ...defaultAutoSyncState(),
+      status: "conflict",
+      conflict: {
+        code: "sip_snapshot_conflict",
+        message: "基金 007339 已启用自动定投",
+        localOnly: [],
+        cloudOnly: [],
+        changed: ["007339"],
+        cloudVersion: 3,
+        sipRevision: 5,
+        fundCode: "007339",
+        reason: "holding_changed"
+      }
+    };
+    render(<CloudAutoSyncPanel />);
+    const localButton = screen.getByRole("button", { name: "以本机为准（上传云端）" });
+    expect(localButton).toBeEnabled();
+    expect(screen.getByText(/登记为云端定投底稿/)).toBeInTheDocument();
+    fireEvent.click(localButton);
+    expect(mocks.resolve).toHaveBeenCalledWith("local");
+  });
+
+  it("blocks local override when the local board removed a SIP-managed fund", () => {
+    mocks.state = {
+      ...defaultAutoSyncState(),
+      status: "conflict",
+      conflict: {
+        code: "sip_snapshot_conflict",
+        message: "基金 007339 已启用自动定投",
+        localOnly: [],
+        cloudOnly: ["007339"],
+        changed: [],
+        cloudVersion: 3,
+        sipRevision: 5,
+        fundCode: "007339",
+        reason: "fund_removed"
+      }
+    };
+    render(<CloudAutoSyncPanel />);
+    expect(screen.getByRole("button", { name: "以本机为准（上传云端）" })).toBeDisabled();
+    expect(screen.getByText(/删除无法用定投底稿表达/)).toBeInTheDocument();
   });
 });

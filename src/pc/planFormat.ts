@@ -76,11 +76,41 @@ export function formatSipAmount(value: string): string {
   return fraction ? `¥${grouped}.${fraction}` : `¥${grouped}`;
 }
 
-export function formatSipDecimalFull(value: string | null | undefined): string {
+export function formatSipFixed(
+  value: string | null | undefined,
+  digits: number
+): string {
   if (value == null) return "—";
-  const [integer, fraction = ""] = value.split(".");
-  const grouped = (integer ?? "0").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-  return fraction ? `${grouped}.${fraction}` : grouped;
+  const matched = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value.trim());
+  if (!matched) return value;
+  const [, sign, integer, fraction = ""] = matched;
+  const padded = fraction.padEnd(digits + 1, "0");
+  const kept = padded.slice(0, digits);
+  const roundUp = Number(padded[digits] ?? "0") >= 5;
+  const scaled = BigInt(integer + kept) + (roundUp ? 1n : 0n);
+  const raw = scaled.toString().padStart(digits + 1, "0");
+  const intRounded = raw.slice(0, raw.length - digits);
+  const fracRounded = raw.slice(raw.length - digits);
+  const grouped = intRounded.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const body = digits > 0 ? `${grouped}.${fracRounded}` : grouped;
+  return scaled === 0n ? body : `${sign}${body}`;
+}
+
+/** 持有份额展示：与支付宝一致，四舍五入保留 2 位小数。 */
+export function formatSipShares(value: string | null | undefined): string {
+  return formatSipFixed(value, 2);
+}
+
+/** 每份成本展示：与主看板和支付宝一致，四舍五入保留 4 位小数。 */
+export function formatSipCostPerShare(value: string | null | undefined): string {
+  if (value == null) return "—";
+  return `¥${formatSipFixed(value, 4)}`;
+}
+
+/** 成本基数/金额展示：四舍五入保留 2 位小数。 */
+export function formatSipCostBasis(value: string | null | undefined): string {
+  if (value == null) return "—";
+  return `¥${formatSipFixed(value, 2)}`;
 }
 
 export function sipFundName(board: BoardView | null | undefined, fundCode: string): string {

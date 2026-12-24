@@ -21,9 +21,12 @@ import {
   addSipDays,
   buildSipStatusPayload,
   defaultSipFutureEditForm,
+  defaultSipHoldingCalibrationForm,
   validateSipFutureEdit,
+  validateSipHoldingCalibration,
   type SipFutureEditField,
   type SipFutureEditFormState,
+  type SipHoldingCalibrationFormState,
   type SipStatusAction
 } from "../sipManage";
 import {
@@ -40,8 +43,8 @@ import {
 import {
   formatSipAmount,
   formatSipDate,
-  formatSipDecimalFull,
   formatSipPlanStatus,
+  formatSipShares,
   formatSipSchedule,
   sipFundName
 } from "../sipFormat";
@@ -70,6 +73,7 @@ type ManagePanel =
   | { kind: "menu" }
   | { kind: "status"; action: SipStatusAction }
   | { kind: "edit" }
+  | { kind: "calibrate" }
   | { kind: "notDebitedPick" }
   | { kind: "notDebitedConfirm"; effectiveDate: string };
 
@@ -81,7 +85,7 @@ const STATUS_COPY: Record<
     title: "暂停计划",
     confirm: "确认暂停",
     success: "计划已暂停",
-    impact: "暂停从生效日起停止生成未来期次；已有批次、已入账持仓和已确认历史保持不变。"
+    impact: "暂停从生效日起不再生成新期次；生效日（含）之前已经生成的批次仍会等待官方净值并自动入账，已有持仓和已确认历史保持不变。"
   },
   resume: {
     title: "继续计划",
@@ -93,7 +97,7 @@ const STATUS_COPY: Record<
     title: "停止计划",
     confirm: "确认停止",
     success: "计划已停止",
-    impact: "停止是终态，从生效日起不再生成任何未来期次；不会撤销已入账批次或已确认持仓。"
+    impact: "停止是终态，从生效日起不再生成任何新期次；生效日（含）之前已经生成的批次仍会等待官方净值并自动入账，不会撤销已入账批次或已确认持仓。"
   }
 };
 
@@ -184,6 +188,9 @@ export default function SipPlanDetailScreen({ planId }: { planId: string }) {
     Partial<Record<SipFutureEditField, boolean>>
   >({});
   const [editAttempted, setEditAttempted] = useState(false);
+  const [calibrateForm, setCalibrateForm] =
+    useState<SipHoldingCalibrationFormState | null>(null);
+  const [calibrateAttempted, setCalibrateAttempted] = useState(false);
   const composingRef = useRef(false);
 
   const assignBatchData = useCallback((next: SipPlanBatchesCache | null) => {
@@ -504,20 +511,24 @@ export default function SipPlanDetailScreen({ planId }: { planId: string }) {
         ? STATUS_COPY[managePanel.action].title
         : managePanel.kind === "edit"
           ? "编辑未来"
-          : managePanel.kind === "notDebitedPick"
-            ? "本期未扣款"
-            : "确认本期未扣款";
+          : managePanel.kind === "calibrate"
+            ? "校准总持仓"
+            : managePanel.kind === "notDebitedPick"
+              ? "本期未扣款"
+              : "确认本期未扣款";
   const sheetSubtitle = !managePanel
     ? undefined
     : managePanel.kind === "menu"
       ? "低频操作，不影响正常自动运行"
       : managePanel.kind === "edit"
         ? "只影响未来，不改变已确认与已入账历史"
-        : managePanel.kind === "notDebitedConfirm"
-          ? "仅撤回指定的一期"
-          : managePanel.kind === "notDebitedPick"
-            ? "选择需要撤回的那一期"
-            : "可选生效日期，留空由服务端自动排期";
+        : managePanel.kind === "calibrate"
+          ? "把云端总持仓对齐到支付宝/基金公司的真实数字"
+          : managePanel.kind === "notDebitedConfirm"
+            ? "仅撤回指定的一期"
+            : managePanel.kind === "notDebitedPick"
+              ? "选择需要撤回的那一期"
+              : "可选生效日期，留空由服务端自动排期";
 
   const openManagePanel = (panel: ManagePanel) => {
     if (writingRef.current || !canManage) return;
@@ -528,6 +539,10 @@ export default function SipPlanDetailScreen({ planId }: { planId: string }) {
       setEditForm(defaultSipFutureEditForm(plan, asOfDate));
       setEditTouched({});
       setEditAttempted(false);
+    }
+    if (panel.kind === "calibrate") {
+      setCalibrateForm(defaultSipHoldingCalibrationForm(holding));
+      setCalibrateAttempted(false);
     }
     setManagePanel(panel);
   };
@@ -663,6 +678,36 @@ export default function SipPlanDetailScreen({ planId }: { planId: string }) {
     });
   };
 
+  const calibrateValidation = calibrateForm
+    ? validateSipHoldingCalibration(calibrateForm)
+    : null;
+
+  const submitCalibrate = async () => {
+    if (!calibrateForm || writingRef.current) return;
+    setCalibrateAttempted(true);
+    if (composingRef.current) return;
+    if (!canManage) {
+      setWriteError("当前离线或云端状态读取失败，暂不能修改计划；已保留当前只读数据。");
+      return;
+    }
+    const validation = validateSipHoldingCalibration(calibrateForm);
+    if (!validation.payload) {
+      setWriteError("请先修正表单中标记为无效的内容。");
+      return;
+    }
+    const payload = validation.payload;
+    await withWriteLock(async () => {
+      try {
+        const response = await sipApi.setTotalHolding(plan.fundCode, payload);
+        toast(response.changed ? "总持仓已校准" : "总持仓与云端一致，无需校准");
+        setManagePanel(null);
+        await refreshAfterWrite();
+      } catch (reason) {
+        await handleWriteError(reason, { conflictToMenu: false });
+      }
+    });
+  };
+
   const sheetFooter = managePanel?.kind === "status" ? (
     <div className="m-sip-manage-actions">
       <Button onClick={closeManagePanel} disabled={writing}>取消</Button>
@@ -683,6 +728,17 @@ export default function SipPlanDetailScreen({ planId }: { planId: string }) {
         onClick={() => void submitNotDebited(managePanel.effectiveDate)}
       >
         {writing ? "正在提交…" : "确认仅撤回这一期"}
+      </Button>
+    </div>
+  ) : managePanel?.kind === "calibrate" ? (
+    <div className="m-sip-manage-actions">
+      <Button onClick={closeManagePanel} disabled={writing}>取消</Button>
+      <Button
+        variant="primary"
+        disabled={writing || !canManage}
+        onClick={() => void submitCalibrate()}
+      >
+        {writing ? "正在提交…" : "确认校准总持仓"}
       </Button>
     </div>
   ) : managePanel?.kind === "notDebitedPick" ? (
@@ -844,7 +900,7 @@ export default function SipPlanDetailScreen({ planId }: { planId: string }) {
           </Card>
 
           <Card className="m-sip-detail-holding">
-            <SectionTitle title="当前云端持仓" hint="由云端按自动批次与底稿计算" />
+            <SectionTitle title="当前云端持仓" hint="云端计算 · 份额2位 / 每份成本4位" />
             <SipHoldingSummary holding={holding} hidden={hidden} />
           </Card>
 
@@ -898,7 +954,7 @@ export default function SipPlanDetailScreen({ planId }: { planId: string }) {
                               </SipHiddenMoney>
                               {" · "}
                               <SipHiddenMoney hidden={hidden}>
-                                {formatSipDecimalFull(batch.posting.shares)} 份
+                                {formatSipShares(batch.posting.shares)} 份
                               </SipHiddenMoney>
                               {" · "}官方净值{" "}
                               <SipHiddenMoney hidden={hidden}>{batch.posting.nav}</SipHiddenMoney>
@@ -1015,6 +1071,12 @@ export default function SipPlanDetailScreen({ planId }: { planId: string }) {
                   title="本期未扣款"
                   subtitle="只撤回指定一期；不停止计划、不影响以后期次"
                   onClick={() => openManagePanel({ kind: "notDebitedPick" })}
+                />
+                <ActionRow
+                  icon="check"
+                  title="校准总持仓"
+                  subtitle="把云端总份额与总成本对齐到支付宝/基金公司的真实数字"
+                  onClick={() => openManagePanel({ kind: "calibrate" })}
                 />
               </div>
               <p className="m-sip-manage-note">
@@ -1322,6 +1384,103 @@ export default function SipPlanDetailScreen({ planId }: { planId: string }) {
               </div>
               <p className="m-sip-manage-note">
                 提交使用当前计划版本 v{plan.revision}；不会修改已确认或已入账的历史批次，也不会在客户端计算份额、成本或收益。
+              </p>
+            </form>
+          )}
+
+          {managePanel.kind === "calibrate" && calibrateForm && (
+            <form
+              className="m-sip-form"
+              noValidate
+              aria-label="校准总持仓"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void submitCalibrate();
+              }}
+              onCompositionStart={() => { composingRef.current = true; }}
+              onCompositionEnd={() => { composingRef.current = false; }}
+              onKeyDown={(event) => {
+                if (
+                  event.key === "Enter"
+                  && (event.nativeEvent.isComposing || event.keyCode === 229)
+                ) {
+                  event.preventDefault();
+                }
+              }}
+            >
+              {writeError && <Banner tone="error">{writeError}</Banner>}
+              <Banner tone="warn" icon="warning">
+                校准会把当前所有已入账期次并入底稿，之后云端持仓以「底稿 + 之后新期次」计算。
+                请填写支付宝或基金公司显示的<strong>总份额</strong>（不是定投新增部分）。
+              </Banner>
+              <Card className="m-sip-form-card">
+                <label className="m-field" htmlFor="sip-calibrate-shares">
+                  <span>总份额</span>
+                  <input
+                    id="sip-calibrate-shares"
+                    name="calibrateShares"
+                    aria-label="总份额"
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    value={calibrateForm.shares}
+                    aria-invalid={
+                      calibrateAttempted && calibrateValidation?.field === "shares"
+                        ? true
+                        : undefined
+                    }
+                    onChange={(event) => {
+                      setCalibrateForm((current) => (
+                        current ? { ...current, shares: event.target.value } : current
+                      ));
+                      setWriteError("");
+                    }}
+                  />
+                </label>
+                <p className="m-sip-field-hint">
+                  当前云端持仓 {formatSipShares(holding.shares)} 份；按支付宝「持有份额」填写，最多 28 位小数。
+                </p>
+                {calibrateAttempted && calibrateValidation?.field === "shares" && (
+                  <p className="m-sip-field-error">{calibrateValidation.error}</p>
+                )}
+              </Card>
+
+              <Card className="m-sip-form-card">
+                <label className="m-field" htmlFor="sip-calibrate-cost">
+                  <span>总成本（选填）</span>
+                  <input
+                    id="sip-calibrate-cost"
+                    name="calibrateCostBasis"
+                    aria-label="总成本（选填）"
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    value={calibrateForm.costBasis}
+                    aria-invalid={
+                      calibrateAttempted && calibrateValidation?.field === "costBasis"
+                        ? true
+                        : undefined
+                    }
+                    onChange={(event) => {
+                      setCalibrateForm((current) => (
+                        current ? { ...current, costBasis: event.target.value } : current
+                      ));
+                      setWriteError("");
+                    }}
+                  />
+                </label>
+                <p className="m-sip-field-hint">
+                  留空则每份成本显示「成本待补全」；填 0 不允许（份额大于 0 时总成本必须大于 0）。
+                </p>
+                {calibrateAttempted && calibrateValidation?.field === "costBasis" && (
+                  <p className="m-sip-field-error">{calibrateValidation.error}</p>
+                )}
+              </Card>
+
+              <p className="m-sip-manage-note">
+                提交后云端立即按新底稿重算该基金持仓；历史批次记录保留不变。已入账期次
+                {holding.accountWatermark > 0 ? "（当前账号水位 " + holding.accountWatermark + "）" : ""}
+                会被并入底稿，不会重复计入。
               </p>
             </form>
           )}

@@ -16,6 +16,8 @@ const SESSION_FILE: &str = "cloud-session.json";
 const AUTO_SYNC_STATE_FILE: &str = "cloud-auto-sync.json";
 const SYNC_FORMAT: &str = "funddesk-sync-v1";
 const MAX_HOLDINGS: usize = 20;
+const AUTO_SYNC_BACKUP_DIR: &str = "auto-sync-backups";
+const AUTO_SYNC_BACKUP_KEEP: usize = 5;
 const USER_FILES: [&str; 3] = [
     "futures-watchlist.json",
     "futures-order.json",
@@ -32,6 +34,8 @@ pub struct CloudError {
     #[serde(skip_serializing_if = "Option::is_none")]
     fund_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     retry_after: Option<u64>,
 }
 
@@ -43,6 +47,7 @@ impl CloudError {
             code: code.into(),
             captcha_required: false,
             fund_code: None,
+            reason: None,
             retry_after: None,
         }
     }
@@ -96,6 +101,8 @@ pub struct AutoSyncConflictView {
     sip_revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     fund_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -501,6 +508,11 @@ fn api_error(status: u16, text: &str) -> CloudError {
         .and_then(|value| value.get("fundCode"))
         .and_then(Value::as_str)
         .map(str::to_string);
+    let reason = value
+        .as_ref()
+        .and_then(|value| value.get("reason"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let retry_after = value
         .as_ref()
         .and_then(|value| value.get("retryAfter"))
@@ -516,11 +528,13 @@ fn api_error(status: u16, text: &str) -> CloudError {
             },
             captcha_required: true,
             fund_code,
+            reason,
             retry_after,
         }
     } else {
         let mut error = CloudError::new(message, status, code);
         error.fund_code = fund_code;
+        error.reason = reason;
         error.retry_after = retry_after;
         error
     }
@@ -646,6 +660,58 @@ fn validate_cloud_payload(format: &str, board: &Board) -> Result<(), CloudError>
     Ok(())
 }
 
+/// 云端数据覆盖本机之前，把本机当前看板存成一份可直接"恢复备份"的完整备份。
+///
+/// 只在本机确实有内容会被替换（持仓被改/被删，或期货自选等文件不同）时才写，
+/// 最多保留最近 5 份；任何失败都不阻断同步，避免引入新的失败路径。
+fn backup_local_before_overwrite(
+    app: &AppHandle,
+    state: &AppState,
+    incoming: &Board,
+    incoming_files: &HashMap<String, String>,
+) {
+    let Ok(local) = state.board.lock().map(|board| board.clone()) else {
+        return;
+    };
+    let (local_only, _, changed) = holding_diff(&local, incoming);
+    let files_differ = USER_FILES.iter().any(|name| {
+        let current =
+            std::fs::read_to_string(state.storage.directory().join(name)).unwrap_or_default();
+        let next = incoming_files.get(*name).map(String::as_str).unwrap_or("");
+        current.trim() != next.trim()
+    });
+    if local_only.is_empty() && changed.is_empty() && !files_differ {
+        return;
+    }
+    let Ok(bytes) = funddesk_core::backup::BoardBackup::export(&local) else {
+        return;
+    };
+    let Ok(directory) = app.path().app_config_dir() else {
+        return;
+    };
+    let directory = directory.join(AUTO_SYNC_BACKUP_DIR);
+    if std::fs::create_dir_all(&directory).is_err() {
+        return;
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
+    let path = directory.join(format!("基金看板-自动备份-{stamp}.json"));
+    if std::fs::write(&path, bytes).is_err() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(&directory) else {
+        return;
+    };
+    let mut backups: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("json"))
+        .collect();
+    backups.sort();
+    while backups.len() > AUTO_SYNC_BACKUP_KEEP {
+        let oldest = backups.remove(0);
+        let _ = std::fs::remove_file(oldest);
+    }
+}
+
 fn apply_cloud_sync_to_local(
     app: &AppHandle,
     payload: &Board,
@@ -655,6 +721,7 @@ fn apply_cloud_sync_to_local(
     clean_board_holdings(&mut payload);
     let payload = &payload;
     let state = app.state::<AppState>();
+    backup_local_before_overwrite(app, &state, payload, files);
     if !service::try_begin_refresh(&state, false) {
         return Err(CloudError::new(
             "基金数据正在刷新，请稍后重试。",
@@ -726,6 +793,7 @@ fn conflict_message(local_only: &[String], cloud_only: &[String], changed: &[Str
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn conflict_view(
     code: &str,
     message: String,
@@ -734,6 +802,7 @@ fn conflict_view(
     cloud_version: u64,
     sip_revision: u64,
     fund_code: Option<String>,
+    reason: Option<String>,
     state: &AutoSyncState,
 ) -> CloudAutoSyncView {
     let (local_only, cloud_only, changed) = holding_diff(local, cloud);
@@ -747,6 +816,7 @@ fn conflict_view(
             cloud_version,
             sip_revision,
             fund_code,
+            reason,
         },
         state.user_id,
         state.synced_at.clone(),
@@ -861,6 +931,19 @@ async fn upload_sync_envelope(
     base_version: u64,
     force: bool,
 ) -> Result<UploadPayload, CloudError> {
+    upload_sync_envelope_with_adopt(app, session, envelope, base_version, force, false).await
+}
+
+/// `adopt_sip_baseline` 仅在用户明确选择"以本机为准"时为 true：
+/// 允许把本机对定投受管基金的改动转成云端手动底稿。
+async fn upload_sync_envelope_with_adopt(
+    app: &AppHandle,
+    session: &StoredSession,
+    envelope: &SyncEnvelope,
+    base_version: u64,
+    force: bool,
+    adopt_sip_baseline: bool,
+) -> Result<UploadPayload, CloudError> {
     let draft = serde_json::to_string(envelope)
         .map_err(|error| CloudError::new(format!("序列化本机配置失败：{error}"), 0, "serialize"))?;
     let response = request(
@@ -874,6 +957,7 @@ async fn upload_sync_envelope(
         "draft": draft,
         "baseVersion": base_version,
         "force": force,
+        "adoptSipBaseline": adopt_sip_baseline,
     }))
     .send()
     .await
@@ -1685,10 +1769,14 @@ pub async fn cloud_auto_sync(app: AppHandle) -> Result<CloudAutoSyncView, CloudE
                         return Ok(view);
                     }
                     if error.status == 409 {
-                        let (code, fund_code) = if error.code == "sip_snapshot_conflict" {
-                            ("sip_snapshot_conflict", error.fund_code.clone())
+                        let (code, fund_code, reason) = if error.code == "sip_snapshot_conflict" {
+                            (
+                                "sip_snapshot_conflict",
+                                error.fund_code.clone(),
+                                error.reason.clone(),
+                            )
                         } else {
-                            ("version_conflict", None)
+                            ("version_conflict", None, None)
                         };
                         return Ok(conflict_view(
                             code,
@@ -1698,6 +1786,7 @@ pub async fn cloud_auto_sync(app: AppHandle) -> Result<CloudAutoSyncView, CloudE
                             saved_state.board_version,
                             saved_state.sip_revision,
                             fund_code,
+                            reason,
                             &saved_state,
                         ));
                     }
@@ -1722,6 +1811,7 @@ pub async fn cloud_auto_sync(app: AppHandle) -> Result<CloudAutoSyncView, CloudE
                             &local_envelope.board,
                             0,
                             0,
+                            None,
                             None,
                             &saved_state,
                         ));
@@ -1765,6 +1855,7 @@ pub async fn cloud_auto_sync(app: AppHandle) -> Result<CloudAutoSyncView, CloudE
                     payload.version,
                     payload.sip_revision,
                     None,
+                    None,
                     &saved_state,
                 ));
             }
@@ -1781,6 +1872,7 @@ pub async fn cloud_auto_sync(app: AppHandle) -> Result<CloudAutoSyncView, CloudE
                 &payload.board,
                 payload.version,
                 payload.sip_revision,
+                None,
                 None,
                 &saved_state,
             ))
@@ -1827,11 +1919,12 @@ pub async fn cloud_auto_sync_resolve(
                 let current = app.state::<AppState>();
                 local_sync_envelope(&current)?
             };
-            let upload = match upload_sync_envelope(
+            let upload = match upload_sync_envelope_with_adopt(
                 &app,
                 &session,
                 &local_envelope,
                 state.board_version,
+                true,
                 true,
             )
             .await
@@ -1912,6 +2005,18 @@ mod tests {
         assert_eq!(sip.status, 409);
         assert_eq!(sip.code, "sip_snapshot_conflict");
         assert_eq!(sip.fund_code.as_deref(), Some("007339"));
+        // 旧服务端不带 reason：保持"以本机为准"不可用，避免误覆盖定投持仓。
+        assert_eq!(sip.reason, None);
+        let adoptable = api_error(
+            409,
+            r#"{"code":"sip_snapshot_conflict","message":"不能覆盖","fundCode":"007339","reason":"holding_changed"}"#,
+        );
+        assert_eq!(adoptable.reason.as_deref(), Some("holding_changed"));
+        let removed = api_error(
+            409,
+            r#"{"code":"sip_snapshot_conflict","message":"不能删除","fundCode":"007339","reason":"fund_removed"}"#,
+        );
+        assert_eq!(removed.reason.as_deref(), Some("fund_removed"));
     }
 
     #[test]

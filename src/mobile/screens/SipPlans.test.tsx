@@ -83,6 +83,25 @@ describe("SipPlansScreen", () => {
     expect(screen.queryByText(/待确认|核对平台|保存实际份额|手动重试/)).not.toBeInTheDocument();
   });
 
+  it("shows the next execution amount instead of a not-yet-effective new version", async () => {
+    const overview = sipPlanOverview({ amount: "2000", nextAmount: "1000" });
+    vi.spyOn(sipApi, "capability").mockResolvedValue(DEFAULT_SIP_CAPABILITY);
+    vi.spyOn(sipApi, "plans").mockResolvedValue(listResponse([overview]));
+    vi.spyOn(sipApi, "plan").mockResolvedValue(overview.detail);
+
+    render(
+      <SipTestProviders auth={testAuth(1)}>
+        <Screen />
+      </SipTestProviders>
+    );
+
+    const card = await screen.findByRole("article", { name: "示例成长混合A定投计划" });
+    expect(within(card).getByText("¥1,000")).toBeInTheDocument();
+    expect(within(card).queryByText("¥2,000")).not.toBeInTheDocument();
+    expect(within(card).getByText(/下一期仍按版本 1 执行/)).toBeInTheDocument();
+    expect(within(card).getByText(/新版本 ¥2,000/)).toBeInTheDocument();
+  });
+
   it("keeps existing plans visible read-only when only existing access remains", async () => {
     const capability: SipCapability = {
       buildEnabled: false,
@@ -255,7 +274,7 @@ describe("SipPlansScreen", () => {
 
     expect(await screen.findByText("示例成长混合A")).toBeInTheDocument();
     expect(screen.getByText("¥1,000")).toBeInTheDocument();
-    expect(screen.getByText("50 份")).toBeInTheDocument();
+    expect(screen.getByText("50.00 份")).toBeInTheDocument();
     expect(screen.getAllByText(/离线/).length).toBeGreaterThan(0);
     expect(screen.queryByRole("button", { name: "新建计划" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "开启全自动定投" })).not.toBeInTheDocument();

@@ -158,6 +158,7 @@ fn create_daily_plan(
 ) {
     repository
         .create_plan(&CreateSipPlanCommand {
+            seed_baseline: None,
             user_id,
             plan_id: plan_id.to_string(),
             fund_code: fund_code.to_string(),

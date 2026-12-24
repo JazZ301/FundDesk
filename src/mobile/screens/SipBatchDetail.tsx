@@ -21,8 +21,8 @@ import {
   formatSipBatchStatus,
   formatSipDate,
   formatSipDateTime,
-  formatSipDecimalFull,
   formatSipSchedule,
+  formatSipShares,
   sipFundName
 } from "../sipFormat";
 import {
@@ -636,7 +636,7 @@ export default function SipBatchDetailScreen({
                   <dt>计算份额</dt>
                   <dd>
                     <SipHiddenMoney hidden={hidden}>
-                      {formatSipDecimalFull(posting.shares)} 份
+                      {formatSipShares(posting.shares)} 份
                     </SipHiddenMoney>
                   </dd>
                 </div>

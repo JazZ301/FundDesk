@@ -215,16 +215,21 @@ describe("sipForm model", () => {
       .toBeTruthy();
     expect(validateSipForm(validForm({ fundCode: "12345678901234567" }), "2026-12-18")
       .errors.fundCode).toBeTruthy();
+    // 服务端只执行 6 位数字代码，前端必须同步拦掉其他写法。
+    for (const code of ["12345", "1234567", "A1b2C3", "１２３４５６", "12 3456"]) {
+      expect(validateSipForm(validForm({ fundCode: code }), "2026-12-18").errors.fundCode)
+        .toBeTruthy();
+    }
 
     const result = validateSipForm(validForm({
-      fundCode: " A1b2 ",
+      fundCode: " 008163 ",
       amount: "100.50",
       feeRate: "0.001500",
       frequency: "daily"
     }), "2026-12-18");
     expect(result.errors).toEqual({});
     expect(result.payload).toEqual({
-      fundCode: "A1b2",
+      fundCode: "008163",
       amount: "100.50",
       feeRate: "0.001500",
       schedule: {

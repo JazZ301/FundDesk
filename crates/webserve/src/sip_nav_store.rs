@@ -730,7 +730,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires local MariaDB database funddesk_sip_test"]
-    fn t_nav_05_calendar_defers_weekends_and_holidays_and_does_not_guess_unknown_years() {
+    fn t_nav_05_calendar_defers_weekends_and_holidays_and_covers_2027() {
         let _lock = SIP_DB_TEST_LOCK
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -793,19 +793,56 @@ mod tests {
             }
             other => panic!("unexpected calendar result: {other:?}"),
         }
+        // 2027 年已登记国务院节假日安排：1/4（周一）为交易日，2/8（周一，春节）顺延到 2/15。
+        match service.resolve_execution_date(
+            "910006",
+            date(2027, 1, 4),
+            false,
+            at_seconds(now(), 24 * 60 * 60 + 2),
+        ) {
+            SipCalendarResolution::Open {
+                effective_date,
+                cache_hit,
+                calendar,
+                ..
+            } => {
+                assert_eq!(effective_date, date(2027, 1, 4));
+                assert!(!cache_hit);
+                assert!(calendar.calendar.closed_dates.contains(&date(2027, 2, 8)));
+                assert!(!calendar.calendar.closed_dates.contains(&date(2027, 2, 15)));
+            }
+            other => panic!("unexpected calendar result: {other:?}"),
+        }
+        match service.resolve_execution_date(
+            "910006",
+            date(2027, 2, 8),
+            false,
+            at_seconds(now(), 24 * 60 * 60 + 3),
+        ) {
+            SipCalendarResolution::Deferred {
+                effective_date,
+                cache_hit,
+                ..
+            } => {
+                assert_eq!(effective_date, date(2027, 2, 15));
+                assert!(cache_hit);
+            }
+            other => panic!("unexpected calendar result: {other:?}"),
+        }
+        // 未登记年份仍然不猜。
         assert!(matches!(
             service.resolve_execution_date(
                 "910006",
-                date(2027, 1, 4),
+                date(2028, 1, 4),
                 false,
-                at_seconds(now(), 24 * 60 * 60 + 2),
+                at_seconds(now(), 24 * 60 * 60 + 4),
             ),
             SipCalendarResolution::Unavailable { .. }
         ));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         let metrics = service.metrics();
-        assert_eq!(metrics.calendar_cache_hits, 1);
-        assert_eq!(metrics.calendar_reloads, 2);
+        assert_eq!(metrics.calendar_cache_hits, 2);
+        assert_eq!(metrics.calendar_reloads, 3);
     }
 
     #[tokio::test]

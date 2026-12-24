@@ -12,7 +12,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => undefined)
 }));
 vi.mock("@tauri-apps/api/app", () => ({
-  getVersion: vi.fn(async () => "1.0.52")
+  getVersion: vi.fn(async () => "1.0.53")
 }));
 vi.mock("@tauri-apps/plugin-updater", () => ({
   check: vi.fn(async () => null)

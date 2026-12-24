@@ -1,5 +1,5 @@
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
-use funddesk_core::clock::estimate_market_closure;
+use funddesk_core::clock::{estimate_market_closure, has_exchange_holiday_calendar};
 use funddesk_core::market::FundUnitNavHistory;
 use funddesk_core::model::{Fund, Nav};
 use funddesk_core::provider::ProviderError;
@@ -27,7 +27,6 @@ pub const SIP_NAV_LONG_WAIT_PROBES: u32 = 8;
 pub const SIP_NAV_LONG_WAIT_SECONDS: i64 = 7 * 24 * 60 * 60;
 
 const CALENDAR_SOURCE_NAME: &str = "上海证券交易所";
-const CALENDAR_SOURCE_YEAR: i32 = 2026;
 
 pub type SipNavSourceFuture<'a> =
     Pin<Box<dyn Future<Output = Result<SipNavSourceSeries, SipNavSourceError>> + Send + 'a>>;
@@ -198,32 +197,34 @@ impl SipCalendarSource for ChinaExchangeCalendarSource {
         &self,
         request: SipCalendarSourceRequest,
     ) -> Result<Option<SipCalendarSourceSeries>, SipNavSourceError> {
-        if request.date.year() != CALENDAR_SOURCE_YEAR {
+        let year = request.date.year();
+        // 没有登记休市日表的年份不猜：宁可让计划停在"日历不可用"并告警，
+        // 也不能把节假日当成交易日生成批次（那会导致批次永远等不到净值）。
+        if !has_exchange_holiday_calendar(year) {
             return Ok(None);
         }
-        let mut calendar = SipCalendar::standard(20260101);
-        let start =
-            NaiveDate::from_ymd_opt(CALENDAR_SOURCE_YEAR, 1, 1).expect("valid calendar year");
-        for offset in 0..365 {
-            let date = start + Duration::days(offset);
-            if date.weekday().number_from_monday() > 5 {
-                continue;
+        let start = NaiveDate::from_ymd_opt(year, 1, 1).expect("valid calendar year");
+        let end = NaiveDate::from_ymd_opt(year, 12, 31).expect("valid calendar year end");
+        let mut calendar = SipCalendar::standard(u64::try_from(year).unwrap_or(0) * 10_000 + 101);
+        let mut date = start;
+        while date <= end {
+            if date.weekday().number_from_monday() <= 5 {
+                let noon_utc = date
+                    .and_hms_opt(4, 0, 0)
+                    .expect("valid calendar noon")
+                    .and_utc();
+                if estimate_market_closure(noon_utc).is_some() {
+                    calendar.closed_dates.insert(date);
+                }
             }
-            let noon_utc = date
-                .and_hms_opt(4, 0, 0)
-                .expect("valid calendar noon")
-                .and_utc();
-            if estimate_market_closure(noon_utc).is_some() {
-                calendar.closed_dates.insert(date);
-            }
+            date += Duration::days(1);
         }
         Ok(Some(SipCalendarSourceSeries {
             fund_code: request.fund_code,
             calendar,
             source_name: CALENDAR_SOURCE_NAME.to_string(),
             valid_from: start,
-            valid_through: NaiveDate::from_ymd_opt(CALENDAR_SOURCE_YEAR, 12, 31)
-                .expect("valid calendar year end"),
+            valid_through: end,
         }))
     }
 }
@@ -1098,6 +1099,17 @@ fn valid_sip_fund_code(value: &str) -> bool {
     value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+/// 生效日没有净值时，允许顺延到之后最近一个净值日的最大天数。
+///
+/// 生效日本身已由交易日历对齐到开市日，正常情况下顺延只会跨周末或数据晚到；
+/// 超过这个距离更像是基金长期停牌或数据缺口，此时按"尚未披露"继续等待并告警，
+/// 而不是拿一个明显不对应本期日期的净值入账。
+pub const SIP_NAV_FORWARD_MAX_DAYS: i64 = 10;
+
+fn within_forward_limit(nav_date: NaiveDate, effective_date: NaiveDate) -> bool {
+    (nav_date - effective_date).num_days() <= SIP_NAV_FORWARD_MAX_DAYS
+}
+
 fn resolve_archive_window(
     window: &SipOfficialNavWindow,
     effective_date: NaiveDate,
@@ -1110,6 +1122,7 @@ fn resolve_archive_window(
             .next
             .as_ref()
             .filter(|next| next.nav_date > effective_date)
+            .filter(|next| within_forward_limit(next.nav_date, effective_date))
         {
             return Some(next.clone());
         }
@@ -1129,7 +1142,10 @@ fn resolve_source_rows(
         return Some(record.clone());
     }
     if index > 0 {
-        return records.get(index).cloned();
+        return records
+            .get(index)
+            .filter(|record| within_forward_limit(record.nav_date, effective_date))
+            .cloned();
     }
     None
 }
@@ -1296,6 +1312,116 @@ mod tests {
         sources.eastmoney.fund_api = base.to_string();
         sources.eastmoney.fund = base.to_string();
         MarketClient::with_sources(sources).unwrap()
+    }
+
+    #[test]
+    fn exchange_calendar_source_covers_registered_years_only() {
+        let source = ChinaExchangeCalendarSource;
+        let series = source
+            .calendar_for(SipCalendarSourceRequest {
+                fund_code: "000001".to_string(),
+                date: NaiveDate::from_ymd_opt(2027, 2, 8).unwrap(),
+                cross_border: false,
+            })
+            .unwrap()
+            .expect("2027 已登记交易日历");
+        assert_eq!(
+            series.valid_from,
+            NaiveDate::from_ymd_opt(2027, 1, 1).unwrap()
+        );
+        assert_eq!(
+            series.valid_through,
+            NaiveDate::from_ymd_opt(2027, 12, 31).unwrap()
+        );
+        assert_eq!(series.calendar.version, 2027_0101);
+        // 春节 2/5（周五）至 2/13（周六）：工作日全部休市
+        for day in [5, 8, 9, 10, 11, 12] {
+            assert!(
+                series
+                    .calendar
+                    .closed_dates
+                    .contains(&NaiveDate::from_ymd_opt(2027, 2, day).unwrap()),
+                "2027-02-{day} 应为休市日"
+            );
+        }
+        assert!(series
+            .calendar
+            .is_open(NaiveDate::from_ymd_opt(2027, 2, 15).unwrap()));
+        // 2026 行为保持不变
+        let series_2026 = source
+            .calendar_for(SipCalendarSourceRequest {
+                fund_code: "000001".to_string(),
+                date: NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+                cross_border: false,
+            })
+            .unwrap()
+            .expect("2026 已登记交易日历");
+        assert_eq!(series_2026.calendar.version, 2026_0101);
+        assert!(series_2026
+            .calendar
+            .closed_dates
+            .contains(&NaiveDate::from_ymd_opt(2026, 10, 1).unwrap()));
+        // 未登记年份不猜
+        assert!(source
+            .calendar_for(SipCalendarSourceRequest {
+                fund_code: "000001".to_string(),
+                date: NaiveDate::from_ymd_opt(2028, 1, 4).unwrap(),
+                cross_border: false,
+            })
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn forward_nav_fallback_is_capped_at_ten_days() {
+        let effective = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+        let record = |nav_date: NaiveDate, unit_nav: &str| SipOfficialNavRecord {
+            fund_code: "000001".to_string(),
+            nav_date,
+            unit_nav: Decimal::from_str(unit_nav).unwrap(),
+            source_name: "官方测试源".to_string(),
+            source_ref: "fixture:000001".to_string(),
+            fetched_at: Utc::now(),
+        };
+        let previous = record(NaiveDate::from_ymd_opt(2026, 12, 17).unwrap(), "1.0000");
+        let window = |next_date: NaiveDate| SipOfficialNavWindow {
+            exact: None,
+            previous: Some(previous.clone()),
+            next: Some(record(next_date, "1.2345")),
+        };
+
+        // 3 天后（跨周末/节假日）仍可顺延
+        let near = window(NaiveDate::from_ymd_opt(2026, 12, 21).unwrap());
+        assert_eq!(
+            resolve_archive_window(&near, effective).map(|nav| nav.nav_date),
+            Some(NaiveDate::from_ymd_opt(2026, 12, 21).unwrap())
+        );
+        // 恰好 10 天仍可顺延
+        let edge = window(NaiveDate::from_ymd_opt(2026, 12, 28).unwrap());
+        assert!(resolve_archive_window(&edge, effective).is_some());
+        // 11 天起视为尚未披露，继续等待并告警
+        let far = window(NaiveDate::from_ymd_opt(2026, 12, 29).unwrap());
+        assert!(resolve_archive_window(&far, effective).is_none());
+
+        let rows = vec![
+            record(NaiveDate::from_ymd_opt(2026, 12, 17).unwrap(), "1.0000"),
+            record(NaiveDate::from_ymd_opt(2026, 12, 29).unwrap(), "1.2345"),
+        ];
+        assert!(resolve_source_rows(&rows, effective).is_none());
+        let rows = vec![
+            record(NaiveDate::from_ymd_opt(2026, 12, 17).unwrap(), "1.0000"),
+            record(NaiveDate::from_ymd_opt(2026, 12, 21).unwrap(), "1.2345"),
+        ];
+        assert_eq!(
+            resolve_source_rows(&rows, effective).map(|nav| nav.nav_date),
+            Some(NaiveDate::from_ymd_opt(2026, 12, 21).unwrap())
+        );
+        // 精确命中不受距离限制影响
+        let exact_rows = vec![record(effective, "1.1111")];
+        assert_eq!(
+            resolve_source_rows(&exact_rows, effective).map(|nav| nav.unit_nav),
+            Some(Decimal::from_str("1.1111").unwrap())
+        );
     }
 
     #[test]

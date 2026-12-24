@@ -4,9 +4,12 @@ import {
   formatSipBatchStatus,
   formatSipDate,
   formatSipDateTime,
+  formatSipCostBasis,
+  formatSipCostPerShare,
   formatSipDecimal,
-  formatSipDecimalFull,
+  formatSipFixed,
   formatSipPlanStatus,
+  formatSipShares,
   formatSipSchedule,
   latestSipResult,
   nextSipExecution
@@ -41,9 +44,18 @@ describe("SIP display formatting", () => {
     expect(formatSipDecimal("834.030000")).toBe("834.03");
     expect(formatSipDecimal("0.12345678")).toBe("0.123456…");
     expect(formatSipDecimal("0.000000001")).toBe("0.000000…");
-    expect(formatSipDecimalFull("1234.567890123456")).toBe("1,234.567890123456");
-    expect(formatSipDecimalFull("0.000000001")).toBe("0.000000001");
-    expect(formatSipDecimalFull(null)).toBe("—");
+    expect(formatSipFixed("1234.567890123456", 2)).toBe("1,234.57");
+    expect(formatSipShares("934.0312345")).toBe("934.03");
+    expect(formatSipShares("49770.798926483969")).toBe("49,770.80");
+    expect(formatSipShares("1.005")).toBe("1.01");
+    expect(formatSipShares("999.999")).toBe("1,000.00");
+    expect(formatSipCostPerShare("1.0004219557244208")).toBe("¥1.0004");
+    expect(formatSipCostPerShare("1.1835")).toBe("¥1.1835");
+    expect(formatSipCostPerShare("999.99995")).toBe("¥1,000.0000");
+    expect(formatSipCostPerShare(null)).toBe("—");
+    expect(formatSipCostBasis("49791.8")).toBe("¥49,791.80");
+    expect(formatSipCostBasis("105")).toBe("¥105.00");
+    expect(formatSipCostBasis(null)).toBe("—");
   });
 
   it("formats dates from server values without timezone conversion", () => {

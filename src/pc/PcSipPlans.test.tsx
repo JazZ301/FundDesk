@@ -277,8 +277,8 @@ describe("PC SIP-20 plan table and read-only drawer", () => {
     expect(within(drawer).getByText("v1")).toBeInTheDocument();
     expect(within(drawer).getByText("12月25日")).toBeInTheDocument();
     expect(within(drawer).getAllByText("934.03 份").length).toBeGreaterThan(0);
-    expect(within(drawer).getAllByText("¥1.183").length).toBeGreaterThan(0);
-    expect(within(drawer).getAllByText("¥1,105").length).toBeGreaterThan(0);
+    expect(within(drawer).getAllByText("¥1.1830").length).toBeGreaterThan(0);
+    expect(within(drawer).getAllByText("¥1,105.00").length).toBeGreaterThan(0);
 
     await waitFor(() => expect(planSpy).toHaveBeenCalledWith("sp_plan_a"));
     expect(batchSpy).toHaveBeenCalledWith("sp_plan_a", "2026-12-18");
@@ -322,13 +322,13 @@ describe("PC SIP-20 plan table and read-only drawer", () => {
     expect(within(timeline).getByText("自动入账份额 834.03 份")).toBeInTheDocument();
     expect(within(timeline).getByText("计入金额 ¥1,000 · 预计费率 0.001")).toBeInTheDocument();
     expect(within(timeline).getByText("持仓与成本已由云端更新")).toBeInTheDocument();
-    expect(within(timeline).getByText("持有份额 934.03 份 · 每份成本 ¥1.183")).toBeInTheDocument();
+    expect(within(timeline).getByText("持有份额 934.03 份 · 每份成本 ¥1.1830")).toBeInTheDocument();
 
     const change = within(drawer).getByRole("table", { name: "最近一期持仓前后变化" });
-    expect(within(change).getByText("100 份")).toBeInTheDocument();
+    expect(within(change).getByText("100.00 份")).toBeInTheDocument();
     expect(within(change).getAllByText("934.03 份")).toHaveLength(1);
-    expect(within(change).getByText("¥105")).toBeInTheDocument();
-    expect(within(change).getByText("¥1,105")).toBeInTheDocument();
+    expect(within(change).getByText("¥105.00")).toBeInTheDocument();
+    expect(within(change).getByText("¥1,105.00")).toBeInTheDocument();
     expect(
       within(drawer).getByText("该批次已并入手动总持仓底稿，前后数值按当前底稿展示。")
     ).toBeInTheDocument();

@@ -8,10 +8,11 @@ import type { SipPlanOverview } from "../sipCache";
 import {
   formatSipAmount,
   formatSipBatchStatus,
+  formatSipCostPerShare,
   formatSipDate,
   formatSipDateTime,
-  formatSipDecimal,
   formatSipPlanStatus,
+  formatSipShares,
   formatSipSchedule,
   latestSipResult,
   nextSipExecution,
@@ -78,7 +79,7 @@ function SipSkeleton() {
 
 function holdingCostText(holding: SipHoldingView): string {
   if (holding.costIncomplete || holding.costPerShare == null) return "成本待补全";
-  return `¥${formatSipDecimal(holding.costPerShare)}`;
+  return formatSipCostPerShare(holding.costPerShare);
 }
 
 function SipPlanCard({
@@ -99,6 +100,13 @@ function SipPlanCard({
   const holding = overview.detail.holding;
   const latest = overview.summary.latestBatch;
   const name = sipFundName(board, plan.fundCode);
+  // 卡片金额以"下一期实际会执行的金额"为准：改过金额但新版本尚未生效时，
+  // 最新版本金额并不是下一期要扣的金额。
+  const nextAmount = plan.status === "active" && next ? next.amount : null;
+  const shownAmount = nextAmount ?? plan.amount;
+  const amountNote = next && nextAmount && nextAmount !== plan.amount
+    ? `下一期仍按版本 ${next.planVersion} 执行；新版本 ${formatSipAmount(plan.amount)} 自 ${formatSipDate(plan.effectiveFrom, asOfDate)} 生效`
+    : null;
   const nextText = plan.status === "active"
     ? next
       ? formatSipDate(next.effectiveDate, asOfDate)
@@ -130,10 +138,15 @@ function SipPlanCard({
       </div>
       <div className="m-sip-plan-amount">
         <strong>
-          <HiddenMoney hidden={hidden}>{formatSipAmount(plan.amount)}</HiddenMoney>
+          <HiddenMoney hidden={hidden}>{formatSipAmount(shownAmount)}</HiddenMoney>
         </strong>
         <span>{formatSipSchedule(plan.schedule)}</span>
       </div>
+      {amountNote && (
+        <p className="m-sip-plan-amount-note">
+          <HiddenMoney hidden={hidden}>{amountNote}</HiddenMoney>
+        </p>
+      )}
       <div className="m-sip-plan-facts">
         <div className="m-sip-fact">
           <span>下一次执行</span>
@@ -148,7 +161,7 @@ function SipPlanCard({
         <span>
           云端持仓{" "}
           <b>
-            <HiddenMoney hidden={hidden}>{formatSipDecimal(holding.shares)} 份</HiddenMoney>
+            <HiddenMoney hidden={hidden}>{formatSipShares(holding.shares)} 份</HiddenMoney>
           </b>
         </span>
         <span>

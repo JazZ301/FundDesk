@@ -8,7 +8,7 @@ import { readStoredMobileTheme } from "../theme";
 import { AppBar, DirectoryRow, Icon, Page } from "../ui";
 
 export const MOBILE_VERSION = "1.1.0";
-export const WEB_BUILD = "2026.12.19.1";
+export const WEB_BUILD = "2026.12.24.1";
 
 export default function MeScreen() {
   const { push, draftRecoveryPending } = useMobile();

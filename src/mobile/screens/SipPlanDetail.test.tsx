@@ -124,7 +124,7 @@ describe("SipPlanDetailScreen", () => {
     expect(batches).toHaveBeenCalledWith(PLAN_ID, { limit: 20 });
 
     expect(screen.getByText("下次 12月25日")).toBeInTheDocument();
-    expect(screen.getByText("934.0312345 份")).toBeInTheDocument();
+    expect(screen.getByText("934.03 份")).toBeInTheDocument();
     expect(screen.getAllByText("0.001").length).toBeGreaterThan(0);
     expect(screen.getByRole("heading", { name: /运行记录/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "查看 12月18日 期计算依据" })).toBeInTheDocument();
@@ -426,11 +426,15 @@ describe("SipPlanDetailScreen", () => {
     })).not.toBeInTheDocument();
   });
 
-  it("uses the latest batch holding returned by the batch list for current cloud holdings", async () => {
+  it("uses the latest batch holding and formats cloud holdings to 2/4 decimals", async () => {
     mockOnlineOverview(sipPlanOverview({ shares: "100" }));
     vi.spyOn(sipApi, "batches").mockResolvedValue(sipBatchesResponse({
       batches: [sipBatch()],
-      holding: sipHolding({ shares: "1234.567891", costPerShare: "1.234567" })
+      holding: sipHolding({
+        shares: "49770.798926483969322900869549",
+        costPerShare: "1.0004219557244208835602585708",
+        costBasis: "49791.8"
+      })
     }));
 
     render(
@@ -439,12 +443,15 @@ describe("SipPlanDetailScreen", () => {
       </SipTestProviders>
     );
 
-    expect(await screen.findByText("1,234.567891 份")).toBeInTheDocument();
-    expect(screen.getByText("¥1.234567")).toBeInTheDocument();
-    expect(screen.queryByText("100 份")).not.toBeInTheDocument();
+    expect(await screen.findByText("49,770.80 份")).toBeInTheDocument();
+    expect(screen.getByText("¥1.0004")).toBeInTheDocument();
+    expect(screen.getByText("¥49,791.80")).toBeInTheDocument();
+    expect(screen.queryByText(/49,770\.7989/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/1\.0004219/)).not.toBeInTheDocument();
+    expect(screen.queryByText("100.00 份")).not.toBeInTheDocument();
   });
 
-  it("renders the maximum amount and long decimal holdings without truncation", async () => {
+  it("renders the maximum amount and long decimal holdings with display rounding", async () => {
     mockOnlineOverview(sipPlanOverview({ amount: "99999999.99" }));
     vi.spyOn(sipApi, "batches").mockResolvedValue(sipBatchesResponse({
       batches: [sipBatch()],
@@ -462,9 +469,9 @@ describe("SipPlanDetailScreen", () => {
 
     expect(await screen.findByText("¥99,999,999.99")).toBeInTheDocument();
     expect(
-      screen.getByText("12,345,678,901,234,567,890.123456789 份")
+      screen.getByText("12,345,678,901,234,567,890.12 份")
     ).toBeInTheDocument();
-    expect(screen.getByText("¥1,234,567,890.123456789")).toBeInTheDocument();
+    expect(screen.getByText("¥1,234,567,890.1235")).toBeInTheDocument();
   });
 
   it("pauses and resumes from the low-frequency menu with a single in-flight write and refreshed cache", async () => {
@@ -489,7 +496,10 @@ describe("SipPlanDetailScreen", () => {
     fireEvent.click(within(menu).getByRole("button", { name: /暂停计划/ }));
     const statusPanel = await screen.findByRole("dialog", { name: "暂停计划" });
     expect(
-      within(statusPanel).getByText(/已有批次、已入账持仓和已确认历史保持不变/)
+      within(statusPanel).getByText(/已经生成的批次仍会等待官方净值并自动入账/)
+    ).toBeInTheDocument();
+    expect(
+      within(statusPanel).getByText(/已有持仓和已确认历史保持不变/)
     ).toBeInTheDocument();
 
     const confirm = within(statusPanel).getByRole("button", { name: "确认暂停" });
@@ -739,6 +749,62 @@ describe("SipPlanDetailScreen", () => {
     expect(
       within(menu).getByText(/计划已停止，无法继续、编辑或再次停止/)
     ).toBeInTheDocument();
+  });
+
+  it("calibrates the total holding from the low-frequency menu with server-side payload", async () => {
+    const overview = sipPlanOverview();
+    vi.spyOn(sipApi, "capability").mockResolvedValue(DEFAULT_SIP_CAPABILITY);
+    vi.spyOn(sipApi, "plans").mockResolvedValue(listResponse([overview]));
+    vi.spyOn(sipApi, "plan").mockResolvedValue(overview.detail);
+    vi.spyOn(sipApi, "batches").mockResolvedValue(
+      sipBatchesResponse({ batches: [sipBatch()], holding: sipHolding({ shares: "934.03" }) })
+    );
+    const setTotalHolding = vi.spyOn(sipApi, "setTotalHolding").mockResolvedValue({
+      asOfDate: "2026-12-18",
+      fundCode: overview.detail.plan.fundCode,
+      changed: true,
+      settledWatermark: 1,
+      previousManualWatermark: 0,
+      absorbedAppliedBatches: 1,
+      holding: sipHolding({ shares: "49770.80", costBasis: "46000" })
+    });
+
+    render(
+      <SipTestProviders auth={testAuth(1)}>
+        <Screen planId={PLAN_ID} />
+      </SipTestProviders>
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "计划管理" }));
+    fireEvent.click(
+      within(await screen.findByRole("dialog", { name: "计划管理" }))
+        .getByRole("button", { name: /^校准总持仓/ })
+    );
+    const panel = await screen.findByRole("dialog", { name: "校准总持仓" });
+    expect(within(panel).getByLabelText("总份额")).toBeInTheDocument();
+    expect(within(panel).getByText(/当前云端持仓 934\.03 份/)).toBeInTheDocument();
+
+    // 非法组合不会请求服务端。
+    fireEvent.change(within(panel).getByLabelText("总成本（选填）"), {
+      target: { value: "0" }
+    });
+    fireEvent.click(within(panel).getByRole("button", { name: "确认校准总持仓" }));
+    expect(setTotalHolding).not.toHaveBeenCalled();
+    expect(within(panel).getAllByText(/总成本必须大于 0/).length).toBeGreaterThan(0);
+
+    fireEvent.change(within(panel).getByLabelText("总份额"), {
+      target: { value: "49770.80" }
+    });
+    fireEvent.change(within(panel).getByLabelText("总成本（选填）"), {
+      target: { value: "46000" }
+    });
+    fireEvent.click(within(panel).getByRole("button", { name: "确认校准总持仓" }));
+
+    await waitFor(() => expect(setTotalHolding).toHaveBeenCalledTimes(1));
+    expect(setTotalHolding).toHaveBeenCalledWith(overview.detail.plan.fundCode, {
+      shares: "49770.80",
+      costBasis: "46000"
+    });
   });
 
   it("marks one period not debited only from the low-frequency menu with one-period confirmation", async () => {

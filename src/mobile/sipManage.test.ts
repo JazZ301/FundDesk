@@ -3,8 +3,10 @@ import {
   addSipDays,
   buildSipStatusPayload,
   defaultSipFutureEditForm,
+  defaultSipHoldingCalibrationForm,
   validateSipEffectiveFrom,
   validateSipFutureEdit,
+  validateSipHoldingCalibration,
   validateSipStatusDate,
   type SipFutureEditFormState
 } from "./sipManage";
@@ -168,5 +170,50 @@ describe("SIP management validation", () => {
     expect(invalid.errors.feeRate).toContain("小于 1");
     expect(invalid.errors.weekday).toBeTruthy();
     expect(invalid.errors.endDate).toBeTruthy();
+  });
+});
+
+describe("总持仓校准校验", () => {
+  it("接受非负份额与总成本，并去掉首尾空格", () => {
+    const result = validateSipHoldingCalibration({
+      shares: " 49770.80 ",
+      costBasis: " 46000.12 "
+    });
+    expect(result.error).toBeNull();
+    expect(result.payload).toEqual({ shares: "49770.80", costBasis: "46000.12" });
+  });
+
+  it("总成本留空时只提交份额", () => {
+    const result = validateSipHoldingCalibration({ shares: "100", costBasis: "" });
+    expect(result.error).toBeNull();
+    expect(result.payload).toEqual({ shares: "100" });
+  });
+
+  it("拒绝负数、非数字与超过 28 位小数", () => {
+    expect(validateSipHoldingCalibration({ shares: "-1", costBasis: "" }).field).toBe("shares");
+    expect(validateSipHoldingCalibration({ shares: "abc", costBasis: "" }).field).toBe("shares");
+    expect(validateSipHoldingCalibration({ shares: "", costBasis: "" }).field).toBe("shares");
+    const long = `1.${"1".repeat(29)}`;
+    expect(validateSipHoldingCalibration({ shares: long, costBasis: "" }).field).toBe("shares");
+    expect(validateSipHoldingCalibration({ shares: "100", costBasis: "1e3" }).field)
+      .toBe("costBasis");
+  });
+
+  it("份额与总成本的零值组合与服务端口径一致", () => {
+    expect(validateSipHoldingCalibration({ shares: "100", costBasis: "0" }).field)
+      .toBe("costBasis");
+    expect(validateSipHoldingCalibration({ shares: "0", costBasis: "100" }).field)
+      .toBe("costBasis");
+    expect(validateSipHoldingCalibration({ shares: "0", costBasis: "0" }).payload)
+      .toEqual({ shares: "0", costBasis: "0" });
+    expect(validateSipHoldingCalibration({ shares: "0", costBasis: "" }).payload)
+      .toEqual({ shares: "0" });
+  });
+
+  it("默认值来自云端持仓，缺失成本留空", () => {
+    expect(defaultSipHoldingCalibrationForm({ shares: "105.54", costBasis: "100" }))
+      .toEqual({ shares: "105.54", costBasis: "100" });
+    expect(defaultSipHoldingCalibrationForm({ shares: "105.54", costBasis: null }))
+      .toEqual({ shares: "105.54", costBasis: "" });
   });
 });

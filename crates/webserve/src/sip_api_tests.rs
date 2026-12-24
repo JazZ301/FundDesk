@@ -4,6 +4,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::http::{header, HeaderValue, Method, Request};
 use axum::Router;
 use chrono::{DateTime, NaiveDate, Utc};
+use funddesk_core::model::{Board, Fund, Holding};
 use funddesk_core::provider::MarketClient;
 use funddesk_core::sip::{
     SipApplyOutcome, SipBatchKey, SipBatchPosting, SipCalendar, SipFrequency, SipOccurrence,
@@ -7468,4 +7469,58 @@ async fn t_sync_12_cloud_board_is_pure_read_and_supports_etag() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(sync_state["sync"]["dirty"], json!(false));
+}
+
+fn seed_board(fund_code: &str, shares: Option<&str>, cost_per_share: Option<&str>) -> Board {
+    Board {
+        holdings: vec![Holding {
+            fund: Fund {
+                code: fund_code.to_string(),
+                name: "测试基金".to_string(),
+                kind: String::new(),
+                initials: String::new(),
+                pinyin: String::new(),
+            },
+            shares: shares.map(|value| Decimal::from_str(value).unwrap()),
+            cost_per_share: cost_per_share.map(|value| Decimal::from_str(value).unwrap()),
+            groups: None,
+        }],
+        ..Board::default()
+    }
+}
+
+#[test]
+fn t_seed_01_board_holding_becomes_manual_baseline() {
+    let board = seed_board("000001", Some("10000.123456789"), Some("1.2"));
+    let baseline = seed_baseline_from_board(&board, "000001").expect("应播种底稿");
+    assert_eq!(
+        baseline.shares,
+        Decimal::from_str("10000.12345679").unwrap()
+    );
+    assert_eq!(baseline.watermark, 0);
+    let expected_cost = (baseline.shares * Decimal::from_str("1.2").unwrap())
+        .round_dp(8)
+        .normalize();
+    assert_eq!(baseline.cost_basis, Some(expected_cost));
+}
+
+#[test]
+fn t_seed_02_board_without_usable_holding_does_not_seed() {
+    assert!(
+        seed_baseline_from_board(&seed_board("000001", Some("100"), Some("1")), "000002").is_none()
+    );
+    assert!(
+        seed_baseline_from_board(&seed_board("000001", Some("0"), Some("1")), "000001").is_none()
+    );
+    assert!(seed_baseline_from_board(&seed_board("000001", None, Some("1")), "000001").is_none());
+}
+
+#[test]
+fn t_seed_03_missing_or_zero_cost_keeps_cost_incomplete() {
+    for cost in [None, Some("0")] {
+        let board = seed_board("000001", Some("100"), cost);
+        let baseline = seed_baseline_from_board(&board, "000001").expect("应播种底稿");
+        assert_eq!(baseline.shares, Decimal::from_str("100").unwrap());
+        assert_eq!(baseline.cost_basis, None);
+    }
 }

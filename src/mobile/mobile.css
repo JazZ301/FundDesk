@@ -6955,6 +6955,13 @@ button.m-directory-row {
   white-space: nowrap;
 }
 
+.m-sip-plan-amount-note {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
 .m-sip-plan-facts {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

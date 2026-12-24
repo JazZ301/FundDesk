@@ -209,3 +209,82 @@ export function validateSipFutureEdit(
   if (feeRate.value) payload.feeRate = feeRate.value;
   return { errors, payload };
 }
+
+/** 总持仓校准表单：份额必填，总成本可留空（留空则显示"成本待补全"）。 */
+export type SipHoldingCalibrationFormState = {
+  shares: string;
+  costBasis: string;
+};
+
+export type SipHoldingCalibrationField = "shares" | "costBasis";
+
+export type SipHoldingCalibrationResult = {
+  payload: { shares: string; costBasis?: string } | null;
+  error: string | null;
+  field: SipHoldingCalibrationField | null;
+};
+
+const HOLDING_DECIMAL_PATTERN = /^\d+(\.\d{1,28})?$/;
+
+function normalizeHoldingDecimal(raw: string): string {
+  const trimmed = raw.trim();
+  if (!HOLDING_DECIMAL_PATTERN.test(trimmed)) return "";
+  return trimmed;
+}
+
+function isZeroDecimal(raw: string): boolean {
+  return /^0+(\.0+)?$/.test(raw);
+}
+
+export function defaultSipHoldingCalibrationForm(
+  holding: { shares: string; costBasis: string | null }
+): SipHoldingCalibrationFormState {
+  return {
+    shares: holding.shares ?? "",
+    costBasis: holding.costBasis ?? ""
+  };
+}
+
+/**
+ * 与服务端 `parse_holding_decimal` / `SipManualBaseline` 口径一致的校验：
+ * 非负、最多 28 位小数；份额大于 0 时总成本必须大于 0；份额为 0 时总成本必须为 0 或留空。
+ */
+export function validateSipHoldingCalibration(
+  form: SipHoldingCalibrationFormState
+): SipHoldingCalibrationResult {
+  const shares = normalizeHoldingDecimal(form.shares);
+  if (!shares) {
+    return {
+      payload: null,
+      error: "总份额需为非负数字，最多 28 位小数。",
+      field: "shares"
+    };
+  }
+  const costRaw = form.costBasis.trim();
+  if (!costRaw) {
+    return { payload: { shares }, error: null, field: null };
+  }
+  const costBasis = normalizeHoldingDecimal(costRaw);
+  if (!costBasis) {
+    return {
+      payload: null,
+      error: "总成本需为非负数字，最多 28 位小数。",
+      field: "costBasis"
+    };
+  }
+  if (isZeroDecimal(shares) && !isZeroDecimal(costBasis)) {
+    return {
+      payload: null,
+      error: "总份额为 0 时总成本必须为 0 或留空。",
+      field: "costBasis"
+    };
+  }
+  if (!isZeroDecimal(shares) && isZeroDecimal(costBasis)) {
+    return {
+      payload: null,
+      error: "总份额大于 0 时总成本必须大于 0；不确定可留空。",
+      field: "costBasis"
+    };
+  }
+  return { payload: { shares, costBasis }, error: null, field: null };
+}

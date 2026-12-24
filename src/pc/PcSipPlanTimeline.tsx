@@ -5,8 +5,10 @@ import type {
 } from "../api";
 import {
   formatSipAmount,
+  formatSipCostBasis,
+  formatSipCostPerShare,
   formatSipDate,
-  formatSipDecimalFull
+  formatSipShares
 } from "./planFormat";
 import { PcHiddenMoney } from "./PcHiddenMoney";
 
@@ -21,7 +23,7 @@ const STATE_LABELS: Record<StepState, string> = {
 
 function costPerShareText(projection: SipHoldingProjectionView | null): string {
   if (!projection || projection.costPerShare == null) return "成本待补全";
-  return `¥${formatSipDecimalFull(projection.costPerShare)}`;
+  return formatSipCostPerShare(projection.costPerShare);
 }
 
 function TimelineStep({
@@ -118,7 +120,7 @@ export function PcSipBatchTimeline({
               <>
                 自动入账份额{" "}
                 <PcHiddenMoney hidden={hidden}>
-                  {formatSipDecimalFull(posting.shares)} 份
+                  {formatSipShares(posting.shares)} 份
                 </PcHiddenMoney>
                 {reversed ? "（本期已撤回）" : ""}
               </>
@@ -153,7 +155,7 @@ export function PcSipBatchTimeline({
         meta={batch.status === "applied" && batch.holdingAfter
           ? (
               <PcHiddenMoney hidden={hidden}>
-                {`持有份额 ${formatSipDecimalFull(batch.holdingAfter.shares)} 份 · 每份成本 ${batch.holdingAfter.costPerShare == null ? "成本待补全" : costPerShareText(batch.holdingAfter)}`}
+                {`持有份额 ${formatSipShares(batch.holdingAfter.shares)} 份 · 每份成本 ${batch.holdingAfter.costPerShare == null ? "成本待补全" : costPerShareText(batch.holdingAfter)}`}
               </PcHiddenMoney>
             )
           : reversed
@@ -175,14 +177,14 @@ function projectionCell(
   if (field === "shares") {
     return (
       <PcHiddenMoney hidden={hidden}>
-        {formatSipDecimalFull(projection.shares)} 份
+        {formatSipShares(projection.shares)} 份
       </PcHiddenMoney>
     );
   }
   if (field === "costBasis") {
     return (
       <PcHiddenMoney hidden={hidden}>
-        {projection.costBasis == null ? "成本待补全" : formatSipAmount(projection.costBasis)}
+        {projection.costBasis == null ? "成本待补全" : formatSipCostBasis(projection.costBasis)}
       </PcHiddenMoney>
     );
   }
@@ -190,7 +192,7 @@ function projectionCell(
     <PcHiddenMoney hidden={hidden}>
       {projection.costPerShare == null
         ? "成本待补全"
-        : `¥${formatSipDecimalFull(projection.costPerShare)}`}
+        : formatSipCostPerShare(projection.costPerShare)}
     </PcHiddenMoney>
   );
 }

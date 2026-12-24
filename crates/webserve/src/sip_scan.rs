@@ -1,4 +1,4 @@
-use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration as ChronoDuration, NaiveDate, Utc};
 use funddesk_core::sip::{
     schedule_date_in_shanghai, sip_confirmation_available_at, SipCalendar, SipPlanOccurrence,
 };
@@ -538,13 +538,31 @@ impl SipScheduleScanner {
                     SipCalendarResolution::Open { calendar, .. }
                     | SipCalendarResolution::Deferred { calendar, .. } => calendar,
                     SipCalendarResolution::Unavailable { .. } => {
+                        // 日历源没有该年份的休市日表时，重试也不会变好：
+                        // 标记为不可重试，让现有"基金不可用"告警把它暴露出来，
+                        // 避免计划在跨年后静默停摆。
+                        let covered = funddesk_core::clock::exchange_holiday_calendar_years();
+                        let missing_year =
+                            !funddesk_core::clock::has_exchange_holiday_calendar(today.year());
                         report.issues.push(SipScanIssue {
                             user_id,
                             plan_id: plan_id.to_string(),
                             fund_code: snapshot.fund_code.clone(),
                             kind: SipScanIssueKind::CalendarUnavailable,
-                            retryable: true,
-                            message: "calendar is unavailable for the scan date".to_string(),
+                            retryable: !missing_year,
+                            message: if missing_year {
+                                format!(
+                                    "缺少 {} 年交易日历数据（已登记年份：{}），定投计划在该年份不会生成批次；请在 crates/core/src/clock.rs 补充国务院节假日安排",
+                                    today.year(),
+                                    covered
+                                        .iter()
+                                        .map(|year| year.to_string())
+                                        .collect::<Vec<_>>()
+                                        .join("、")
+                                )
+                            } else {
+                                "calendar is unavailable for the scan date".to_string()
+                            },
                         });
                         break;
                     }

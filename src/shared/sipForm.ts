@@ -13,7 +13,9 @@ export const SIP_MAX_FEE_RATE_FRACTION = 6;
 const AMOUNT_MAX_SCALED = 9999999999n;
 const FEE_RATE_LIMIT_SCALED = 1000000n;
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{8,128}$/;
-const FUND_CODE_PATTERN = /^[A-Za-z0-9]{1,16}$/;
+// 定投只对 6 位数字基金代码执行（服务端执行与净值来源均按 6 位口径），
+// 因此前端直接拦掉其他写法，避免建出永远不会入账的计划。
+const FUND_CODE_PATTERN = /^\d{6}$/;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const DECIMAL_PATTERN = /^(\d+)(?:\.(\d+))?$/;
 
@@ -146,7 +148,7 @@ export function validateSipForm(state: SipFormState, asOfDate: string): SipFormV
   if (!fundCode) {
     errors.fundCode = "请选择或输入基金代码。";
   } else if (!FUND_CODE_PATTERN.test(fundCode)) {
-    errors.fundCode = "基金代码需为 1–16 位字母或数字。";
+    errors.fundCode = "基金代码需为 6 位数字。";
   }
 
   const amount = validateSipAmount(state.amount);

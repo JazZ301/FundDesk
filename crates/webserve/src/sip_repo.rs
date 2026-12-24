@@ -179,6 +179,11 @@ pub(crate) struct CreateSipPlanCommand {
     pub(crate) plan_id: String,
     pub(crate) fund_code: String,
     pub(crate) initial_version: SipPlanVersion,
+    /// 创建计划时若账号看板已有该基金持仓，用它建立手动底稿（水位 0）。
+    ///
+    /// 没有底稿时，云端看板该基金会在首期入账后被"仅定投批次"的投影整体覆盖，
+    /// 用户原有持仓会消失；因此创建计划时默认把现有持仓作为底稿播种。
+    pub(crate) seed_baseline: Option<SipManualBaseline>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -635,6 +640,14 @@ impl SipRepository {
                     command.user_id,
                     &command.plan_id,
                     version,
+                )?;
+            }
+            if let Some(baseline) = command.seed_baseline.as_ref() {
+                seed_manual_baseline_if_unmanaged(
+                    transaction,
+                    command.user_id,
+                    &command.fund_code,
+                    baseline,
                 )?;
             }
             Ok(SipPlanSnapshot {
@@ -4467,6 +4480,41 @@ fn bump_projection_revision(
     Ok(())
 }
 
+/// 仅当该基金尚未受 SIP 管理（无底稿、且没有任何批次）时才播种底稿。
+///
+/// 已有批次（含待确认）时看板上的持仓可能已经是投影值，再用它播种会重复计入，
+/// 因此这种情况下保持现状，由用户通过总持仓校准接口显式对齐。
+fn seed_manual_baseline_if_unmanaged(
+    transaction: &mut Transaction<'_>,
+    user_id: u64,
+    fund_code: &str,
+    baseline: &SipManualBaseline,
+) -> Result<bool, SipRepoError> {
+    let existing_baseline: Option<u8> = transaction.exec_first(
+        "SELECT 1 FROM sip_manual_baselines \
+         WHERE user_id = ? AND fund_code = ? FOR UPDATE",
+        (user_id, fund_code),
+    )?;
+    if existing_baseline.is_some() {
+        return Ok(false);
+    }
+    let existing_batch: Option<u8> = transaction.exec_first(
+        "SELECT 1 FROM sip_batches WHERE user_id = ? AND fund_code = ? LIMIT 1",
+        (user_id, fund_code),
+    )?;
+    if existing_batch.is_some() {
+        return Ok(false);
+    }
+    transaction.exec_drop(
+        "INSERT INTO sip_account_state (user_id, committed_watermark) \
+         VALUES (?, 0) \
+         ON DUPLICATE KEY UPDATE committed_watermark = committed_watermark",
+        (user_id,),
+    )?;
+    upsert_manual_baseline(transaction, user_id, fund_code, baseline)?;
+    Ok(true)
+}
+
 pub(crate) fn upsert_manual_baseline(
     transaction: &mut Transaction<'_>,
     user_id: u64,
@@ -4735,6 +4783,7 @@ mod tests {
                 plan_id: plan_id.to_string(),
                 fund_code: fund_code.to_string(),
                 initial_version: daily_version(1, start, amount),
+                seed_baseline: None,
             })
             .unwrap()
             .value
@@ -5205,6 +5254,98 @@ mod tests {
                 .projection,
             snapshot.projection
         );
+    }
+
+    #[test]
+    #[ignore = "requires local MariaDB database funddesk_sip_test"]
+    fn t_db_13_create_plan_seeds_baseline_only_for_unmanaged_fund() {
+        let _lock = SIP_DB_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let pool = test_pool();
+        let mut connection = pool.get_conn().unwrap();
+        assert_local_test_database(&mut connection);
+        ensure_schema(&mut connection).unwrap();
+        let fixture = AccountFixture::create(&pool);
+        let repository = SipRepository::new(pool.clone());
+        let start = date(2026, 12, 18);
+
+        // 未受管理的基金：创建计划时按现有持仓播种底稿。
+        repository
+            .create_plan(&CreateSipPlanCommand {
+                user_id: fixture.user_id,
+                plan_id: "plan-seed".to_string(),
+                fund_code: "000001".to_string(),
+                initial_version: daily_version(1, start, "100"),
+                seed_baseline: Some(
+                    SipManualBaseline::new(dec("10000"), Some(dec("12000")), 0).unwrap(),
+                ),
+            })
+            .unwrap();
+        let seeded = repository
+            .holding_snapshot(fixture.user_id, "000001")
+            .unwrap();
+        assert_eq!(seeded.manual.shares, dec("10000"));
+        assert_eq!(seeded.manual.cost_basis, Some(dec("12000")));
+        assert_eq!(seeded.manual.watermark, 0);
+        assert_eq!(seeded.projection.shares, dec("10000"));
+        assert_eq!(seeded.projection.cost_basis, Some(dec("12000")));
+
+        // 首期入账后投影 = 底稿 + 批次，原有持仓不再被覆盖。
+        register_batch(
+            &repository,
+            fixture.user_id,
+            "plan-seed",
+            occurrence(start, 1, "100"),
+        );
+        let applied = repository
+            .apply_posting(&apply_command(fixture.user_id, "plan-seed", start, "100"))
+            .unwrap()
+            .value;
+        assert_eq!(applied.outcome, SipApplyOutcome::Applied { sequence: 1 });
+        let after = repository
+            .holding_snapshot(fixture.user_id, "000001")
+            .unwrap();
+        assert_eq!(after.projection.shares, dec("10050"));
+        assert_eq!(after.projection.cost_basis, Some(dec("12100")));
+
+        // 已有批次的基金：不再播种，避免把投影值当成现有持仓重复计入。
+        repository
+            .create_plan(&CreateSipPlanCommand {
+                user_id: fixture.user_id,
+                plan_id: "plan-second".to_string(),
+                fund_code: "000001".to_string(),
+                initial_version: daily_version(1, start, "100"),
+                seed_baseline: Some(
+                    SipManualBaseline::new(dec("99999"), Some(dec("99999")), 0).unwrap(),
+                ),
+            })
+            .unwrap();
+        let guarded = repository
+            .holding_snapshot(fixture.user_id, "000001")
+            .unwrap();
+        assert_eq!(guarded.manual.shares, dec("10000"));
+        assert_eq!(guarded.projection.shares, dec("10050"));
+
+        // 已有底稿的基金：不覆盖用户已校准的底稿。
+        for plan_id in ["plan-c", "plan-d"] {
+            repository
+                .create_plan(&CreateSipPlanCommand {
+                    user_id: fixture.user_id,
+                    plan_id: plan_id.to_string(),
+                    fund_code: "000002".to_string(),
+                    initial_version: daily_version(1, start, "100"),
+                    seed_baseline: Some(
+                        SipManualBaseline::new(dec("2000"), Some(dec("4000")), 0).unwrap(),
+                    ),
+                })
+                .unwrap();
+        }
+        let kept = repository
+            .holding_snapshot(fixture.user_id, "000002")
+            .unwrap();
+        assert_eq!(kept.manual.shares, dec("2000"));
+        assert_eq!(kept.manual.cost_basis, Some(dec("4000")));
     }
 
     #[test]
@@ -6405,5 +6546,100 @@ mod tests {
                 current: 1
             }))
         ));
+    }
+
+    #[test]
+    #[ignore = "requires local MariaDB database funddesk_sip_test"]
+    fn t_db_14_adopt_local_holding_becomes_baseline_at_current_watermark() {
+        let _lock = SIP_DB_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let pool = test_pool();
+        let mut connection = pool.get_conn().unwrap();
+        assert_local_test_database(&mut connection);
+        ensure_schema(&mut connection).unwrap();
+        let fixture = AccountFixture::create(&pool);
+        let repository = SipRepository::new(pool.clone());
+        let start = date(2026, 12, 18);
+        let next = date(2026, 12, 19);
+
+        repository
+            .create_plan(&CreateSipPlanCommand {
+                user_id: fixture.user_id,
+                plan_id: "plan-adopt".to_string(),
+                fund_code: "000001".to_string(),
+                initial_version: daily_version(1, start, "100"),
+                seed_baseline: None,
+            })
+            .unwrap();
+        register_batch(
+            &repository,
+            fixture.user_id,
+            "plan-adopt",
+            occurrence(start, 1, "100"),
+        );
+        let applied = repository
+            .apply_posting(&apply_command(fixture.user_id, "plan-adopt", start, "100"))
+            .unwrap()
+            .value;
+        assert_eq!(applied.outcome, SipApplyOutcome::Applied { sequence: 1 });
+        let before = repository
+            .holding_snapshot(fixture.user_id, "000001")
+            .unwrap();
+        assert_eq!(before.account_watermark, 1);
+        assert_eq!(before.projection.shares, dec("50"));
+
+        // PC 冲突时选"以本机为准"：本机 500 份、每份成本 2 → 底稿 500 份 / 成本 1000，
+        // 水位取账号当前水位，已入账期次并入底稿，不再被投影覆盖。
+        let holding = funddesk_core::model::Holding {
+            fund: funddesk_core::model::Fund {
+                code: "000001".to_string(),
+                name: "基金000001".to_string(),
+                kind: String::new(),
+                initials: String::new(),
+                pinyin: String::new(),
+            },
+            shares: Some(dec("500")),
+            cost_per_share: Some(dec("2")),
+            groups: None,
+        };
+        let mut transaction = pool.start_transaction(mysql::TxOpts::default()).unwrap();
+        crate::sip_sync::adopt_local_holding_as_baseline(
+            &mut transaction,
+            fixture.user_id,
+            "000001",
+            &holding,
+        )
+        .unwrap();
+        transaction.commit().unwrap();
+
+        let after = repository
+            .holding_snapshot(fixture.user_id, "000001")
+            .unwrap();
+        assert_eq!(after.manual.shares, dec("500"));
+        assert_eq!(after.manual.cost_basis, Some(dec("1000")));
+        assert_eq!(after.manual.watermark, 1);
+        assert_eq!(after.account_watermark, 1);
+        assert_eq!(after.projection.shares, dec("500"));
+        assert_eq!(after.projection.cost_basis, Some(dec("1000")));
+
+        // 之后的新期次叠加在底稿之上。
+        register_batch(
+            &repository,
+            fixture.user_id,
+            "plan-adopt",
+            occurrence(next, 1, "100"),
+        );
+        let second = repository
+            .apply_posting(&apply_command(fixture.user_id, "plan-adopt", next, "100"))
+            .unwrap()
+            .value;
+        assert_eq!(second.outcome, SipApplyOutcome::Applied { sequence: 2 });
+        let later = repository
+            .holding_snapshot(fixture.user_id, "000001")
+            .unwrap();
+        assert_eq!(later.projection.shares, dec("550"));
+        assert_eq!(later.projection.cost_basis, Some(dec("1100")));
+        assert_eq!(later.manual.shares, dec("500"));
     }
 }

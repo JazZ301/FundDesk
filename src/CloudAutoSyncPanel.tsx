@@ -48,6 +48,10 @@ export default function CloudAutoSyncPanel() {
   const state = useAutoSyncState();
   const conflict = state.conflict;
   const sipConflict = Boolean(conflict && (conflict.code === "sip_snapshot_conflict" || conflict.fundCode));
+  // 只有"本机改了受管基金持仓"可以用底稿表达；删除受管基金（fund_removed）
+  // 或服务端未给出细分原因时，仍必须以云端为准。
+  const sipAdoptable = Boolean(sipConflict && conflict?.reason === "holding_changed");
+  const sipBlocked = sipConflict && !sipAdoptable;
   const details = conflict
     ? [
         conflictCodes("仅本机", conflict.localOnly),
@@ -66,8 +70,17 @@ export default function CloudAutoSyncPanel() {
         <div className="cloud-auto-sync-conflict" role="alert">
           <strong>{conflict.message}</strong>
           {details && <span>{details}</span>}
-          {sipConflict && (
-            <span>定投基金份额和成本由云端定投管理，不能用手动持仓覆盖，请选择“以云端为准”。</span>
+          {sipAdoptable && (
+            <span>
+              该基金已启用自动定投，云端份额与成本由定投管理。选择“以本机为准”会把本机份额和成本登记为云端定投底稿（已入账期次并入底稿），之后新期次继续叠加；想按支付宝或基金公司口径修正，请在移动端计划详情里用“校准总持仓”。
+            </span>
+          )}
+          {sipBlocked && (
+            <span>
+              {conflict?.reason === "fund_removed"
+                ? "本机删除了定投受管的基金，删除无法用定投底稿表达：请先在移动端停止该基金的定投计划，或选择“以云端为准”。"
+                : "定投基金份额和成本由云端定投管理，不能用手动持仓覆盖，请选择“以云端为准”。"}
+            </span>
           )}
           <div className="section-actions">
             <button
@@ -81,7 +94,7 @@ export default function CloudAutoSyncPanel() {
             <button
               type="button"
               className="ghost"
-              disabled={state.running || sipConflict}
+              disabled={state.running || sipBlocked}
               onClick={() => void resolveAutoSyncConflict("local")}
             >
               以本机为准（上传云端）

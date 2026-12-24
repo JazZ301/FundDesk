@@ -7,8 +7,8 @@ use axum::{
 };
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc, Weekday};
 use funddesk_core::sip::{
-    schedule_date_in_shanghai, SipError, SipFrequency, SipHoldingProjection, SipPlan,
-    SipPlanStatus, SipPlanVersion, SipSchedule,
+    schedule_date_in_shanghai, SipError, SipFrequency, SipHoldingProjection, SipManualBaseline,
+    SipPlan, SipPlanStatus, SipPlanVersion, SipSchedule,
 };
 use funddesk_service::sip_nav::{
     ChinaExchangeCalendarSource, SipCalendarSource, SipCalendarSourceRequest,
@@ -553,6 +553,7 @@ async fn sip_create_plan(
     let plan_id = idempotent_plan_id(user_id, &idempotency_key);
     let today = schedule_date_in_shanghai(ctx.sip_clock.now());
     let repo = sip_repository(&ctx)?;
+    let seed_baseline = load_seed_baseline(&ctx, &session.user.board_key, &fund_code).await?;
 
     let (status, envelope) = tokio::task::spawn_blocking(
         move || -> Result<(StatusCode, SipPlanEnvelope), SipApiError> {
@@ -579,6 +580,7 @@ async fn sip_create_plan(
                         plan_id: plan_id.clone(),
                         fund_code,
                         initial_version: initial_version.clone(),
+                        seed_baseline,
                     };
                     match repo.create_plan(&command) {
                         Ok(write) => {
@@ -612,6 +614,54 @@ async fn sip_create_plan(
     .await
     .map_err(join_error_to_api)??;
     Ok((status, Json(envelope)).into_response())
+}
+
+/// 读取账号云端看板里该基金的现有持仓，作为新计划的底稿种子。
+///
+/// 读不到看板、看板没有该基金、份额为零或数据异常时返回 `None`：
+/// 播种是尽力而为，真正的兜底是"总持仓校准"接口与移动端入口。
+async fn load_seed_baseline(
+    ctx: &Ctx,
+    board_key: &str,
+    fund_code: &str,
+) -> Result<Option<SipManualBaseline>, SipApiError> {
+    let Ok(store) = crate::require_store(ctx) else {
+        return Ok(None);
+    };
+    let board_key = board_key.to_string();
+    let board_json = tokio::task::spawn_blocking(move || store.load_board(&board_key))
+        .await
+        .map_err(join_error_to_api)?;
+    let Ok(Some(board_json)) = board_json else {
+        return Ok(None);
+    };
+    let Ok(board) = serde_json::from_str::<funddesk_core::model::Board>(&board_json) else {
+        return Ok(None);
+    };
+    Ok(seed_baseline_from_board(&board, fund_code))
+}
+
+/// 把看板里该基金的现有持仓换算成手动底稿（水位 0）。
+///
+/// 份额与每份成本都先按客户端一致的 8 位小数清理，成本基数 = 份额 × 每份成本；
+/// 份额为零或成本为零时不给成本基数（保持"成本待补全"），避免写入非法底稿。
+fn seed_baseline_from_board(
+    board: &funddesk_core::model::Board,
+    fund_code: &str,
+) -> Option<SipManualBaseline> {
+    let holding = board
+        .holdings
+        .iter()
+        .find(|holding| holding.id() == fund_code)?;
+    let shares = holding.shares.filter(|shares| *shares > Decimal::ZERO)?;
+    let shares = crate::sip_sync::clean_board_decimal(shares);
+    let cost_basis = holding
+        .cost_per_share
+        .map(crate::sip_sync::clean_board_decimal)
+        .and_then(|cost_per_share| shares.checked_mul(cost_per_share))
+        .filter(|cost_basis| *cost_basis > Decimal::ZERO)
+        .map(crate::sip_sync::clean_board_decimal);
+    SipManualBaseline::new(shares, cost_basis, 0).ok()
 }
 
 async fn sip_preview_plan(

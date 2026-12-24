@@ -267,9 +267,9 @@ describe("SipPlanNewScreen", () => {
     expect(screen.getByText("已选基金：示例成长混合A（900001）")).toBeInTheDocument();
 
     fireEvent.change(fundInput, { target: { value: "abc-123" } });
-    expect(await screen.findByText("基金代码需为 1–16 位字母或数字。")).toBeInTheDocument();
+    expect(await screen.findByText("基金代码需为 6 位数字。")).toBeInTheDocument();
     fireEvent.change(fundInput, { target: { value: "007300" } });
-    expect(screen.queryByText("基金代码需为 1–16 位字母或数字。")).not.toBeInTheDocument();
+    expect(screen.queryByText("基金代码需为 6 位数字。")).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("每期金额"), { target: { value: "100" } });
     await waitFor(() => expect(preview).toHaveBeenCalled());
