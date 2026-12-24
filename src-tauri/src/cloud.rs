@@ -557,8 +557,14 @@ fn session_token(response: &reqwest::Response) -> Option<String> {
     None
 }
 
+fn clean_board_holdings(board: &mut Board) {
+    for holding in &mut board.holdings {
+        holding.clean_decimal_noise();
+    }
+}
+
 fn local_sync_envelope(state: &AppState) -> Result<SyncEnvelope, CloudError> {
-    let board = {
+    let mut board = {
         let board = state
             .board
             .lock()
@@ -566,6 +572,7 @@ fn local_sync_envelope(state: &AppState) -> Result<SyncEnvelope, CloudError> {
             .clone();
         funddesk_core::sync::sync_payload(&board)
     };
+    clean_board_holdings(&mut board);
     let mut files = HashMap::new();
     for name in USER_FILES {
         if let Ok(content) = std::fs::read_to_string(state.storage.directory().join(name)) {
@@ -644,6 +651,9 @@ fn apply_cloud_sync_to_local(
     payload: &Board,
     files: &HashMap<String, String>,
 ) -> Result<BoardView, CloudError> {
+    let mut payload = payload.clone();
+    clean_board_holdings(&mut payload);
+    let payload = &payload;
     let state = app.state::<AppState>();
     if !service::try_begin_refresh(&state, false) {
         return Err(CloudError::new(
@@ -832,7 +842,7 @@ async fn fetch_cloud_board(
     if !status.is_success() {
         return Err(api_error(status.as_u16(), &text));
     }
-    let payload: CloudBoardPayload = serde_json::from_str(&text).map_err(|error| {
+    let mut payload: CloudBoardPayload = serde_json::from_str(&text).map_err(|error| {
         CloudError::new(
             format!("云端看板响应无法解析：{error}"),
             status.as_u16(),
@@ -840,6 +850,7 @@ async fn fetch_cloud_board(
         )
     })?;
     validate_cloud_payload(&payload.format, &payload.board)?;
+    clean_board_holdings(&mut payload.board);
     Ok(CloudBoardFetch::Payload(payload))
 }
 
@@ -1967,6 +1978,49 @@ mod tests {
         assert_eq!(local_only, vec!["000002".to_string()]);
         assert_eq!(cloud_only, vec!["000003".to_string()]);
         assert_eq!(changed, vec!["000001".to_string()]);
+    }
+
+    #[test]
+    fn clean_board_holdings_prevents_precision_only_sync_conflicts() {
+        use funddesk_core::model::{Fund, Holding};
+        use rust_decimal::Decimal;
+        use std::str::FromStr;
+
+        let mut cloud = Board {
+            holdings: vec![Holding {
+                fund: Fund {
+                    code: "005693".into(),
+                    name: "军工".into(),
+                    kind: String::new(),
+                    initials: String::new(),
+                    pinyin: String::new(),
+                },
+                shares: Some(Decimal::from_str("49770.79892648397").unwrap()),
+                cost_per_share: Some(Decimal::from_str("1.000421955724421").unwrap()),
+                groups: None,
+            }],
+            ..Board::default()
+        };
+        let local = Board {
+            holdings: vec![Holding {
+                fund: cloud.holdings[0].fund.clone(),
+                shares: Some(Decimal::from_str("49770.79892648").unwrap()),
+                cost_per_share: Some(Decimal::from_str("1.00042196").unwrap()),
+                groups: None,
+            }],
+            ..Board::default()
+        };
+        clean_board_holdings(&mut cloud);
+        assert_eq!(
+            cloud.holdings[0].shares,
+            Some(Decimal::from_str("49770.79892648").unwrap())
+        );
+        assert_eq!(
+            cloud.holdings[0].cost_per_share,
+            Some(Decimal::from_str("1.00042196").unwrap())
+        );
+        let (_, _, changed) = holding_diff(&local, &cloud);
+        assert!(changed.is_empty());
     }
 
     #[test]

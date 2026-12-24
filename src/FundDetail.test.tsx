@@ -101,4 +101,35 @@ describe("desktop FundDetail default tab", () => {
     expect(screen.getByDisplayValue("8111.36")).toBeInTheDocument();
     expect(screen.getByDisplayValue("1.8579")).toBeInTheDocument();
   });
+
+  it("shows holding cost and shares at display precision while keeping exact values on save", async () => {
+    const fund = {
+      ...row([]),
+      shares: 49770.79892648397,
+      cost: 1.000421955724421
+    };
+    const setHolding = vi.spyOn(api, "setHolding").mockResolvedValue({} as never);
+    render(
+      <FundDetail
+        code={fund.code}
+        row={fund}
+        tabs={TABS}
+        onTabsChanged={vi.fn()}
+        onSetGroups={vi.fn(async () => {})}
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /编辑持仓/ }));
+
+    expect(screen.getByDisplayValue("49770.8")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("1.0004")).toBeInTheDocument();
+    expect(screen.queryByDisplayValue("1.00042196")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /保存持仓/ }));
+    await waitFor(() =>
+      expect(setHolding).toHaveBeenCalledWith("000001", 49770.79892648397, 1.000421955724421)
+    );
+    setHolding.mockRestore();
+  });
 });

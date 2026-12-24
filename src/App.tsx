@@ -1156,12 +1156,12 @@ export function RedFundsPanel({
   return (
     <section className="panel red-funds-panel" aria-label="我的红利基金">
       <header className="red-panel-head">
-        <div>
+        <div className="red-panel-heading">
           <h2 className="red-panel-title">
             我的红利基金
             <span className="red-panel-count">{groupRows.length}</span>
           </h2>
-          <p>持仓、估值分区与对应指数放在同一张卡里</p>
+          <p>持仓、估值分区与对应指数放在同一行</p>
         </div>
         <div className="red-portfolio-totals" aria-label="组内持有汇总">
           <div><span>持有金额</span><strong>{formatYuan(sum("value"))}</strong></div>
@@ -1254,7 +1254,7 @@ export function RedFundsPanel({
                 });
               }}
             >
-              <div className="red-fund-head">
+              <div className="red-fund-row-head">
                 {!sort && (
                   <span
                     className="red-fund-drag"
@@ -1265,40 +1265,12 @@ export function RedFundsPanel({
                     onDragStart={() => setDragCode(row.code)}
                   >⋮⋮</span>
                 )}
-                <div className="red-fund-identity">
-                  <strong title={row.name}>{row.name}</strong>
-                  <span>{row.code} · {row.kind}</span>
-                </div>
+                <strong className="red-fund-row-name" title={row.name}>{row.name}</strong>
+                <span className="red-fund-row-meta">{row.code} · {row.kind}</span>
                 <span className={`red-fund-zone tone-${redZoneTone(row.redLevel)}`}>
                   {row.redLevel ?? "未计算"}
                   {row.redTotal != null && <b>{formatSigned(row.redTotal, 0)}</b>}
                 </span>
-              </div>
-
-              {facts.length > 0 && (
-                <div className="red-fund-facts">
-                  {facts.map((fact) => (
-                    <div className="red-fund-fact" key={fact.label} title={fact.title}>
-                      <span>{fact.label}</span>
-                      <strong className={fact.trend}>{fact.value}</strong>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="red-fund-foot">
-                {indexCode ? (
-                  <button
-                    type="button"
-                    className="red-fund-index-link"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onChooseIndex(indexCode);
-                    }}
-                  >
-                    对应指数 {indexName} <i>→</i>
-                  </button>
-                ) : <span />}
                 <div className="red-fund-actions">
                   <button
                     type="button"
@@ -1331,6 +1303,33 @@ export function RedFundsPanel({
                   >⋯</button>
                 </div>
               </div>
+
+              {(facts.length > 0 || indexCode) && (
+                <div className="red-fund-row-body">
+                  {facts.length > 0 && (
+                    <div className="red-fund-row-facts">
+                      {facts.map((fact) => (
+                        <div className="red-fund-row-fact" key={fact.label} title={fact.title}>
+                          <span>{fact.label}</span>
+                          <strong className={fact.trend}>{fact.value}</strong>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {indexCode && (
+                    <button
+                      type="button"
+                      className="red-fund-index-link"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onChooseIndex(indexCode);
+                      }}
+                    >
+                      对应指数 {indexName} <i>→</i>
+                    </button>
+                  )}
+                </div>
+              )}
             </article>
           );
         })}

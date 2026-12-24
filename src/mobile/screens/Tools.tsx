@@ -670,8 +670,10 @@ export function AddFundScreen({ group }: { group?: "macd" | "red" }) {
 export function HoldingEditorScreen({ code }: { code: string }) {
   const { board, back, updateBoard, toast } = useMobile();
   const row = board.rows.find((item) => item.code === code);
-  const [shares, setShares] = useState(formatInputDecimal(row?.shares));
-  const [cost, setCost] = useState(formatInputDecimal(row?.cost));
+  const initialShares = formatInputDecimal(row?.shares, 2);
+  const initialCost = formatInputDecimal(row?.cost, 4);
+  const [shares, setShares] = useState(initialShares);
+  const [cost, setCost] = useState(initialCost);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const nav = row?.estimateValue ?? row?.nav;
@@ -687,10 +689,16 @@ export function HoldingEditorScreen({ code }: { code: string }) {
 
   const sharesNumber = Number(shares);
   const costNumber = Number(cost);
+  const sharesTouched = shares !== initialShares;
+  const costTouched = cost !== initialCost;
   const validShares = shares === "" || (Number.isFinite(sharesNumber) && sharesNumber >= 0);
   const validCost = cost === "" || (Number.isFinite(costNumber) && costNumber > 0);
-  const estimate = validShares && shares !== "" && nav != null ? sharesNumber * nav : undefined;
-  const profit = estimate != null && validCost && cost !== "" ? estimate - sharesNumber * costNumber : undefined;
+  const effectiveShares = sharesTouched ? (shares === "" ? null : sharesNumber) : (row.shares ?? null);
+  const effectiveCost = costTouched ? (cost === "" ? null : costNumber) : (row.cost ?? null);
+  const estimate = validShares && effectiveShares != null && nav != null ? effectiveShares * nav : undefined;
+  const profit = estimate != null && effectiveCost != null && effectiveShares != null
+    ? estimate - effectiveShares * effectiveCost
+    : undefined;
 
   const save = async (clear = false) => {
     if (busy) return;
@@ -698,24 +706,16 @@ export function HoldingEditorScreen({ code }: { code: string }) {
       setError("份额须为非负数字，每份成本须大于 0。留空表示未填写。");
       return;
     }
-    const sameShares = clear
-      ? row.shares == null
-      : shares === "" ? row.shares == null : row.shares === sharesNumber;
-    const sameCost = clear
-      ? row.cost == null
-      : cost === "" ? row.cost == null : row.cost === costNumber;
-    if (sameShares && sameCost) {
+    const nextShares = clear ? null : shares === "" ? null : sharesTouched ? sharesNumber : (row.shares ?? null);
+    const nextCost = clear ? null : cost === "" ? null : costTouched ? costNumber : (row.cost ?? null);
+    if (nextShares === (row.shares ?? null) && nextCost === (row.cost ?? null)) {
       back();
       return;
     }
     setBusy(true);
     setError("");
     try {
-      const next = await api.setHolding(
-        code,
-        clear || shares === "" ? null : sharesNumber,
-        clear || cost === "" ? null : costNumber
-      );
+      const next = await api.setHolding(code, nextShares, nextCost);
       updateBoard(next);
       toast(clear
         ? (isNative ? "持仓已清空" : "持仓已清空，尚未同步到云端")

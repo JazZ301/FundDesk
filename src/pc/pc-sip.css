@@ -279,6 +279,64 @@
   white-space: nowrap;
 }
 
+.pc-sip-holdings {
+  margin-top: 10px;
+}
+
+.pc-sip-holdings-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--panel-raised);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pc-sip-holdings-toggle:hover {
+  border-color: color-mix(in srgb, var(--brand) 45%, var(--line));
+  color: var(--brand-strong);
+}
+
+.pc-sip-holdings-chevron {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  color: var(--muted);
+  transition: transform 0.16s ease;
+}
+
+.pc-sip-holdings-toggle[aria-expanded="true"] .pc-sip-holdings-chevron {
+  transform: rotate(90deg);
+}
+
+.pc-sip-holdings-toggle:hover .pc-sip-holdings-chevron {
+  color: currentColor;
+}
+
+.pc-sip-holdings-count {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.pc-sip-holdings-action {
+  margin-left: auto;
+  color: var(--brand);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.pc-sip-holdings .pc-sip-table-wrap {
+  margin-top: 6px;
+}
+
 .pc-auth-card {
   max-width: 620px;
 }

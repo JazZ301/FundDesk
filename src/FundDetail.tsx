@@ -253,10 +253,17 @@ export default function FundDetail({
     };
   }, [code]);
 
+  const [sharesSeed, setSharesSeed] = useState(formatInputDecimal(row?.shares, 2));
+  const [costSeed, setCostSeed] = useState(formatInputDecimal(row?.cost, 4));
+
   useEffect(() => {
     if (!row) return;
-    setShares(formatInputDecimal(row.shares));
-    setCost(formatInputDecimal(row.cost));
+    const nextShares = formatInputDecimal(row.shares, 2);
+    const nextCost = formatInputDecimal(row.cost, 4);
+    setShares(nextShares);
+    setCost(nextCost);
+    setSharesSeed(nextShares);
+    setCostSeed(nextCost);
     setEditing(false);
     setShowPositionHelp(false);
     setSaved(false);
@@ -481,11 +488,17 @@ export default function FundDetail({
     quantity != null && quantity < 0 ? "持有份额不能小于 0" :
     !isMoney && !costEmpty && costPerShare == null ? "单位成本请输入数字" :
     !isMoney && costPerShare != null && costPerShare <= 0 ? "单位成本必须大于 0" : null;
+  const sharesTouched = shares !== sharesSeed;
+  const costTouched = cost !== costSeed;
+  const effectiveShares = sharesTouched ? quantity : (row?.shares ?? null);
+  const effectiveCost = isMoney ? null : costTouched ? costPerShare : (row?.cost ?? null);
   const previewValue =
-    quantity != null && quoteValue != null && quantity > 0 ? quantity * quoteValue : undefined;
+    effectiveShares != null && quoteValue != null && effectiveShares > 0
+      ? effectiveShares * quoteValue
+      : undefined;
   const previewProfit =
-    previewValue != null && costPerShare != null && quantity != null
-      ? previewValue - quantity * costPerShare
+    previewValue != null && effectiveCost != null && effectiveShares != null
+      ? previewValue - effectiveShares * effectiveCost
       : undefined;
   const canSave =
     !positionValidation &&
@@ -496,11 +509,15 @@ export default function FundDetail({
     if (!canSave) return;
     setBusy(true);
     try {
-      const view = await api.setHolding(
-        code,
-        sharesEmpty ? null : quantity,
-        isMoney ? null : (costEmpty ? null : costPerShare)
-      );
+      const nextShares = sharesEmpty ? null : sharesTouched ? quantity : (row?.shares ?? null);
+      const nextCost = isMoney
+        ? null
+        : costEmpty
+          ? null
+          : costTouched
+            ? costPerShare
+            : (row?.cost ?? null);
+      const view = await api.setHolding(code, nextShares, nextCost);
       onChanged(view);
       setEditing(false);
       setSaved(true);
@@ -708,7 +725,7 @@ export default function FundDetail({
                   )}
                 </div>
                 <div className="position-actions">
-                  <button className="ghost small" onClick={() => { setEditing(false); setShares(formatInputDecimal(row?.shares)); setCost(formatInputDecimal(row?.cost)); }}>取消</button>
+                  <button className="ghost small" onClick={() => { setEditing(false); setShares(sharesSeed); setCost(costSeed); }}>取消</button>
                   <button className="primary small" disabled={busy || !canSave} onClick={() => void saveHolding()}>保存持仓</button>
                 </div>
               </div>
@@ -744,8 +761,12 @@ export default function FundDetail({
                   </button>
                 )}
                 <button className="primary small" onClick={() => {
-                  setShares(formatInputDecimal(row?.shares));
-                  setCost(formatInputDecimal(row?.cost));
+                  const nextShares = formatInputDecimal(row?.shares, 2);
+                  const nextCost = formatInputDecimal(row?.cost, 4);
+                  setShares(nextShares);
+                  setCost(nextCost);
+                  setSharesSeed(nextShares);
+                  setCostSeed(nextCost);
                   setShowPositionHelp(false);
                   setEditing(true);
                   setSaved(false);

@@ -53,6 +53,7 @@ export default function PcSipWorkspace({
   const [formError, setFormError] = useState("");
   const [siteNotice, setSiteNotice] = useState("");
   const [siteError, setSiteError] = useState("");
+  const [holdingsOpen, setHoldingsOpen] = useState(false);
   const captchaAttempt = useRef(0);
 
   const openMobileSite = async () => {
@@ -168,6 +169,11 @@ export default function PcSipWorkspace({
       phoneMasked: account.account?.phoneMasked ?? null
     });
   }, [account.account?.phoneMasked, account.phase, onAccountStateChange]);
+
+  const accountUserId = account.account?.userId ?? null;
+  useEffect(() => {
+    setHoldingsOpen(false);
+  }, [accountUserId]);
 
   const logout = async () => {
     await account.signOut(false);
@@ -564,39 +570,66 @@ export default function PcSipWorkspace({
                 {account.readOnly ? " · 只读，不可编辑或写回云端" : ""}
               </p>
               {holdings.length > 0 ? (
-                <div className="pc-sip-table-wrap">
-                  <table className="pc-sip-table" aria-label="云端账号持仓只读快照">
-                    <thead>
-                      <tr>
-                        <th scope="col">基金</th>
-                        <th scope="col">份额</th>
-                        <th scope="col">每份成本</th>
-                        <th scope="col">持有金额</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {holdings.map((row) => (
-                        <tr key={row.code}>
-                          <td><strong>{row.name}</strong><span>{row.code}</span></td>
-                          <td className="num">
-                            <PcHiddenMoney hidden={hidden}>
-                              {row.shares == null ? "—" : formatMoney(row.shares, 4)}
-                            </PcHiddenMoney>
-                          </td>
-                          <td className="num">
-                            <PcHiddenMoney hidden={hidden}>
-                              {row.cost == null ? "—" : formatMoney(row.cost, 4)}
-                            </PcHiddenMoney>
-                          </td>
-                          <td className="num">
-                            <PcHiddenMoney hidden={hidden}>
-                              {row.value == null ? "—" : `¥${formatMoney(row.value)}`}
-                            </PcHiddenMoney>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                <div className="pc-sip-holdings" id="pc-sip-holdings-panel">
+                  <button
+                    type="button"
+                    className="pc-sip-holdings-toggle"
+                    aria-expanded={holdingsOpen}
+                    aria-controls="pc-sip-holdings-panel"
+                    onClick={() => setHoldingsOpen((open) => !open)}
+                  >
+                    <svg
+                      className="pc-sip-holdings-chevron"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="m9 6 6 6-6 6" />
+                    </svg>
+                    <span className="pc-sip-holdings-title">持仓基金列表</span>
+                    <span className="pc-sip-holdings-count">共 {holdings.length} 只</span>
+                    <span className="pc-sip-holdings-action">{holdingsOpen ? "收起" : "展开"}</span>
+                  </button>
+                  {holdingsOpen && (
+                    <div className="pc-sip-table-wrap">
+                      <table className="pc-sip-table" aria-label="云端账号持仓只读快照">
+                        <thead>
+                          <tr>
+                            <th scope="col">基金</th>
+                            <th scope="col">份额</th>
+                            <th scope="col">每份成本</th>
+                            <th scope="col">持有金额</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {holdings.map((row) => (
+                            <tr key={row.code}>
+                              <td><strong>{row.name}</strong><span>{row.code}</span></td>
+                              <td className="num">
+                                <PcHiddenMoney hidden={hidden}>
+                                  {row.shares == null ? "—" : formatMoney(row.shares, 4)}
+                                </PcHiddenMoney>
+                              </td>
+                              <td className="num">
+                                <PcHiddenMoney hidden={hidden}>
+                                  {row.cost == null ? "—" : formatMoney(row.cost, 4)}
+                                </PcHiddenMoney>
+                              </td>
+                              <td className="num">
+                                <PcHiddenMoney hidden={hidden}>
+                                  {row.value == null ? "—" : `¥${formatMoney(row.value)}`}
+                                </PcHiddenMoney>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <p className="hint">云端账号看板当前没有持仓记录。</p>

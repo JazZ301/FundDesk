@@ -29,6 +29,8 @@ describe("money formatting", () => {
     expect(formatInputDecimal(1.8579000000000001)).toBe("1.8579");
     expect(formatInputDecimal(100)).toBe("100");
     expect(formatInputDecimal(0.0000001)).toBe("0.0000001");
+    expect(formatInputDecimal(49770.79892648397, 2)).toBe("49770.8");
+    expect(formatInputDecimal(1.000421955724421, 4)).toBe("1.0004");
     expect(formatInputDecimal(0)).toBe("0");
     expect(formatInputDecimal(null)).toBe("");
     expect(formatInputDecimal(undefined)).toBe("");

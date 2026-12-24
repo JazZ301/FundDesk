@@ -2,6 +2,7 @@ use funddesk_core::model::{Board, Fund, Holding};
 use funddesk_core::sip::SipHoldingProjection;
 use mysql::prelude::Queryable;
 use mysql::{Pool, Transaction, TxOpts};
+use rust_decimal::Decimal;
 use std::collections::HashMap;
 
 use crate::sip_repo::{account_projections_in_tx, SipFundProjection};
@@ -67,7 +68,35 @@ pub(crate) struct SavedSync {
     pub(crate) sip_revision: u64,
 }
 
+/// 与客户端 `HOLDING_DECIMAL_SCALE` 一致的持仓最多小数位。
+const HOLDING_DECIMAL_SCALE: u32 = 8;
+
+fn clean_board_decimal(value: Decimal) -> Decimal {
+    if value.scale() > HOLDING_DECIMAL_SCALE {
+        value.round_dp(HOLDING_DECIMAL_SCALE).normalize()
+    } else {
+        value
+    }
+}
+
+/// 看板持仓的份额/成本统一按客户端一致的 8 位小数落库与下发，
+/// 避免云端 28 位投影与本地清理后的 8 位值产生假冲突。
+fn projection_values(projection: &SipHoldingProjection) -> (Decimal, Option<Decimal>) {
+    (
+        clean_board_decimal(projection.shares),
+        projection.cost_per_share.map(clean_board_decimal),
+    )
+}
+
+fn holding_values(holding: &Holding) -> (Option<Decimal>, Option<Decimal>) {
+    (
+        holding.shares.map(clean_board_decimal),
+        holding.cost_per_share.map(clean_board_decimal),
+    )
+}
+
 fn holding_from_projection(fund_code: &str, projection: &SipHoldingProjection) -> Holding {
+    let (shares, cost_per_share) = projection_values(projection);
     Holding {
         fund: Fund {
             code: fund_code.to_string(),
@@ -76,8 +105,8 @@ fn holding_from_projection(fund_code: &str, projection: &SipHoldingProjection) -
             initials: String::new(),
             pinyin: String::new(),
         },
-        shares: Some(projection.shares),
-        cost_per_share: projection.cost_per_share,
+        shares: Some(shares),
+        cost_per_share,
         groups: None,
     }
 }
@@ -95,8 +124,9 @@ pub(crate) fn apply_sip_projections(board: &Board, projections: &[SipFundProject
             .find(|holding| holding.id() == entry.fund_code)
         {
             Some(holding) => {
-                holding.shares = Some(entry.projection.shares);
-                holding.cost_per_share = entry.projection.cost_per_share;
+                let (shares, cost_per_share) = projection_values(&entry.projection);
+                holding.shares = Some(shares);
+                holding.cost_per_share = cost_per_share;
             }
             None => {
                 if !Fund::valid_code(&entry.fund_code) {
@@ -131,24 +161,25 @@ pub(crate) fn merge_sync_board_with_sip(
         let base_holding =
             base.and_then(|board| board.holdings.iter().find(|holding| holding.id() == code));
         let current_holding = current.holdings.iter().find(|holding| holding.id() == code);
+        let (projected_shares, projected_cost) = projection_values(&entry.projection);
         match incoming_holding {
             Some(holding) => {
-                let matches_projection = holding.shares == Some(entry.projection.shares)
-                    && holding.cost_per_share == entry.projection.cost_per_share;
+                let incoming_fields = holding_values(holding);
+                let matches_projection =
+                    incoming_fields == (Some(projected_shares), projected_cost);
                 let unchanged_from_base = match base {
                     Some(base_board) => {
                         let base_fields = base_board
                             .holdings
                             .iter()
                             .find(|item| item.id() == code)
-                            .map(|item| (item.shares, item.cost_per_share))
+                            .map(holding_values)
                             .unwrap_or((None, None));
-                        base_fields == (holding.shares, holding.cost_per_share)
+                        base_fields == incoming_fields
                     }
-                    None => current_holding.is_some_and(|item| {
-                        (item.shares, item.cost_per_share)
-                            == (holding.shares, holding.cost_per_share)
-                    }),
+                    None => {
+                        current_holding.is_some_and(|item| holding_values(item) == incoming_fields)
+                    }
                 };
                 if !matches_projection && !unchanged_from_base {
                     return Err(SipBoardMergeConflict::HoldingChanged {
@@ -160,8 +191,8 @@ pub(crate) fn merge_sync_board_with_sip(
                     .iter_mut()
                     .find(|item| item.id() == code)
                     .expect("merged holdings already contain incoming holding");
-                target.shares = Some(entry.projection.shares);
-                target.cost_per_share = entry.projection.cost_per_share;
+                target.shares = Some(projected_shares);
+                target.cost_per_share = projected_cost;
             }
             None => {
                 let base_had_fund =
@@ -184,8 +215,8 @@ pub(crate) fn merge_sync_board_with_sip(
                 let mut holding = template
                     .cloned()
                     .unwrap_or_else(|| holding_from_projection(code, &entry.projection));
-                holding.shares = Some(entry.projection.shares);
-                holding.cost_per_share = entry.projection.cost_per_share;
+                holding.shares = Some(projected_shares);
+                holding.cost_per_share = projected_cost;
                 merged.holdings.push(holding);
             }
         }
@@ -207,8 +238,9 @@ pub(crate) fn restore_snapshot_board_with_sip(
             .find(|holding| holding.id() == entry.fund_code)
         {
             Some(holding) => {
-                holding.shares = Some(entry.projection.shares);
-                holding.cost_per_share = entry.projection.cost_per_share;
+                let (shares, cost_per_share) = projection_values(&entry.projection);
+                holding.shares = Some(shares);
+                holding.cost_per_share = cost_per_share;
             }
             None => {
                 if !Fund::valid_code(&entry.fund_code)
@@ -227,8 +259,9 @@ pub(crate) fn restore_snapshot_board_with_sip(
                     .unwrap_or_else(|| {
                         holding_from_projection(&entry.fund_code, &entry.projection)
                     });
-                holding.shares = Some(entry.projection.shares);
-                holding.cost_per_share = entry.projection.cost_per_share;
+                let (shares, cost_per_share) = projection_values(&entry.projection);
+                holding.shares = Some(shares);
+                holding.cost_per_share = cost_per_share;
                 merged.holdings.push(holding);
             }
         }
@@ -608,5 +641,31 @@ mod tests {
                 .map(|holding| holding.shares),
             Some(Some(dec("150")))
         );
+    }
+
+    #[test]
+    fn sip_projection_is_rounded_to_eight_decimals_and_roundtrips_without_conflict() {
+        let projections = vec![projection(
+            "005693",
+            "49770.7989264839700000000000",
+            Some("49791.80"),
+        )];
+        let old_base = board(vec![holding(
+            "005693",
+            Some("49557.22"),
+            Some("1.0006977792539613"),
+        )]);
+        let overlaid = apply_sip_projections(&old_base, &projections);
+        assert_eq!(overlaid.holdings[0].shares, Some(dec("49770.79892648")));
+        assert_eq!(overlaid.holdings[0].cost_per_share, Some(dec("1.00042196")));
+        let incoming = board(vec![holding(
+            "005693",
+            Some("49770.79892648"),
+            Some("1.00042196"),
+        )]);
+        let merged =
+            merge_sync_board_with_sip(&old_base, &incoming, Some(&old_base), &projections).unwrap();
+        assert_eq!(merged.holdings[0].shares, Some(dec("49770.79892648")));
+        assert_eq!(merged.holdings[0].cost_per_share, Some(dec("1.00042196")));
     }
 }

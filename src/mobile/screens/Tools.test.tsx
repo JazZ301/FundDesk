@@ -404,4 +404,51 @@ describe("HoldingEditorScreen", () => {
     expect(screen.getByDisplayValue("8111.36")).toBeInTheDocument();
     expect(screen.getByDisplayValue("1.8579")).toBeInTheDocument();
   });
+
+  it("shows 2-decimal shares and 4-decimal cost while preserving untouched precision on save", async () => {
+    const preciseRow: FundRow = {
+      ...fund("005693", "广发中证军工ETF联接C", 46067.85, -2.31, -1087.62),
+      shares: 49770.79892648397,
+      cost: 1.000421955724421,
+      nav: 0.9256
+    };
+    const board = { ...boardView(), rows: [preciseRow] };
+    const updateBoard = vi.fn();
+    const back = vi.fn();
+    const context: MobileContextValue = {
+      board,
+      indices: { quotes: [], checkedAt: null, failed: false, incomplete: false },
+      asianIndices: [],
+      loading: false,
+      refreshing: false,
+      error: "",
+      updateBoard,
+      refresh: vi.fn(async () => {}),
+      push: vi.fn(),
+      back,
+      selectTab: vi.fn(),
+      toast: vi.fn(),
+      syncNoticeVersion: 0,
+      syncReminderDismissed: false,
+      dismissSyncReminder: vi.fn(),
+      showSyncReminder: vi.fn(),
+      draftRecoveryPending: false,
+      openDraftRecovery: vi.fn()
+    };
+    const setHolding = vi.spyOn(api, "setHolding").mockResolvedValue(board);
+    render(
+      <MobileContext.Provider value={context}>
+        <HoldingEditorScreen code="005693" />
+      </MobileContext.Provider>
+    );
+
+    expect(screen.getByDisplayValue("49770.8")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("1.0004")).toBeInTheDocument();
+    fireEvent.change(screen.getByDisplayValue("1.0004"), { target: { value: "1.0005" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存持仓" }));
+    await waitFor(() =>
+      expect(setHolding).toHaveBeenCalledWith("005693", 49770.79892648397, 1.0005)
+    );
+    setHolding.mockRestore();
+  });
 });

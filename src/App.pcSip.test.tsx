@@ -12,7 +12,7 @@ vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => undefined)
 }));
 vi.mock("@tauri-apps/api/app", () => ({
-  getVersion: vi.fn(async () => "1.0.51")
+  getVersion: vi.fn(async () => "1.0.52")
 }));
 vi.mock("@tauri-apps/plugin-updater", () => ({
   check: vi.fn(async () => null)
@@ -172,6 +172,8 @@ describe("PC app local workspace and SIP entry boundary", () => {
 
     expect(await screen.findByText("本地持仓基金")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "定投计划" }));
+    expect(screen.queryByText("云端账号基金")).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("button", { name: /持仓基金列表/ }));
     expect(await screen.findByText("云端账号基金")).toBeInTheDocument();
     expect(screen.queryByText("本地持仓基金")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "切回本地账套" }));

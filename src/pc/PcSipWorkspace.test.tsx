@@ -124,6 +124,14 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+async function expandHoldings(user: ReturnType<typeof userEvent.setup>) {
+  const toggle = await screen.findByRole("button", { name: /持仓基金列表/ });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  return toggle;
+}
+
 function mockAuthenticated(overrides: {
   account?: PcAccount;
   capability?: SipCapability;
@@ -271,13 +279,39 @@ describe("PC SIP-19 account gate and cloud workspace", () => {
     expect(screen.getByText("138****0001")).toBeInTheDocument();
     expect(screen.getByText(/已切换到云端账号工作区/)).toBeInTheDocument();
     expect(screen.getByText("来源：账号云端工作区")).toBeInTheDocument();
+    expect(screen.queryByText("云端成长混合")).not.toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "云端账号持仓只读快照" })).not.toBeInTheDocument();
+
+    const holdingsToggle = screen.getByRole("button", { name: /持仓基金列表/ });
+    expect(holdingsToggle).toHaveAttribute("aria-expanded", "false");
+    await user.click(holdingsToggle);
+    expect(holdingsToggle).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("云端成长混合")).toBeInTheDocument();
     expect(screen.getAllByText("¥120.00").length).toBeGreaterThan(0);
+    await user.click(holdingsToggle);
+    expect(holdingsToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("云端成长混合")).not.toBeInTheDocument();
     expect(screen.getByText(/本地账套保持独立，不混算、不互相回写/)).toBeInTheDocument();
     expect(screen.queryByText("本地持仓基金")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "切回本地账套" }));
     expect(onGoLocal).toHaveBeenCalledOnce();
+  });
+
+  it("shows an empty holdings hint without a collapse toggle when the cloud board has no holdings", async () => {
+    const empty = workspace();
+    empty.board.rows = [];
+    vi.spyOn(pcAccountApi, "session").mockResolvedValue({
+      state: "authenticated",
+      account: account()
+    });
+    vi.spyOn(pcAccountApi, "sipCapability").mockResolvedValue(capability());
+    vi.spyOn(pcAccountApi, "cloudWorkspace").mockResolvedValue(empty);
+    vi.spyOn(pcPlanApi, "plans").mockResolvedValue({ asOfDate: "2026-12-18", plans: [] });
+    render(<PcSipWorkspace onGoLocal={vi.fn()} />);
+
+    expect(await screen.findByText("云端账号看板当前没有持仓记录。")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /持仓基金列表/ })).not.toBeInTheDocument();
   });
 
   it("T-UI-P-05: capability combinations gate create and the read-only plan overview", async () => {
@@ -354,7 +388,9 @@ describe("PC SIP-19 account gate and cloud workspace", () => {
     vi.spyOn(pcAccountApi, "logout").mockResolvedValue(undefined);
     render(<PcSipWorkspace onGoLocal={vi.fn()} />);
 
-    expect(await screen.findByText("云端成长混合")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "云端账号看板" })).toBeInTheDocument();
+    await expandHoldings(user);
+    expect(screen.getByText("云端成长混合")).toBeInTheDocument();
     expect(localStorage.getItem(`funddesk.pc.cloud.v1:${current.userId}`)).not.toBeNull();
     await user.click(screen.getByRole("button", { name: "退出登录" }));
 
@@ -367,6 +403,7 @@ describe("PC SIP-19 account gate and cloud workspace", () => {
   });
 
   it("T-UI-P-08: offline shows only the cached cloud workspace with timestamp and no create controls", async () => {
+    const user = userEvent.setup();
     const current = account();
     writeLastPcAccount(current);
     writePcCloudCache(current, workspace(), capability({ entryEnabled: true }), 1_766_000_000_000);
@@ -381,6 +418,7 @@ describe("PC SIP-19 account gate and cloud workspace", () => {
     render(<PcSipWorkspace onGoLocal={vi.fn()} />);
 
     expect(await screen.findByText(/当前仅显示账号云端最后成功缓存/)).toBeInTheDocument();
+    await expandHoldings(user);
     expect(screen.getByText("云端成长混合")).toBeInTheDocument();
     expect(screen.getByText(/最后成功更新/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "新建定投计划" })).not.toBeInTheDocument();
@@ -421,7 +459,8 @@ describe("PC SIP-19 account gate and cloud workspace", () => {
       .mockRejectedValueOnce(new ApiError("登录已过期，请重新登录。", 401, "unauthorized"));
     render(<PcSipWorkspace onGoLocal={vi.fn()} />);
 
-    expect(await screen.findByText("云端成长混合")).toBeInTheDocument();
+    await expandHoldings(user);
+    expect(screen.getByText("云端成长混合")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "刷新云端" }));
 
     expect(await screen.findByRole("button", { name: "重新登录" })).toBeInTheDocument();
@@ -456,7 +495,8 @@ describe("PC SIP-19 account gate and cloud workspace", () => {
     const login = vi.spyOn(pcAccountApi, "login").mockResolvedValue(second);
 
     render(<PcSipWorkspace onGoLocal={vi.fn()} />);
-    expect(await screen.findByText("第一账号基金")).toBeInTheDocument();
+    await expandHoldings(user);
+    expect(screen.getByText("第一账号基金")).toBeInTheDocument();
     expect(localStorage.getItem("funddesk.pc.cloud.v1:1")).not.toBeNull();
 
     await user.click(screen.getByRole("button", { name: "切换账号" }));
@@ -469,7 +509,8 @@ describe("PC SIP-19 account gate and cloud workspace", () => {
     await user.click(screen.getByRole("button", { name: "登录" }));
 
     await waitFor(() => expect(login).toHaveBeenCalledOnce());
-    expect(await screen.findByText("第二账号基金")).toBeInTheDocument();
+    await expandHoldings(user);
+    expect(screen.getByText("第二账号基金")).toBeInTheDocument();
     expect(screen.queryByText("第一账号基金")).not.toBeInTheDocument();
     expect(screen.queryByText("138****0001")).not.toBeInTheDocument();
     expect(screen.getByText("139****0002")).toBeInTheDocument();

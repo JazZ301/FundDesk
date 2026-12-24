@@ -1,4 +1,5 @@
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   useEffect,
   useMemo,
@@ -51,6 +52,21 @@ function rsiZoneLabel(zone?: string): string {
   return "—";
 }
 
+const PINNED_TAB_CODE = "000922";
+const PINNED_TAB_INDEX = 2;
+
+// 标签排序：默认按温度升序，但「中证红利」固定在第 3 位（其余保持温度升序）。
+export function orderRedIndices(indices: RedIndexValuation[]): RedIndexValuation[] {
+  const sorted = [...indices].sort(
+    (left, right) => (left.temperature ?? 101) - (right.temperature ?? 101)
+  );
+  const pinned = sorted.find((index) => index.code === PINNED_TAB_CODE);
+  if (!pinned) return sorted;
+  const rest = sorted.filter((index) => index.code !== PINNED_TAB_CODE);
+  rest.splice(Math.min(PINNED_TAB_INDEX, rest.length), 0, pinned);
+  return rest;
+}
+
 function useChartWidth() {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(720);
@@ -80,6 +96,13 @@ function yearTicks(points: { day: string }[]): { index: number; year: string }[]
   return ticks;
 }
 
+/** 窄图里年份标签会相互挤压：按可用宽度每 N 年显示一个标签（网格线仍逐年保留）。 */
+function yearLabelStep(count: number, left: number, right: number): number {
+  if (count < 2) return 1;
+  const gap = (right - left) / (count - 1);
+  return Math.max(1, Math.ceil(30 / Math.max(1, gap)));
+}
+
 export function RedIndexPanel({
   compact = false,
   initialCode,
@@ -104,11 +127,10 @@ export function RedIndexPanel({
   const [posterTemplate, setPosterTemplate] = useState<"auto" | RedPosterTemplateId>("auto");
   const [previewOpen, setPreviewOpen] = useState(false);
   const [initialized, setInitialized] = useState(false);
-  const [localOpen, setLocalOpen] = useState<string | null>(null);
+  const tabListRef = useRef<HTMLDivElement>(null);
   const controlledOpen = selectedCode !== undefined;
-  const activeSelected = compact
-    ? selected
-    : controlledOpen ? selectedCode ?? undefined : localOpen ?? selected;
+  const activeSelected = compact || !controlledOpen ? selected : selectedCode ?? undefined;
+  const ordered = useMemo(() => orderRedIndices(board?.indices ?? []), [board]);
 
   useEffect(() => {
     let active = true;
@@ -145,28 +167,37 @@ export function RedIndexPanel({
         board.indices.find((index) => index.code === "H30269")?.code ??
         board.indices[0].code;
     setSelected(next);
-    if (!compact) setLocalOpen(next);
     setInitialized(true);
     onSelectCode?.(next);
   }, [board, compact, controlledOpen, fundName, initialCode, initialized, onSelectCode, selected]);
 
   const selectIndex = (code: string) => {
+    setInitialized(true);
     if (compact) {
       setSelected(code);
-      setInitialized(true);
       onSelectCode?.(code);
       return;
     }
-    setInitialized(true);
     if (controlledOpen) {
-      const next = selectedCode === code ? null : code;
-      if (next) setSelected(next);
-      onSelectCode?.(next);
+      if (selectedCode === code) return;
+      setSelected(code);
+      onSelectCode?.(code);
       return;
     }
-    const next = localOpen === code ? null : code;
-    setLocalOpen(next);
-    if (next) setSelected(next);
+    if (selected === code) return;
+    setSelected(code);
+  };
+
+  const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, position: number) => {
+    let next: number | null = null;
+    if (event.key === "ArrowRight") next = (position + 1) % ordered.length;
+    else if (event.key === "ArrowLeft") next = (position - 1 + ordered.length) % ordered.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = ordered.length - 1;
+    if (next == null) return;
+    event.preventDefault();
+    selectIndex(ordered[next].code);
+    tabListRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
   };
 
   const refresh = async () => {
@@ -183,8 +214,10 @@ export function RedIndexPanel({
     }
   };
 
-  const current = board?.indices.find((index) => index.code === activeSelected) ?? board?.indices[0];
-  const openCode = controlledOpen ? selectedCode : localOpen;
+  const current =
+    ordered.find((index) => index.code === activeSelected) ??
+    ordered.find((index) => index.code === "H30269") ??
+    ordered[0];
 
   const exportPoster = async () => {
     if (!board || !board.indices.length || exporting) return;
@@ -296,49 +329,47 @@ export function RedIndexPanel({
       </div>
 
       {!compact && (
-        <div className="red-index-accordion" aria-label="四只红利指数温度列表">
-          {[...board.indices]
-            .sort((left, right) => (left.temperature ?? 101) - (right.temperature ?? 101))
-            .map((index, position) => {
-              const expanded = openCode === index.code;
-              const bodyId = `red-index-body-${index.code}`;
+        <>
+          <div
+            className="red-index-tabs"
+            role="tablist"
+            aria-label="红利指数温度"
+            ref={tabListRef}
+          >
+            {ordered.map((index, position) => {
+              const active = index.code === current.code;
               const width = Math.min(100, Math.max(0, index.temperature ?? 0));
               return (
-                <section
+                <button
                   key={index.code}
-                  className={`red-index-item tone-${temperatureTone(index.temperature)}${expanded ? " expanded" : ""}`}
+                  type="button"
+                  role="tab"
+                  id={`red-index-tab-${index.code}`}
+                  className={`red-index-tab tone-${temperatureTone(index.temperature)}`}
+                  aria-selected={active}
+                  aria-controls="red-index-tabpanel"
+                  tabIndex={active ? 0 : -1}
+                  onClick={() => selectIndex(index.code)}
+                  onKeyDown={(event) => handleTabKeyDown(event, position)}
                 >
-                  <button
-                    type="button"
-                    className="red-index-trigger"
-                    aria-expanded={expanded}
-                    aria-controls={expanded ? bodyId : undefined}
-                    onClick={() => selectIndex(index.code)}
-                  >
-                    <span className="red-index-ordinal">{String(position + 1).padStart(2, "0")}</span>
-                    <span className="red-index-accordion-name">
-                      <strong>{index.name}</strong>
-                      <em>{index.code}</em>
-                    </span>
-                    <span className="red-index-temperature-track" aria-hidden="true">
-                      <i style={{ width: `${width}%` }} />
-                    </span>
-                    <strong className="red-index-accordion-temperature">
-                      {index.temperature == null ? "—" : index.temperature.toFixed(1)}
-                      {index.temperature != null && <small>°</small>}
-                    </strong>
-                    <span className="red-index-accordion-label">{index.temperatureLabel}</span>
-                    <i className="red-index-accordion-chevron" aria-hidden="true" />
-                  </button>
-                  {expanded && (
-                    <div id={bodyId} className="red-index-accordion-body">
-                      <RedIndexAccordionDetail index={index} />
-                    </div>
-                  )}
-                </section>
+                  <span className="red-index-tab-ordinal">{String(position + 1).padStart(2, "0")}</span>
+                  <span className="red-index-tab-name">{index.name}</span>
+                  <em className="red-index-tab-code">{index.code}</em>
+                  <strong className="red-index-tab-temp">
+                    {index.temperature == null ? "—" : index.temperature.toFixed(1)}
+                    {index.temperature != null && <small>°</small>}
+                  </strong>
+                  <i className="red-index-tab-bar" aria-hidden="true">
+                    <b style={{ width: `${width}%` }} />
+                  </i>
+                </button>
               );
             })}
-        </div>
+          </div>
+          <div className="red-index-tabpanels">
+            <RedIndexTabDetail key={current.code} index={current} />
+          </div>
+        </>
       )}
 
       {compact && (
@@ -374,17 +405,60 @@ export function RedIndexPanel({
   );
 }
 
-function RedIndexAccordionDetail({ index }: { index: RedIndexValuation }) {
+function RedIndexTabDetail({ index }: { index: RedIndexValuation }) {
   const [trend, setTrend] = useState<"spread" | "rsi">("spread");
-  const [detailsOpen, setDetailsOpen] = useState(true);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const peTen = index.pePercentiles.tenYear;
   const spreadTen = index.spreadPercentiles.tenYear;
   const pricePosition = pricePositionWidth(index.pricePosition);
   const rsiPosition = pricePositionWidth(index.rsi);
   const pbText = index.pb == null ? "—" : index.pb.toFixed(2);
+  const temperaturePosition = pricePositionWidth(index.temperature);
+  const tone = temperatureTone(index.temperature);
 
   return (
-    <div className="red-index-accordion-content">
+    <div
+      className={`red-index-tabpanel tone-${tone}`}
+      role="tabpanel"
+      id="red-index-tabpanel"
+      aria-labelledby={`red-index-tab-${index.code}`}
+    >
+      <div className="red-index-summary">
+        <div className="red-index-summary-main">
+          <div className="red-index-summary-title">
+            <strong>{index.name}</strong>
+            <span className="code">{index.code}</span>
+            <em>
+              截至 {formatDay(index.asOf)} · 温度覆盖 {Math.round(index.temperatureCoverage * 100)}%
+            </em>
+          </div>
+          <div className="red-index-gauge" aria-hidden="true">
+            <div className="red-index-gauge-track">
+              <span className="seg low" />
+              <span className="seg cool" />
+              <span className="seg neutral" />
+              <span className="seg warm" />
+              <span className="seg high" />
+              <i style={{ left: `${temperaturePosition}%` }} />
+            </div>
+            <div className="red-index-gauge-labels">
+              <span style={{ left: "10%" }}>低估 0–20</span>
+              <span style={{ left: "30%" }}>偏低 20–40</span>
+              <span style={{ left: "50%" }}>中性 40–60</span>
+              <span style={{ left: "70%" }}>偏高 60–80</span>
+              <span style={{ left: "90%" }}>高估 80–100</span>
+            </div>
+          </div>
+        </div>
+        <div className="red-index-summary-temp">
+          <strong>
+            {index.temperature == null ? "—" : index.temperature.toFixed(1)}
+            {index.temperature != null && <small>°</small>}
+          </strong>
+          <span className="label">{index.temperatureLabel}</span>
+        </div>
+      </div>
+
       <div className="red-index-evidence-grid">
         <div className={`red-index-evidence tone-${temperatureTone(peTen)}`}>
           <div className="red-index-evidence-label">
@@ -452,65 +526,67 @@ function RedIndexAccordionDetail({ index }: { index: RedIndexValuation }) {
         </div>
       </div>
 
-      <div className="red-index-price-band">
-        <div className="red-index-band-head">
-          <span>
-            52 周位置
-            {index.close != null && (
-              <>
-                {" · "}点位 <b>{index.close.toFixed(2)}</b>
-                <em className={
-                  index.changePct != null && index.changePct > 0 ? "up"
-                    : index.changePct != null && index.changePct < 0 ? "down" : ""
-                }>{formatPercent(index.changePct)}</em>
-              </>
-            )}
-          </span>
-          <strong>{index.pricePosition == null ? "—" : `${index.pricePosition.toFixed(0)}%`}</strong>
-        </div>
-        <div className="red-index-band-track" aria-hidden="true">
-          <span className={`tone-${temperatureTone(index.temperature)}`} style={{ left: `${pricePosition}%` }} />
-        </div>
-        <div className="red-index-band-labels">
-          <span>低 {index.low52w == null ? "—" : index.low52w.toFixed(2)}</span>
-          <span>高 {index.high52w == null ? "—" : index.high52w.toFixed(2)}</span>
-        </div>
-        <div className="red-index-band-stats">
-          <span>
-            52 周涨幅
-            <b className={
-              index.return52w != null && index.return52w > 0 ? "up"
-                : index.return52w != null && index.return52w < 0 ? "down" : ""
-            }>{formatPercent(index.return52w)}</b>
-          </span>
-          <span>距 52 周高点 <b>{formatPercent(index.drawdown52w)}</b></span>
-          <span>年线偏离 <b>{formatPercent(index.ma250Deviation)}</b></span>
-        </div>
-        <p className="red-index-band-help">位置越高越接近一年高位；涨幅、回撤与年线偏离辅助判断趋势。</p>
-      </div>
-
-      <div className="red-index-trend-card">
-        <div className="red-index-trend-head">
-          <div className="red-index-trend-tabs" role="tablist" aria-label="红利指数走势">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={trend === "spread"}
-              className={trend === "spread" ? "active" : ""}
-              onClick={() => setTrend("spread")}
-            >股债利差</button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={trend === "rsi"}
-              className={trend === "rsi" ? "active" : ""}
-              onClick={() => setTrend("rsi")}
-            >周线 RSI</button>
+      <div className="red-index-detail-columns">
+        <div className="red-index-price-band">
+          <div className="red-index-band-head">
+            <span>
+              52 周位置
+              {index.close != null && (
+                <>
+                  {" · "}点位 <b>{index.close.toFixed(2)}</b>
+                  <em className={
+                    index.changePct != null && index.changePct > 0 ? "up"
+                      : index.changePct != null && index.changePct < 0 ? "down" : ""
+                  }>{formatPercent(index.changePct)}</em>
+                </>
+              )}
+            </span>
+            <strong>{index.pricePosition == null ? "—" : `${index.pricePosition.toFixed(0)}%`}</strong>
           </div>
-          <span className="red-index-trend-hint">移动鼠标查看任意时点数值</span>
+          <div className="red-index-band-track" aria-hidden="true">
+            <span className={`tone-${temperatureTone(index.temperature)}`} style={{ left: `${pricePosition}%` }} />
+          </div>
+          <div className="red-index-band-labels">
+            <span>低 {index.low52w == null ? "—" : index.low52w.toFixed(2)}</span>
+            <span>高 {index.high52w == null ? "—" : index.high52w.toFixed(2)}</span>
+          </div>
+          <div className="red-index-band-stats">
+            <span>
+              52 周涨幅
+              <b className={
+                index.return52w != null && index.return52w > 0 ? "up"
+                  : index.return52w != null && index.return52w < 0 ? "down" : ""
+              }>{formatPercent(index.return52w)}</b>
+            </span>
+            <span>距 52 周高点 <b>{formatPercent(index.drawdown52w)}</b></span>
+            <span>年线偏离 <b>{formatPercent(index.ma250Deviation)}</b></span>
+          </div>
+          <p className="red-index-band-help">位置越高越接近一年高位；涨幅、回撤与年线偏离辅助判断趋势。</p>
         </div>
-        <div role="tabpanel" className="red-index-trend-panel">
-          {trend === "spread" ? <SpreadTrend index={index} embedded /> : <RsiTrend index={index} embedded />}
+
+        <div className="red-index-trend-card">
+          <div className="red-index-trend-head">
+            <div className="red-index-trend-tabs" role="tablist" aria-label="红利指数走势">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={trend === "spread"}
+                className={trend === "spread" ? "active" : ""}
+                onClick={() => setTrend("spread")}
+              >股债利差</button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={trend === "rsi"}
+                className={trend === "rsi" ? "active" : ""}
+                onClick={() => setTrend("rsi")}
+              >周线 RSI</button>
+            </div>
+            <span className="red-index-trend-hint">移动鼠标查看任意时点数值</span>
+          </div>
+          <div role="tabpanel" className="red-index-trend-panel">
+            {trend === "spread" ? <SpreadTrend index={index} embedded /> : <RsiTrend index={index} embedded />}
+          </div>
         </div>
       </div>
 
@@ -815,11 +891,11 @@ function RsiTrend({
   if (points.length < 2) {
     return <div className="red-index-chart-empty">周线 RSI 历史暂未取得</div>;
   }
-  const height = 164;
+  const height = embedded ? 132 : 164;
   const left = 32;
   const right = width - 8;
   const top = 10;
-  const bottom = 132;
+  const bottom = height - 32;
   const x = (position: number) =>
     left + (position / (points.length - 1)) * (right - left);
   const y = (value: number) =>
@@ -831,6 +907,7 @@ function RsiTrend({
   const pointByDay = new Map(points.map((point, position) => [point.day, position]));
   const signals = index.rsiSignals ?? [];
   const ticks = yearTicks(points);
+  const labelStep = yearLabelStep(ticks.length, left, right);
   const hoverPoint = hoverIndex == null ? null : points[hoverIndex];
   const handlePointer = (event: ReactPointerEvent<HTMLDivElement>) => {
     setHoverIndex(chartIndexAt(event, left, right, points.length));
@@ -881,7 +958,7 @@ function RsiTrend({
               </text>
             </g>
           ))}
-          {ticks.map((tick) => {
+          {ticks.map((tick, tickPosition) => {
             const tickX = x(tick.index);
             return (
               <g key={tick.year}>
@@ -889,14 +966,16 @@ function RsiTrend({
                   <line x1={tickX} y1={top} x2={tickX} y2={bottom} className="red-index-chart-grid" />
                 )}
                 <line x1={tickX} y1={bottom} x2={tickX} y2={bottom + 4} className="red-index-chart-tick" />
-                <text
-                  x={tickX}
-                  y={bottom + 18}
-                  textAnchor={tick.index === 0 ? "start" : "middle"}
-                  className="red-index-chart-label"
-                >
-                  {tick.year}
-                </text>
+                {tickPosition % labelStep === 0 && (
+                  <text
+                    x={tickX}
+                    y={bottom + 18}
+                    textAnchor={tick.index === 0 ? "start" : "middle"}
+                    className="red-index-chart-label"
+                  >
+                    {tick.year}
+                  </text>
+                )}
               </g>
             );
           })}
@@ -1014,11 +1093,11 @@ function SpreadTrend({
   if (data.length < 2) {
     return <div className="red-index-chart-empty">股债利差历史暂未取得</div>;
   }
-  const height = 164;
+  const height = embedded ? 132 : 164;
   const left = 40;
   const right = width - 8;
   const top = 10;
-  const bottom = 132;
+  const bottom = height - 32;
   const min = Math.min(...data.map((point) => point.spread));
   const max = Math.max(...data.map((point) => point.spread));
   const span = Math.max(0.01, max - min);
@@ -1029,6 +1108,7 @@ function SpreadTrend({
     .join(" ");
   const current = data[data.length - 1];
   const ticks = yearTicks(data);
+  const labelStep = yearLabelStep(ticks.length, left, right);
   const yTicks = [max, (max + min) / 2, min];
   const hoverPoint = hoverIndex == null ? null : data[hoverIndex];
   const handlePointer = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1069,7 +1149,7 @@ function SpreadTrend({
               </text>
             </g>
           ))}
-          {ticks.map((tick) => {
+          {ticks.map((tick, tickPosition) => {
             const tickX = x(tick.index);
             return (
               <g key={tick.year}>
@@ -1077,14 +1157,16 @@ function SpreadTrend({
                   <line x1={tickX} y1={top} x2={tickX} y2={bottom} className="red-index-chart-grid" />
                 )}
                 <line x1={tickX} y1={bottom} x2={tickX} y2={bottom + 4} className="red-index-chart-tick" />
-                <text
-                  x={tickX}
-                  y={bottom + 18}
-                  textAnchor={tick.index === 0 ? "start" : "middle"}
-                  className="red-index-chart-label"
-                >
-                  {tick.year}
-                </text>
+                {tickPosition % labelStep === 0 && (
+                  <text
+                    x={tickX}
+                    y={bottom + 18}
+                    textAnchor={tick.index === 0 ? "start" : "middle"}
+                    className="red-index-chart-label"
+                  >
+                    {tick.year}
+                  </text>
+                )}
               </g>
             );
           })}
