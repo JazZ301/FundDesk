@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, type IndexHistorySeries, type IndexQuote, type IndexTrend, type MarketCenter as MarketCenterData } from "./api";
+import { api, type IndexHistorySeries, type IndexQuote, type IndexTrend, type MarketCenter as MarketCenterData, type NationalTeam as NationalTeamData } from "./api";
 import MarketCenter from "./MarketCenter";
 
 vi.mock("./chart", () => ({
@@ -19,6 +19,18 @@ vi.mock("./chart", () => ({
       data-baseline={props.baseline === undefined ? "" : String(props.baseline)}
       data-value-label={props.valueLabel ?? ""}
       data-last-value={props.values.at(-1) === undefined ? "" : String(props.values.at(-1))}
+    />
+  ),
+  SignedBarChart: (props: {
+    labels: string[];
+    values: number[];
+    tips?: (string | undefined)[];
+  }) => (
+    <div
+      data-testid="signed-bar-chart"
+      data-count={props.values.length}
+      data-last-value={props.values.at(-1) === undefined ? "" : String(props.values.at(-1))}
+      data-last-tip={props.tips?.at(-1) ?? ""}
     />
   )
 }));
@@ -352,5 +364,254 @@ describe("desktop MarketCenter overview (大盘资金)", () => {
     );
     expect(screen.getByTestId("trend-chart")).toHaveAttribute("data-last-value", "216.05");
     expect(screen.getByText(/资金流：上游超时/)).toBeInTheDocument();
+  });
+});
+
+function nationalTeamData(): NationalTeamData {
+  return {
+    asOf: "2026-12-25",
+    complete: false,
+    pending: false,
+    updatedAt: "2026-12-27 17:20:00",
+    sampleCount: 23,
+    coveredCount: 15,
+    latest: { day: "2026-12-25", netInflow: 9_149_026_540, fundCount: 15, complete: false },
+    fiveDay: 56_257_514_890,
+    twentyDay: 132_494_913_520,
+    sixtyDay: 632_583_974_110,
+    trend: [
+      { day: "2026-12-24", netInflow: 8_086_000_000, fundCount: 15, complete: false },
+      { day: "2026-12-25", netInflow: 9_149_026_540, fundCount: 15, complete: false }
+    ],
+    funds: [
+      {
+        code: "510300",
+        name: "华泰柏瑞沪深300ETF",
+        index: "沪深300",
+        exchange: "sh",
+        shares: 6_814_668.77,
+        shareDelta: 34_380,
+        nav: 3.9802,
+        netInflow: 1_368_392_760,
+        fiveDay: 3_000_000_000,
+        twentyDay: 5_000_000_000,
+        firstDay: "2026-09-28"
+      },
+      {
+        code: "159919",
+        name: "嘉实沪深300ETF",
+        index: "沪深300",
+        exchange: "sz",
+        shares: 2_125_101.66,
+        shareDelta: null,
+        nav: 4.154,
+        netInflow: null,
+        fiveDay: null,
+        twentyDay: null,
+        firstDay: "2026-12-25"
+      }
+    ],
+    sources: ["上海证券交易所 ETF 份额（日度）", "深圳证券交易所 基金列表（最新份额）", "天天基金 历史单位净值"],
+    notes: [
+      "估算口径：样本 ETF 当日份额变动（万份）× 10,000 × 当日单位净值，合计为净申购估算金额；不代表国家队实际买卖金额。"
+    ],
+    errors: []
+  };
+}
+
+describe("desktop MarketCenter national team (国家队)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("shows estimated net subscription, trend chart and sample table on the 国家队 tab", async () => {
+    const marketSpy = vi.spyOn(api, "marketCenter").mockResolvedValue({ errors: [] });
+    const teamSpy = vi.spyOn(api, "nationalTeam").mockResolvedValue(nationalTeamData());
+    renderOverview();
+    await waitFor(() => expect(marketSpy).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("button", { name: "国家队" }));
+
+    expect(await screen.findByText("+91.49")).toBeInTheDocument();
+    expect(screen.getByText("估算值")).toBeInTheDocument();
+    expect(screen.getByText("+562.58")).toBeInTheDocument();
+    expect(screen.getByText(/当日参与汇总 15\/23 只样本/)).toBeInTheDocument();
+    const chart = screen.getByTestId("signed-bar-chart");
+    expect(chart).toHaveAttribute("data-count", "2");
+    expect(chart).toHaveAttribute("data-last-value", "91.4902654");
+    expect(chart).toHaveAttribute("data-last-tip", "样本 15/23 · 未满样本");
+    expect(screen.getByText("华泰柏瑞沪深300ETF")).toBeInTheDocument();
+    expect(screen.getByText("+13.68")).toBeInTheDocument();
+    expect(screen.getByText("嘉实沪深300ETF")).toBeInTheDocument();
+    expect(screen.getByText(/不代表国家队实际买卖金额/)).toBeInTheDocument();
+    expect(teamSpy).toHaveBeenCalledWith(false);
+    expect(marketSpy.mock.calls.some(([category]) => category === "national")).toBe(false);
+  });
+
+  it("forces a refresh from the panel button and keeps the last data on failure", async () => {
+    vi.spyOn(api, "marketCenter").mockResolvedValue({ errors: [] });
+    const teamSpy = vi.spyOn(api, "nationalTeam").mockResolvedValue(nationalTeamData());
+    renderOverview();
+    fireEvent.click(screen.getByRole("button", { name: "国家队" }));
+    await screen.findByText("+91.49");
+
+    fireEvent.click(screen.getByRole("button", { name: "⟳ 刷新" }));
+    await waitFor(() => expect(teamSpy).toHaveBeenLastCalledWith(true));
+
+    teamSpy.mockRejectedValueOnce(new Error("上游超时"));
+    fireEvent.click(screen.getByRole("button", { name: "⟳ 刷新" }));
+    await waitFor(() => expect(screen.getByText(/刷新失败 · 显示上次数据/)).toBeInTheDocument());
+    expect(screen.getByText("+91.49")).toBeInTheDocument();
+  });
+});
+
+describe("desktop MarketCenter treemap (大盘云图)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("embeds the 52etf treemap in an iframe without requesting market_center", async () => {
+    const marketSpy = vi.spyOn(api, "marketCenter").mockResolvedValue({ errors: [] });
+    renderOverview();
+    await waitFor(() => expect(marketSpy).toHaveBeenCalled());
+    const callsBefore = marketSpy.mock.calls.length;
+
+    fireEvent.click(screen.getByRole("button", { name: "大盘云图" }));
+
+    const frame = screen.getByTitle("大盘云图 · 52etf.site");
+    expect(frame.tagName).toBe("IFRAME");
+    expect(frame).toHaveAttribute("src", "https://52etf.site/");
+    expect(frame).toHaveAttribute("allowfullscreen");
+    expect(screen.getByText(/数据来自 52etf\.site（爱盯盘）/)).toBeInTheDocument();
+    expect(screen.getByText(/延迟行情/)).toBeInTheDocument();
+    expect(marketSpy.mock.calls.length).toBe(callsBefore);
+    expect(marketSpy.mock.calls.some(([category]) => category === "treemap")).toBe(false);
+  });
+
+  it("hides the loading hint after load and reloads the iframe from the panel button", async () => {
+    vi.spyOn(api, "marketCenter").mockResolvedValue({ errors: [] });
+    renderOverview();
+    fireEvent.click(screen.getByRole("button", { name: "大盘云图" }));
+    const frame = screen.getByTitle("大盘云图 · 52etf.site");
+    expect(screen.getByText("正在加载大盘云图…")).toBeInTheDocument();
+
+    fireEvent.load(frame);
+    await waitFor(() =>
+      expect(screen.queryByText("正在加载大盘云图…")).not.toBeInTheDocument()
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "⟳ 重新加载" }));
+    const reloaded = screen.getByTitle("大盘云图 · 52etf.site");
+    expect(reloaded).not.toBe(frame);
+    expect(screen.getByText("正在加载大盘云图…")).toBeInTheDocument();
+
+    fireEvent.load(reloaded);
+    await waitFor(() =>
+      expect(screen.queryByText("正在加载大盘云图…")).not.toBeInTheDocument()
+    );
+  });
+
+  it("reloads the iframe from the topbar refresh button while on the treemap tab", async () => {
+    vi.spyOn(api, "marketCenter").mockResolvedValue({ errors: [] });
+    const refresh = vi.fn(async () => {});
+    render(
+      <main className="main">
+        <MarketCenter
+          indexStrip={<div />}
+          quotes={[]}
+          selectedIndex={null}
+          onSelect={vi.fn()}
+          onBack={vi.fn()}
+          backLabel="返回行情分类"
+          onRefreshIndices={refresh}
+          indicesRefreshing={false}
+          refreshSeconds={60}
+        />
+      </main>
+    );
+    fireEvent.click(screen.getByRole("button", { name: "大盘云图" }));
+    const frame = screen.getByTitle("大盘云图 · 52etf.site");
+
+    fireEvent.click(screen.getByRole("button", { name: "刷新本页" }));
+    expect(screen.getByTitle("大盘云图 · 52etf.site")).not.toBe(frame);
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it("opens 52etf.site in a new browser window from the panel button", async () => {
+    vi.spyOn(api, "marketCenter").mockResolvedValue({ errors: [] });
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    renderOverview();
+    fireEvent.click(screen.getByRole("button", { name: "大盘云图" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "在新窗口打开 ↗" }));
+    await waitFor(() =>
+      expect(openSpy).toHaveBeenCalledWith("https://52etf.site/", "_blank", "noopener,noreferrer")
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows a slow-load fallback with an external link after 12 seconds", async () => {
+    vi.spyOn(api, "marketCenter").mockResolvedValue({ errors: [] });
+    renderOverview();
+    await waitFor(() => expect(api.marketCenter).toHaveBeenCalled());
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "大盘云图" }));
+      expect(screen.queryByText(/加载较慢或站点暂不可用/)).not.toBeInTheDocument();
+      act(() => {
+        vi.advanceTimersByTime(12000);
+      });
+      expect(screen.getByText(/加载较慢或站点暂不可用/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "在新窗口打开" })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives the treemap the height of the index strip and restores it on other tabs", async () => {
+    vi.spyOn(api, "marketCenter").mockResolvedValue({ errors: [] });
+    render(
+      <main className="main">
+        <MarketCenter
+          indexStrip={<div data-testid="index-strip" />}
+          quotes={[]}
+          selectedIndex={null}
+          onSelect={vi.fn()}
+          onBack={vi.fn()}
+          backLabel="返回行情分类"
+          onRefreshIndices={vi.fn(async () => {})}
+          indicesRefreshing={false}
+          refreshSeconds={60}
+        />
+      </main>
+    );
+    expect(screen.getByTestId("index-strip")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "大盘云图" }));
+    expect(screen.queryByTestId("index-strip")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "行业板块" }));
+    expect(screen.getByTestId("index-strip")).toBeInTheDocument();
+  });
+
+  it("renders the embedded page at a 1200px logical width scaled to fit the panel", async () => {
+    vi.spyOn(api, "marketCenter").mockResolvedValue({ errors: [] });
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get: () => 900
+    });
+    try {
+      renderOverview();
+      fireEvent.click(screen.getByRole("button", { name: "大盘云图" }));
+      const frame = screen.getByTitle("大盘云图 · 52etf.site");
+      expect(frame.style.transform).toBe("scale(0.75)");
+      expect(parseFloat(frame.style.width)).toBeCloseTo(133.33, 1);
+      expect(parseFloat(frame.style.height)).toBeCloseTo(133.33, 1);
+    } finally {
+      if (original) Object.defineProperty(HTMLElement.prototype, "clientWidth", original);
+      else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+    }
   });
 });

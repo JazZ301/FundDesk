@@ -1,5 +1,6 @@
 import { useVisibleRefresh } from "./useVisibleRefresh";
 import { ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   api,
   formatDataTime,
@@ -9,6 +10,7 @@ import {
   formatPercent,
   formatSigned,
   indexTitle,
+  isNative,
   IndexHistorySeries,
   IndexQuote,
   IndexTrend,
@@ -16,13 +18,16 @@ import {
   swiftDate
 } from "./api";
 import { IndexHistoryChart, IndexSessionChart, TrendChart } from "./chart";
+import NationalTeamPanel from "./NationalTeamPanel";
 
-type Category = "overview" | "industry" | "style" | "concept" | "region";
+type Category = "overview" | "national" | "treemap" | "industry" | "style" | "concept" | "region";
 type Period = "today" | "five" | "ten";
 type FlowKind = "main" | "huge" | "large" | "medium" | "small";
 
-const CATEGORIES: { id: Category; label: string; api: string }[] = [
+const CATEGORIES: { id: Category; label: string; api?: string }[] = [
   { id: "overview", label: "大盘资金", api: "overview" },
+  { id: "national", label: "国家队" },
+  { id: "treemap", label: "大盘云图" },
   { id: "industry", label: "行业板块", api: "industry" },
   { id: "style", label: "风格板块", api: "style" },
   { id: "concept", label: "概念板块", api: "concept" },
@@ -254,6 +259,101 @@ function IndexDetail({
   );
 }
 
+const TREEMAP_URL = "https://52etf.site/";
+const TREEMAP_SLOW_MS = 12000;
+// 52etf.site 顶部指数条在窄于约 1100px 时会互相重叠，内嵌时按 1200px 虚拟宽度渲染再等比缩放。
+const TREEMAP_DESKTOP_WIDTH = 1200;
+
+function TreemapPanel({ reloadSignal, onReload }: { reloadSignal: number; onReload: () => void }) {
+  const [loading, setLoading] = useState(true);
+  const [slow, setSlow] = useState(false);
+  const [openError, setOpenError] = useState("");
+  const [wrapWidth, setWrapWidth] = useState(0);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setLoading(true);
+    setSlow(false);
+    const timer = window.setTimeout(() => setSlow(true), TREEMAP_SLOW_MS);
+    return () => window.clearTimeout(timer);
+  }, [reloadSignal]);
+
+  useLayoutEffect(() => {
+    const node = wrapRef.current;
+    if (!node) return;
+    const measure = () => setWrapWidth(node.clientWidth);
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  const scale = wrapWidth > 0 && wrapWidth < TREEMAP_DESKTOP_WIDTH
+    ? wrapWidth / TREEMAP_DESKTOP_WIDTH
+    : 1;
+
+  const openInBrowser = async () => {
+    try {
+      if (isNative) await openUrl(TREEMAP_URL);
+      else window.open(TREEMAP_URL, "_blank", "noopener,noreferrer");
+      setOpenError("");
+    } catch {
+      setOpenError("未能打开系统浏览器，请手动访问 52etf.site。");
+    }
+  };
+
+  return (
+    <section className="panel treemap-panel" aria-label="大盘云图">
+      <div className="section-head treemap-head">
+        <div>
+          <h3>大盘云图 · A 股热力图</h3>
+          <p className="hint">数据来自 52etf.site（爱盯盘）· 延迟行情 · 页面内约 8 秒自动刷新</p>
+        </div>
+        <div className="section-actions">
+          <button className="ghost small" onClick={onReload}>⟳ 重新加载</button>
+          <button className="ghost small" onClick={() => void openInBrowser()}>在新窗口打开 ↗</button>
+        </div>
+      </div>
+      {openError && <p className="treemap-error" role="alert">{openError}</p>}
+      <div className="treemap-frame-wrap" ref={wrapRef}>
+        <iframe
+          key={reloadSignal}
+          className="treemap-frame"
+          src={TREEMAP_URL}
+          title="大盘云图 · 52etf.site"
+          allow="fullscreen"
+          allowFullScreen
+          style={scale < 1 ? {
+            width: `${100 / scale}%`,
+            height: `${100 / scale}%`,
+            transform: `scale(${scale})`,
+            transformOrigin: "0 0"
+          } : undefined}
+          onLoad={() => {
+            setLoading(false);
+            setSlow(false);
+          }}
+        />
+        {loading && (
+          <div className="treemap-overlay" role="status">
+            <span>正在加载大盘云图…</span>
+            {slow && (
+              <span className="treemap-slow">
+                加载较慢或站点暂不可用，
+                <button className="treemap-link" onClick={() => void openInBrowser()}>在新窗口打开</button>
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
 export default function MarketCenter({
   indexStrip, quotes, selectedIndex, onSelect, onBack, backLabel, onRefreshIndices,
   indicesRefreshing, refreshSeconds
@@ -283,14 +383,17 @@ export default function MarketCenter({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [refreshTick, setRefreshTick] = useState(0);
+  const [treemapReload, setTreemapReload] = useState(0);
   useVisibleRefresh(refreshSeconds, () => {
     if (!focusIndex && !loading) setRefreshTick((value) => value + 1);
   });
 
   useEffect(() => {
     const item = CATEGORIES.find((entry) => entry.id === category);
-    if (!item || focusIndex) {
+    if (!item?.api || focusIndex) {
+      // 「国家队」由 NationalTeamPanel 自行加载，「大盘云图」是内嵌的第三方页面，都不请求 market_center。
       setLoading(false);
+      setError("");
       return;
     }
     let cancelled = false;
@@ -402,13 +505,14 @@ export default function MarketCenter({
         <div className="topbar-actions">
           <button className="ghost" onClick={() => {
             setRefreshTick((value) => value + 1);
+            if (category === "treemap") setTreemapReload((value) => value + 1);
             void onRefreshIndices();
           }} disabled={loading || indicesRefreshing}>
             {loading || indicesRefreshing ? "刷新中…" : "刷新本页"}
           </button>
         </div>
       </header>
-      {indexStrip}
+      {!(category === "treemap" && !focusIndex) && indexStrip}
       <div className="tabs page-tabs" aria-label="行情分类">
         {CATEGORIES.map((item) => (
           <button key={item.id} className={category === item.id ? "active" : ""}
@@ -438,6 +542,13 @@ export default function MarketCenter({
           refreshSeconds={refreshSeconds}
           onRefreshQuote={onRefreshIndices}
           refreshingQuote={indicesRefreshing}
+        />
+      ) : category === "national" ? (
+        <NationalTeamPanel refreshKey={refreshTick} />
+      ) : category === "treemap" ? (
+        <TreemapPanel
+          reloadSignal={treemapReload}
+          onReload={() => setTreemapReload((value) => value + 1)}
         />
       ) : (
         <>

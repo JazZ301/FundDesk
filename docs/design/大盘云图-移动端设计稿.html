@@ -1,0 +1,1175 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FundDesk 大盘云图 · 移动端设计稿</title>
+  <style>
+    :root {
+      --ink: #13213b;
+      --ink-2: #26344f;
+      --muted: #66758f;
+      --faint: #8b97ad;
+      --line: #dfe6f2;
+      --line-soft: #eef2f8;
+      --paper: #f3f5fb;
+      --white: #ffffff;
+      --brand: #3d63d6;
+      --brand-deep: #2c4fc0;
+      --brand-soft: #edf2ff;
+      --up: #c23b54;
+      --down: #0c7c6a;
+      --amber: #b96a13;
+      --amber-soft: #fff5e5;
+      --phone-shadow: 0 26px 70px rgba(35, 55, 100, .14), 0 2px 8px rgba(35, 55, 100, .08);
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-width: 2644px;
+      background:
+        radial-gradient(circle at 7% 4%, rgba(61, 99, 214, .12), transparent 24%),
+        radial-gradient(circle at 91% 96%, rgba(31, 157, 184, .09), transparent 25%),
+        #edf1f8;
+      color: var(--ink);
+      font-family: "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .sheet { width: 2644px; padding: 58px 64px 56px; }
+
+    .sheet-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 40px;
+      padding: 0 8px 36px;
+    }
+
+    .eyebrow {
+      margin: 0 0 14px;
+      color: var(--brand);
+      font-size: 13px;
+      font-weight: 760;
+      letter-spacing: .16em;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 52px;
+      line-height: 1.06;
+      letter-spacing: -.035em;
+    }
+
+    .subtitle {
+      max-width: 1120px;
+      margin: 18px 0 0;
+      color: var(--muted);
+      font-size: 17px;
+      line-height: 1.6;
+    }
+
+    .principles {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 8px;
+      max-width: 660px;
+      padding-bottom: 6px;
+    }
+
+    .principle {
+      padding: 8px 14px;
+      border: 1px solid #d5dfef;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, .7);
+      color: var(--ink-2);
+      font-size: 13px;
+      font-weight: 680;
+      white-space: nowrap;
+    }
+
+    /* ===== 屏幕排布：4 竖屏(390) + 1 横屏(844) ===== */
+    .screens { display: flex; gap: 28px; align-items: flex-start; }
+    .screen-block { flex: none; width: 390px; min-width: 0; }
+    .screen-block.land { width: 844px; }
+
+    .caption {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      height: 62px;
+      padding: 0 6px 18px;
+    }
+
+    .caption b {
+      display: grid;
+      flex: 0 0 auto;
+      width: 34px;
+      height: 34px;
+      place-items: center;
+      border-radius: 11px;
+      background: var(--ink);
+      color: #fff;
+      font-size: 13px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .caption span { font-size: 17px; font-weight: 740; letter-spacing: -.01em; }
+
+    /* ===== 手机外框 ===== */
+    .phone {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      width: 390px;
+      height: 844px;
+      margin: 0 auto;
+      overflow: hidden;
+      border: 8px solid #101827;
+      border-radius: 49px;
+      background: var(--paper);
+      box-shadow: var(--phone-shadow);
+      font-size: 14px;
+    }
+
+    .phone::before {
+      content: "";
+      position: absolute;
+      z-index: 20;
+      top: 9px;
+      left: 50%;
+      width: 102px;
+      height: 28px;
+      border-radius: 18px;
+      background: #101827;
+      transform: translateX(-50%);
+    }
+
+    .phone.land { width: 844px; height: 390px; margin: 0; }
+
+    .phone.land::before {
+      display: none;
+    }
+
+    .land-bar {
+      display: flex;
+      flex: 0 0 44px;
+      align-items: center;
+      gap: 8px;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--line-soft);
+      background: var(--paper);
+    }
+    .land-bar .icon-btn { width: 30px; height: 30px; border-radius: 10px; }
+    .land-bar .icon-btn svg { width: 16px; height: 16px; }
+    .land-bar h2 { margin: 0; font-size: 17px; font-weight: 760; letter-spacing: -.02em; }
+    .land-bar .sub { color: var(--muted); font-size: 10px; }
+    .land-bar .spacer { flex: 1 1 auto; }
+
+    .phone.land .site { margin: 0 10px 10px; border-radius: 14px; overflow: hidden; }
+
+    .status {
+      position: relative;
+      z-index: 21;
+      display: flex;
+      flex: 0 0 48px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 25px 0;
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 760;
+    }
+
+    .status-icons { display: flex; align-items: center; gap: 5px; }
+    .signal { display: flex; align-items: flex-end; gap: 2px; height: 11px; }
+    .signal i { display: block; width: 3px; border-radius: 2px; background: currentColor; }
+    .signal i:nth-child(1) { height: 4px; }
+    .signal i:nth-child(2) { height: 6px; }
+    .signal i:nth-child(3) { height: 8px; }
+    .signal i:nth-child(4) { height: 10px; }
+    .battery { width: 22px; height: 10px; padding: 1px; border: 1.5px solid currentColor; border-radius: 3px; }
+    .battery::after { content: ""; display: block; width: 75%; height: 100%; border-radius: 1px; background: currentColor; }
+
+    /* ===== 顶栏 ===== */
+    .appbar {
+      display: flex;
+      flex: 0 0 auto;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      min-height: 62px;
+      padding: 4px 14px 12px;
+    }
+
+    .appbar h2 { margin: 0; font-size: 27px; line-height: 1.12; font-weight: 760; letter-spacing: -.03em; }
+    .appbar .sub { margin: 5px 0 0; color: var(--muted); font-size: 11.5px; }
+    .appbar-actions { display: flex; gap: 6px; padding-top: 4px; }
+
+    .appbar.compact { align-items: center; min-height: 58px; padding: 4px 14px 10px; }
+    .appbar.compact .title-row { display: flex; align-items: center; gap: 9px; min-width: 0; }
+    .appbar.compact h2 { font-size: 19px; letter-spacing: -.02em; }
+    .appbar.compact .sub { margin-top: 2px; font-size: 10.5px; }
+
+    .icon-btn {
+      display: grid;
+      flex: none;
+      width: 44px;
+      height: 44px;
+      place-items: center;
+      border: 1px solid var(--line);
+      border-radius: 13px;
+      background: var(--card, #fff);
+      color: var(--muted);
+    }
+    .icon-btn.primary {
+      border-color: transparent;
+      background: linear-gradient(145deg, #4d70e4, #29479f);
+      color: #fff;
+      box-shadow: 0 8px 18px rgba(41, 71, 159, .22);
+    }
+    .icon-btn.back { color: var(--ink); }
+    .icon-btn svg { width: 20px; height: 20px; }
+
+    .scroll { flex: 1 1 auto; min-height: 0; overflow: hidden; padding: 0 14px 12px; }
+    .stack { display: flex; flex-direction: column; gap: 9px; }
+
+    .card {
+      padding: 11px 14px;
+      border: 1px solid rgba(217, 225, 238, .95);
+      border-radius: 18px;
+      background: #fff;
+      box-shadow: 0 5px 16px rgba(43, 62, 101, .045);
+    }
+
+    .sec-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 0 2px; }
+    .sec-row b { font-size: 14px; font-weight: 720; letter-spacing: -.01em; }
+    .sec-row small { color: var(--faint); font-size: 10px; }
+
+    /* ===== 01 行情中心 ===== */
+    .idx-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .idx {
+      padding: 8px 10px 7px;
+      border: 1px solid rgba(217, 225, 238, .95);
+      border-radius: 15px;
+      background: #fff;
+      box-shadow: 0 4px 12px rgba(43, 62, 101, .04);
+    }
+    .idx .nm { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+    .idx .nm b { font-size: 11px; font-weight: 700; white-space: nowrap; }
+    .idx .nm small { color: var(--faint); font-size: 8.5px; }
+    .idx .val { margin-top: 3px; font-size: 19px; font-weight: 760; line-height: 1.05; letter-spacing: -.015em; font-variant-numeric: tabular-nums; }
+    .idx .chg { display: flex; justify-content: space-between; margin-top: 3px; font-size: 10px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .up { color: var(--up); }
+    .dn { color: var(--down); }
+
+    .sum-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }
+    .sum-head .lab { color: var(--muted); font-size: 10px; }
+    .sum-head .val { display: block; margin-top: 2px; font-size: 20px; font-weight: 760; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+    .sum-head .val em { margin-left: 3px; font-size: 10px; font-style: normal; font-weight: 600; color: var(--muted); }
+    .breadth { display: flex; gap: 9px; font-size: 10px; font-weight: 700; padding-bottom: 2px; }
+    .breadth span { color: var(--muted); font-weight: 600; }
+    .bbar { display: flex; height: 5px; margin-top: 7px; overflow: hidden; border-radius: 3px; background: #e8edf6; }
+    .bbar i { display: block; }
+    .bbar .u { background: var(--up); }
+    .bbar .f { background: #c5cede; }
+    .bbar .d { background: var(--down); }
+    .flows { display: flex; justify-content: space-between; margin-top: 8px; }
+    .flows div { display: flex; flex-direction: column; gap: 2px; font-size: 9px; color: var(--muted); }
+    .flows b { font-size: 10.5px; font-variant-numeric: tabular-nums; }
+
+    .team-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .team-row .t { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; }
+    .team-row .tag { padding: 2px 6px; border-radius: 999px; background: var(--brand-soft); color: var(--brand-deep); font-size: 8.5px; font-weight: 700; }
+    .team-row .n { font-size: 14px; font-weight: 760; font-variant-numeric: tabular-nums; }
+    .team-row .s { color: var(--muted); font-size: 9.5px; }
+
+    /* 新增：大盘云图入口卡 */
+    .entry-wrap {
+      position: relative;
+      padding: 12px;
+      margin: -2px -2px 0;
+      border: 1.5px dashed rgba(61, 99, 214, .55);
+      border-radius: 24px;
+      background: rgba(61, 99, 214, .045);
+    }
+    .entry-flag {
+      position: absolute;
+      top: -12px;
+      left: 16px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--brand);
+      color: #fff;
+      font-size: 9.5px;
+      font-weight: 720;
+      letter-spacing: .02em;
+    }
+    .treemap-entry {
+      display: grid;
+      grid-template-columns: 86px minmax(0, 1fr) 16px;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 12px 10px 10px;
+      border-radius: 18px;
+      background: #1c2029;
+      color: #eef1f7;
+      box-shadow: 0 12px 24px rgba(19, 25, 40, .24);
+    }
+    .mosaic {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr 1fr;
+      grid-template-rows: 1.15fr 1fr;
+      gap: 2px;
+      width: 86px;
+      height: 62px;
+      padding: 2px;
+      overflow: hidden;
+      border-radius: 10px;
+      background: #12151c;
+    }
+    .mosaic i { display: block; border-radius: 2px; }
+    .m-red { background: #8a3d4c; }
+    .m-red2 { background: #a34a5c; }
+    .m-green { background: #1f6f57; }
+    .m-green2 { background: #2c8e70; }
+    .m-gray { background: #454d5d; }
+    .entry-copy { min-width: 0; }
+    .entry-copy b { display: block; font-size: 15px; font-weight: 760; letter-spacing: .01em; }
+    .entry-copy .sub { margin-top: 3px; color: #b3bfd4; font-size: 10px; }
+    .entry-copy .desc { margin-top: 4px; color: #8592a9; font-size: 9px; }
+    .entry-go { color: #8592a9; font-size: 22px; font-weight: 300; text-align: center; }
+
+    .seg {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      padding: 3px;
+      border-radius: 14px;
+      background: #e8edf9;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      text-align: center;
+    }
+    .seg span { padding: 6px 0; }
+    .seg .on { border-radius: 11px; background: #fff; color: var(--brand-deep); font-weight: 720; box-shadow: 0 2px 6px rgba(43, 62, 101, .08); }
+
+    .sector-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line-soft); font-size: 11px; }
+    .sector-row:first-of-type { border-top: 0; }
+    .sector-row em { width: 14px; color: var(--faint); font-style: normal; font-size: 10px; }
+    .sector-row b { flex: 1 1 auto; font-weight: 650; }
+    .sector-row strong { font-size: 11px; font-variant-numeric: tabular-nums; }
+
+    .tabbar {
+      display: grid;
+      flex: 0 0 68px;
+      grid-template-columns: repeat(4, 1fr);
+      padding: 5px 8px 7px;
+      border-top: 1px solid var(--line-soft);
+      background: rgba(255, 255, 255, .88);
+    }
+    .tab { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; color: var(--faint); font-size: 10px; font-weight: 620; }
+    .tab svg { width: 21px; height: 21px; }
+    .tab.on { color: var(--brand); }
+
+    /* ===== 02 / 04 / 05 子页面 ===== */
+    .sub-page { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; padding: 0 14px 14px; }
+    .hint-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 3px 8px;
+      color: var(--muted);
+      font-size: 10.5px;
+    }
+    .hint-line b { color: var(--brand-deep); font-weight: 700; }
+
+    .stage {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: hidden;
+      border-radius: 18px;
+      background: #23272f;
+      box-shadow: 0 12px 26px rgba(19, 25, 40, .20);
+    }
+
+    /* ----- 站点（52etf）成像：横屏版（逻辑 1200 × 0.70）----- */
+    .site {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: #2a2e37;
+      color: #eef1f6;
+      font-family: "PingFang SC", "Microsoft YaHei", sans-serif;
+      overflow: hidden;
+    }
+    .site-head {
+      display: flex;
+      flex: 0 0 36px;
+      align-items: center;
+      gap: 10px;
+      padding: 0 10px 0 12px;
+      background: #343843;
+      border-bottom: 1px solid #4a4f5d;
+      white-space: nowrap;
+    }
+    .site-head .logo { font-size: 17px; font-weight: 700; letter-spacing: .02em; }
+    .site-head .fav { font-size: 7.5px; line-height: 1.15; color: #c4cde0; }
+    .site-head .fav b { display: block; color: #ff5a5a; font-size: 11px; letter-spacing: .03em; }
+    .site-head .idx { display: flex; flex-direction: column; align-items: center; gap: 1px; font-size: 7.5px; color: #c7cfdf; line-height: 1.1; }
+    .site-head .idx strong { font-size: 9.5px; font-weight: 650; }
+    .site-head .idx em { font-style: normal; }
+    .site-head .date { margin-left: auto; font-size: 9px; line-height: 1.25; text-align: right; color: #c7cfdf; }
+
+    .site-body { display: flex; flex: 1 1 auto; min-height: 0; }
+    .site-side {
+      display: flex;
+      flex: 0 0 106px;
+      flex-direction: column;
+      gap: 4px;
+      padding: 5px 5px 4px;
+      background: #2a2e37;
+    }
+    .mkt-switch { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; font-size: 8px; text-align: center; }
+    .mkt-switch span { padding: 3px 0; border-radius: 4px; color: #b9c2d5; }
+    .mkt-switch .on { background: #4a70d8; color: #fff; font-weight: 700; }
+    .side-list { display: flex; flex-direction: column; gap: 1px; }
+    .side-list span { display: flex; justify-content: space-between; padding: 2px 4px; border-radius: 3px; font-size: 8px; color: #dbe1ee; }
+    .side-list .on { background: #3c4f93; }
+    .side-list em { font-style: normal; }
+    .side-title { margin-top: 1px; padding: 2px 4px; border-radius: 3px; background: #333845; font-size: 7.5px; color: #aeb8cb; display: flex; justify-content: space-between; }
+    .side-view { display: grid; grid-template-columns: 18px 1fr 1fr; gap: 2px; align-items: center; font-size: 7.5px; color: #9ca7bb; }
+    .side-view span { padding: 2px 0; border-radius: 3px; text-align: center; }
+    .side-view .on { background: #3f62c8; color: #fff; }
+    .side-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; margin-top: 2px; font-size: 7px; color: #aeb8cb; text-align: center; }
+    .side-stats b { display: block; font-size: 11px; }
+    .side-amt { font-size: 7.5px; color: #aeb8cb; line-height: 1.5; padding: 0 3px; }
+    .side-amt b { color: #dbe1ee; font-size: 8.5px; }
+    .side-amt em { display: block; font-style: normal; color: #dbe1ee; }
+    .side-btn { margin-top: 2px; padding: 4px 0; border-radius: 4px; background: #4f7be8; color: #fff; font-size: 8px; font-weight: 700; text-align: center; }
+    .side-ad { text-align: center; color: #ff8a5a; font-size: 8px; padding-top: 1px; }
+
+    .site-map { display: grid; flex: 1 1 auto; grid-template-columns: 1.35fr 1.05fr .9fr .85fr .8fr; grid-template-rows: 1.15fr 1fr .9fr; gap: 2px; min-width: 0; padding: 2px; background: #1b1f27; }
+    .sector { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border-radius: 2px; background: #2c313b; }
+    .sector > .sh { display: flex; align-items: center; gap: 4px; padding: 2px 5px; background: #23272f; font-size: 8px; color: #d7deeb; white-space: nowrap; overflow: hidden; }
+    .sector > .sh em { font-style: normal; color: #98a3b7; font-size: 7px; }
+    .sector > .sb { display: flex; flex: 1 1 auto; min-height: 0; }
+    .tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-width: 0; overflow: hidden; color: #f1f4fa; font-size: 8px; line-height: 1.15; text-align: center; }
+    .tile b { font-weight: 600; white-space: nowrap; }
+    .tile em { font-style: normal; font-size: 7.5px; opacity: .92; white-space: nowrap; }
+    .tile.big { font-size: 12px; }
+    .tile.mid { font-size: 9.5px; }
+    .t-red { background: #7c3a44; }
+    .t-red2 { background: #93434f; }
+    .t-red3 { background: #a4525e; }
+    .t-green { background: #1d5e4b; }
+    .t-green2 { background: #27775d; }
+    .t-green3 { background: #32906e; }
+    .t-gray { background: #454d5d; }
+    .t-gray2 { background: #525b6d; }
+    .col { display: flex; flex: 1 1 auto; flex-direction: column; gap: 2px; min-width: 0; }
+    .col .tile { flex: 1 1 50%; }
+    .row { display: flex; flex: 1 1 auto; gap: 2px; min-width: 0; }
+    .row .tile { flex: 1 1 50%; }
+    .grow { flex: 1 1 auto; }
+
+    /* 局部摆位（与 52etf 宽版布局近似的示意） */
+    .s-bank { grid-column: 1 / 3; grid-row: 1 / 3; }
+    .s-elec { grid-column: 3 / 5; grid-row: 1 / 2; }
+    .s-med { grid-column: 5 / 6; grid-row: 1 / 2; }
+    .s-nonbank { grid-column: 3 / 4; grid-row: 2 / 3; }
+    .s-power { grid-column: 4 / 6; grid-row: 2 / 3; }
+    .s-food { grid-column: 1 / 2; grid-row: 3 / 4; }
+    .s-oil { grid-column: 2 / 3; grid-row: 3 / 4; }
+    .s-metal { grid-column: 3 / 4; grid-row: 3 / 4; }
+    .s-mech { grid-column: 4 / 5; grid-row: 3 / 4; }
+    .s-comp { grid-column: 5 / 6; grid-row: 3 / 4; }
+
+    /* ----- 竖屏全景：1200 逻辑宽 × 0.30 缩略 ----- */
+    .mini-site { position: absolute; inset: 0; display: flex; flex-direction: column; background: #262a33; color: #eef1f6; }
+    .mini-head { display: flex; flex: 0 0 17px; align-items: center; gap: 6px; padding: 0 6px; background: #343843; color: #c7cfdf; font-size: 6.5px; white-space: nowrap; overflow: hidden; }
+    .mini-head b { color: #fff; font-size: 8.5px; letter-spacing: .02em; }
+    .mini-head em { color: #ff5a5a; font-style: normal; font-weight: 700; font-size: 7px; }
+    .mini-body { display: flex; flex: 1 1 auto; min-height: 0; }
+    .mini-side { display: flex; flex: 0 0 44px; flex-direction: column; gap: 2px; padding: 4px 3px; font-size: 6px; color: #aeb8cb; }
+    .mini-side .mkt-switch { font-size: 6px; gap: 1px; }
+    .mini-side .mkt-switch span { padding: 1px 0; border-radius: 2px; }
+    .mini-side .side-list span { padding: 1px 2px; font-size: 6px; border-radius: 2px; }
+    .mini-side .bar { height: 4px; margin-top: 2px; border-radius: 2px; background: #4a70d8; }
+    .mini-side .bar.g { background: #2f7b60; }
+    .mini-map { display: grid; flex: 1 1 auto; grid-template-columns: 1.35fr 1.05fr .9fr .85fr .8fr; grid-template-rows: 1.15fr 1fr .9fr; gap: 1.5px; padding: 1.5px; background: #171b22; min-width: 0; }
+    .mini-tile { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; min-width: 0; overflow: hidden; border-radius: 1px; color: #f0f3f9; font-size: 9px; line-height: 1.1; text-align: center; }
+    .mini-tile b { font-weight: 600; white-space: nowrap; }
+    .mini-tile em { font-style: normal; font-size: 8px; opacity: .92; white-space: nowrap; }
+    .mini-tile.title { justify-content: flex-start; padding-top: 2px; font-size: 7px; color: #edf1f8; }
+    .mini-tile.xl { font-size: 12px; }
+    .mini-tile.lg { font-size: 10.5px; }
+
+    .rotate-bar {
+      position: absolute;
+      right: 10px;
+      bottom: 10px;
+      left: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 9px 9px 13px;
+      border-radius: 15px;
+      background: rgba(13, 17, 25, .82);
+      color: #e8edf6;
+      backdrop-filter: blur(8px);
+      box-shadow: 0 10px 22px rgba(0, 0, 0, .3);
+    }
+    .rotate-bar .t b { display: block; font-size: 11.5px; font-weight: 700; }
+    .rotate-bar .t span { display: block; margin-top: 2px; color: #9fabc0; font-size: 9px; }
+    .rotate-btn {
+      display: inline-flex;
+      flex: none;
+      align-items: center;
+      gap: 5px;
+      padding: 8px 12px;
+      border-radius: 11px;
+      background: #4f7be8;
+      color: #fff;
+      font-size: 11px;
+      font-weight: 720;
+      white-space: nowrap;
+    }
+    .rotate-btn svg { width: 14px; height: 14px; }
+
+    .src-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 3px 0; color: var(--muted); font-size: 10px; }
+    .src-line b { color: var(--brand-deep); font-weight: 700; white-space: nowrap; }
+    .src-chips { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 8px; }
+    .src-chips span { padding: 4px 8px; border: 1px solid #dbe3f0; border-radius: 999px; background: #fff; color: var(--muted); font-size: 9px; font-weight: 600; }
+
+    /* ----- 04 加载 ----- */
+    .load-stage { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; background: #20242c; color: #cfd8e6; }
+    .skeleton { position: absolute; inset: 0; display: grid; grid-template-columns: 1.3fr 1fr 1fr; grid-template-rows: 1.2fr 1fr 1fr; gap: 3px; padding: 3px; opacity: .55; }
+    .skeleton i { display: block; border-radius: 3px; background: linear-gradient(100deg, #2b303a 30%, #363c48 45%, #2b303a 60%); background-size: 220% 100%; }
+    .load-center { position: relative; z-index: 2; display: flex; flex-direction: column; align-items: center; gap: 9px; text-align: center; }
+    .spinner { width: 30px; height: 30px; border: 3px solid rgba(255, 255, 255, .16); border-top-color: #6f93f0; border-radius: 50%; }
+    .load-center b { font-size: 13px; font-weight: 700; color: #eef2fa; }
+    .load-center span { font-size: 10px; color: #8f9cb3; }
+    .slow-tip {
+      position: absolute;
+      z-index: 3;
+      right: 12px;
+      bottom: 12px;
+      left: 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 11px;
+      border: 1px solid rgba(240, 186, 99, .35);
+      border-radius: 13px;
+      background: rgba(24, 20, 12, .86);
+      color: #f0ba63;
+      font-size: 10.5px;
+      line-height: 1.4;
+      backdrop-filter: blur(6px);
+    }
+    .slow-tip b { color: #ffd08a; white-space: nowrap; }
+    .slow-tip span { flex: 1 1 auto; }
+    .slow-tip em { flex: none; padding: 4px 8px; border-radius: 8px; background: rgba(240, 186, 99, .18); color: #ffd08a; font-style: normal; font-weight: 700; white-space: nowrap; }
+
+    /* ----- 05 失败 ----- */
+    .fail-stage { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0; padding: 22px; text-align: center; background: #f7f9fd; }
+    .fail-icon { display: grid; width: 66px; height: 66px; place-items: center; border-radius: 22px; background: #e8edf9; color: #5a6f9c; }
+    .fail-icon svg { width: 30px; height: 30px; }
+    .fail-stage h3 { margin: 16px 0 0; font-size: 16px; font-weight: 750; letter-spacing: -.01em; }
+    .fail-stage p { max-width: 250px; margin: 7px 0 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+    .fail-actions { display: flex; gap: 8px; margin-top: 16px; }
+    .btn-primary, .btn-ghost { padding: 10px 16px; border-radius: 12px; font-size: 11.5px; font-weight: 720; white-space: nowrap; }
+    .btn-primary { background: var(--brand); color: #fff; box-shadow: 0 8px 16px rgba(41, 71, 159, .22); }
+    .btn-ghost { border: 1px solid #d6deee; background: #fff; color: var(--ink-2); }
+    .fail-note { padding: 10px 4px 0; color: var(--muted); font-size: 10px; line-height: 1.6; }
+    .fail-note b { color: var(--ink-2); font-weight: 680; }
+
+    /* ===== 底部说明 ===== */
+    .notes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-top: 42px; }
+    .note {
+      padding: 18px 20px 17px;
+      border: 1px solid rgba(209, 219, 236, .95);
+      border-radius: 16px;
+      background: rgba(255, 255, 255, .76);
+      box-shadow: 0 4px 14px rgba(43, 62, 101, .035);
+    }
+    .note b { display: block; margin-bottom: 8px; color: var(--brand-deep); font-size: 12px; font-weight: 750; letter-spacing: .04em; }
+    .note p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.65; }
+    .note p strong { color: var(--ink-2); font-weight: 680; }
+    .note code { padding: 1px 5px; border-radius: 5px; background: #eef2fa; color: var(--ink-2); font-family: "SFMono-Regular", Menlo, Consolas, monospace; font-size: 11.5px; }
+
+    .foot-line { margin-top: 22px; text-align: right; color: #93a0b6; font-size: 12px; }
+  </style>
+</head>
+<body>
+<div class="sheet">
+  <header class="sheet-head">
+    <div>
+      <p class="eyebrow">FUNDDESK · MOBILE UX CONCEPT</p>
+      <h1>大盘云图 · 移动端设计稿</h1>
+      <p class="subtitle">行情中心新增「大盘云图」入口 → 独立页面内嵌 52etf.site 的 A 股热力图：竖屏看全景，横屏读细节，加载慢或站点不可用时一键去浏览器打开。数据来自 52etf.site（爱盯盘），延迟行情。</p>
+    </div>
+    <div class="principles">
+      <span class="principle">行情中心入口</span>
+      <span class="principle">竖屏全景</span>
+      <span class="principle">横屏细看</span>
+      <span class="principle">延迟行情</span>
+      <span class="principle">可回退浏览器</span>
+    </div>
+  </header>
+
+  <main class="screens">
+
+    <!-- ============ 01 行情中心 · 入口 ============ -->
+    <section class="screen-block" data-n="1">
+      <div class="caption"><b>01</b><span>行情中心 · 新增「大盘云图」入口卡</span></div>
+      <div class="phone">
+        <div class="status">
+          <span>9:41</span>
+          <div class="status-icons">
+            <div class="signal"><i></i><i></i><i></i><i></i></div>
+            <span style="font-size:10px;">5G</span>
+            <div class="battery"></div>
+          </div>
+        </div>
+
+        <div class="appbar">
+          <div>
+            <h2>行情中心</h2>
+            <p class="sub">指数更新 12-29 10:56</p>
+          </div>
+          <div class="appbar-actions">
+            <span class="icon-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+            </span>
+            <span class="icon-btn primary">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.9-3M4 13a8 8 0 0 0 14.9 3"/><path d="M4 4v4h4M20 20v-4h-4"/></svg>
+            </span>
+          </div>
+        </div>
+
+        <div class="scroll">
+          <div class="stack">
+            <div class="sec-row"><b>九大指数</b><small>点击查看分时与历史</small></div>
+            <div class="idx-grid">
+              <div class="idx">
+                <div class="nm"><b>上证指数</b><small>sh000001</small></div>
+                <div class="val up">3,563.06</div>
+                <div class="chg"><span class="up">+0.26%</span><span class="up">+9.39</span></div>
+              </div>
+              <div class="idx">
+                <div class="nm"><b>沪深300</b><small>sh000300</small></div>
+                <div class="val up">3,919.19</div>
+                <div class="chg"><span class="up">+0.44%</span><span class="up">+17.18</span></div>
+              </div>
+              <div class="idx">
+                <div class="nm"><b>深证成指</b><small>sz399001</small></div>
+                <div class="val up">10,375.66</div>
+                <div class="chg"><span class="up">+0.98%</span><span class="up">+100.79</span></div>
+              </div>
+              <div class="idx">
+                <div class="nm"><b>创业板指</b><small>sz399006</small></div>
+                <div class="val up">2,226.47</div>
+                <div class="chg"><span class="up">+1.47%</span><span class="up">+32.23</span></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="sum-head">
+                <div>
+                  <span class="lab">两市成交</span>
+                  <b class="val">6,398<em>亿</em></b>
+                </div>
+                <div class="breadth">
+                  <b class="up">上涨 3,599</b>
+                  <span>平盘 149</span>
+                  <b class="dn">下跌 1,834</b>
+                </div>
+              </div>
+              <div class="bbar"><i class="u" style="width:64%"></i><i class="f" style="width:3%"></i><i class="d" style="width:33%"></i></div>
+              <div class="flows">
+                <div><span>主力</span><b class="up">+186.4 亿</b></div>
+                <div><span>超大单</span><b class="up">+92.1 亿</b></div>
+                <div><span>大单</span><b class="up">+94.3 亿</b></div>
+                <div><span>中单</span><b class="dn">−71.2 亿</b></div>
+                <div><span>小单</span><b class="dn">−115.2 亿</b></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="team-row">
+                <div class="t">国家队 ETF <span class="tag">估算值</span></div>
+                <div style="text-align:right;"><div class="n up">+91.49 亿</div><div class="s">近5日 +562.58 亿</div></div>
+              </div>
+            </div>
+
+            <!-- 新增入口：大盘云图 -->
+            <div class="entry-wrap">
+              <span class="entry-flag">新增入口</span>
+              <div class="treemap-entry">
+                <div class="mosaic">
+                  <i class="m-red" style="grid-row: span 2;"></i>
+                  <i class="m-red2"></i>
+                  <i class="m-green"></i>
+                  <i class="m-gray"></i>
+                  <i class="m-green2"></i>
+                </div>
+                <div class="entry-copy">
+                  <b>大盘云图</b>
+                  <div class="sub">A 股热力图 · 52etf.site</div>
+                  <div class="desc">面积=流通市值 · 红涨绿跌 · 延迟行情</div>
+                </div>
+                <span class="entry-go">›</span>
+              </div>
+            </div>
+
+            <div class="seg">
+              <span class="on">概览</span><span>行业</span><span>风格</span><span>概念</span><span>地域</span>
+            </div>
+
+            <div class="card" style="padding-top:6px;padding-bottom:4px;">
+              <div class="sector-row"><em>1</em><b>银行</b><strong class="up">+12.35 亿</strong></div>
+              <div class="sector-row"><em>2</em><b>电力设备</b><strong class="up">+8.10 亿</strong></div>
+              <div class="sector-row"><em>3</em><b>电子</b><strong class="up">+6.72 亿</strong></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tabbar">
+          <div class="tab">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1z"/></svg>
+            看板
+          </div>
+          <div class="tab on">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19V11M10 19V5M15 19v-9M20 19v-6"/></svg>
+            行情
+          </div>
+          <div class="tab">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l2.5-6 4 12 2.5-6h5"/></svg>
+            期货
+          </div>
+          <div class="tab">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>
+            我的
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 02 大盘云图 · 竖屏全景 ============ -->
+    <section class="screen-block" data-n="2">
+      <div class="caption"><b>02</b><span>大盘云图 · 竖屏全景（1200 → 0.30 缩略）</span></div>
+      <div class="phone">
+        <div class="status">
+          <span>9:41</span>
+          <div class="status-icons">
+            <div class="signal"><i></i><i></i><i></i><i></i></div>
+            <span style="font-size:10px;">5G</span>
+            <div class="battery"></div>
+          </div>
+        </div>
+
+        <div class="appbar compact">
+          <div class="title-row">
+            <span class="icon-btn back">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5L8 12l6.5 7"/></svg>
+            </span>
+            <div>
+              <h2>大盘云图</h2>
+              <p class="sub">52etf.site · 延迟行情 · 非 Level-2</p>
+            </div>
+          </div>
+          <div class="appbar-actions">
+            <span class="icon-btn" style="width:38px;height:38px;border-radius:11px;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-8.5 8.5"/><path d="M19 14v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
+            </span>
+            <span class="icon-btn primary" style="width:38px;height:38px;border-radius:11px;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.9-3M4 13a8 8 0 0 0 14.9 3"/><path d="M4 4v4h4M20 20v-4h-4"/></svg>
+            </span>
+          </div>
+        </div>
+
+        <div class="sub-page">
+          <div class="hint-line">
+            <span>竖屏为<b>全景缩略</b>，看细节请横屏</span>
+            <span>更新 10:56</span>
+          </div>
+
+          <div class="stage">
+            <div class="mini-site">
+              <div class="mini-head">
+                <b>大盘云图</b><em>52ETF.SITE</em>
+                <span>上证指数 3563.06</span><span>深证成指 10375.66</span><span>创业板指 2226.47</span><span>中证全指 4819.5</span>
+              </div>
+              <div class="mini-body">
+                <div class="mini-side">
+                  <div class="mkt-switch"><span class="on">A股</span><span>港股</span><span>美股</span></div>
+                  <div class="side-list">
+                    <span class="on">A股全图</span><span>上证A股</span><span>深证A股</span><span>沪深300</span>
+                  </div>
+                  <div class="bar"></div>
+                  <div class="bar g"></div>
+                  <div class="bar"></div>
+                </div>
+                <div class="mini-map">
+                  <div class="mini-tile xl t-red" style="grid-column:1/3;grid-row:1/3;"><b>农业银行</b><em>+0.13%</em></div>
+                  <div class="mini-tile lg t-red2" style="grid-column:1/2;grid-row:2/3;align-self:end;height:62%;"><b>工商银行</b><em>−0.11%</em></div>
+                  <div class="mini-tile lg t-green" style="grid-column:3/4;grid-row:1/2;"><b>电子</b><em>+1.2%</em></div>
+                  <div class="mini-tile t-green2" style="grid-column:4/5;grid-row:1/2;"><b>电力设备</b></div>
+                  <div class="mini-tile lg t-gray" style="grid-column:5/6;grid-row:1/2;"><b>医药生物</b></div>
+                  <div class="mini-tile t-red" style="grid-column:3/4;grid-row:2/3;"><b>非银金融</b></div>
+                  <div class="mini-tile t-green" style="grid-column:4/5;grid-row:2/3;"><b>机械设备</b></div>
+                  <div class="mini-tile t-red2" style="grid-column:5/6;grid-row:2/3;"><b>食品饮料</b></div>
+                  <div class="mini-tile t-red" style="grid-column:1/2;grid-row:3/4;"><b>中国银行</b><em>−0.29%</em></div>
+                  <div class="mini-tile t-green2" style="grid-column:2/3;grid-row:3/4;"><b>中国石油</b><em>−1.09%</em></div>
+                  <div class="mini-tile t-gray2" style="grid-column:3/4;grid-row:3/4;"><b>有色金属</b></div>
+                  <div class="mini-tile t-green" style="grid-column:4/5;grid-row:3/4;"><b>汽车</b></div>
+                  <div class="mini-tile t-green2" style="grid-column:5/6;grid-row:3/4;"><b>计算机</b></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="rotate-bar">
+              <div class="t">
+                <b>横屏查看，文字与个股更清楚</b>
+                <span>全屏 · 1200 逻辑宽 → 0.70 缩放</span>
+              </div>
+              <span class="rotate-btn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M3 8v8M21 8v8"/></svg>
+                横屏查看
+              </span>
+            </div>
+          </div>
+
+          <div class="src-line">
+            <span>数据来自 52etf.site（爱盯盘）· 页面内约 8 秒自动刷新</span>
+            <b>在浏览器打开 ↗</b>
+          </div>
+          <div class="src-chips">
+            <span>延迟行情 · 非 Level-2</span>
+            <span>网站自带开户等推广与 FundDesk 无关</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 03 横屏全屏 ============ -->
+    <section class="screen-block land" data-n="3">
+      <div class="caption"><b>03</b><span>横屏模式 · 主阅读形态（1200 逻辑宽 × 0.70）</span></div>
+      <div class="phone land">
+        <div class="land-bar">
+          <span class="icon-btn back">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5L8 12l6.5 7"/></svg>
+          </span>
+          <h2>大盘云图</h2>
+          <span class="sub">52etf.site · 延迟行情 · 非 Level-2 · 退出横屏回到竖屏</span>
+          <span class="spacer"></span>
+          <span class="icon-btn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-8.5 8.5"/><path d="M19 14v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
+          </span>
+          <span class="icon-btn primary">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.9-3M4 13a8 8 0 0 0 14.9 3"/><path d="M4 4v4h4M20 20v-4h-4"/></svg>
+          </span>
+        </div>
+        <div class="site">
+          <div class="site-head">
+            <span class="logo">大盘云图</span>
+            <span class="fav">收藏网址<b>52ETF.SITE</b></span>
+            <span class="idx">上证指数<strong>3563.06</strong><em>+0.26%</em></span>
+            <span class="idx">深证成指<strong>10375.66</strong><em>+0.98%</em></span>
+            <span class="idx">创业板指<strong>2226.47</strong><em>+1.47%</em></span>
+            <span class="idx">中证全指<strong>4819.5</strong><em>+0.32%</em></span>
+            <span class="idx">上证50<strong>2754.54</strong><em>+0.24%</em></span>
+            <span class="idx">沪深300<strong>3919.19</strong><em>+0.44%</em></span>
+            <span class="idx">中证500<strong>6316.4</strong><em>+0.07%</em></span>
+            <span class="date">2026-12-29<br>10:56</span>
+          </div>
+          <div class="site-body">
+            <div class="site-side">
+              <div class="mkt-switch"><span class="on">A股</span><span>港股</span><span>美股</span></div>
+              <div class="side-list">
+                <span class="on">A股全图<em>+0.32%</em></span>
+                <span>上证A股<em>+0.26%</em></span>
+                <span>深证A股<em>+0.98%</em></span>
+                <span>沪深300<em>+0.44%</em></span>
+                <span>中证A500<em>+0.5%</em></span>
+                <span>创业板<em>+1.47%</em></span>
+                <span>科创板<em>+1.66%</em></span>
+              </div>
+              <div class="side-title"><span>当日涨跌幅</span><span>⌃</span></div>
+              <div class="side-view"><span>视图</span><span class="on">个股</span><span>板块</span></div>
+              <div class="side-stats">
+                <span>上涨<b style="color:#ff6f7f;">3599</b></span>
+                <span>平盘<b>149</b></span>
+                <span>下跌<b style="color:#35c79a;">1834</b></span>
+              </div>
+              <div class="side-amt">成交额<b>6398亿</b><em>比昨日缩量 517亿</em></div>
+              <div class="side-btn">✂ 截图分享</div>
+              <div class="side-ad">万0.85免五开户</div>
+            </div>
+            <div class="site-map">
+              <div class="sector s-bank">
+                <div class="sh">银行 <em>国有大型银行 · 股份制银行 · 城商行 · 农商行</em></div>
+                <div class="sb">
+                  <div class="col" style="flex:1.5;">
+                    <div class="row" style="flex:1.25;">
+                      <div class="tile big t-red"><b>农业银行</b><em>+0.13%</em></div>
+                      <div class="tile mid t-red"><b>工商银行</b><em>−0.11%</em></div>
+                    </div>
+                    <div class="row">
+                      <div class="tile mid t-red2"><b>中国银行</b><em>−0.29%</em></div>
+                      <div class="tile t-gray"><b>邮储银行</b><em>+0.17%</em></div>
+                      <div class="tile t-gray"><b>交通银行</b></div>
+                    </div>
+                  </div>
+                  <div class="col" style="flex:1;">
+                    <div class="row" style="flex:1.2;">
+                      <div class="tile mid t-red"><b>招商银行</b><em>+0.29%</em></div>
+                      <div class="tile t-gray"><b>兴业银行</b><em>−0.95%</em></div>
+                    </div>
+                    <div class="row">
+                      <div class="tile t-gray"><b>浦发银行</b></div>
+                      <div class="tile t-green"><b>江苏银行</b><em>+0.63%</em></div>
+                      <div class="tile t-gray2"><b>光大银行</b></div>
+                    </div>
+                  </div>
+                  <div class="col" style="flex:.7;">
+                    <div class="tile t-gray"><b>宁波银行</b><em>+0.2%</em></div>
+                    <div class="tile t-red2"><b>杭州银行</b></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="sector s-elec">
+                <div class="sh">电子 <em>半导体 · 消费电子 · 元件</em></div>
+                <div class="sb">
+                  <div class="tile mid t-red" style="flex:1.1;"><b>寒武纪</b><em>+2.74%</em></div>
+                  <div class="tile mid t-red2" style="flex:1;"><b>海光信息</b><em>+3.45%</em></div>
+                  <div class="tile t-gray" style="flex:.8;"><b>北方华创</b><em>+0.21%</em></div>
+                  <div class="tile t-red" style="flex:.8;"><b>工业富联</b><em>+2.16%</em></div>
+                  <div class="tile t-green" style="flex:.6;"><b>立讯精密</b></div>
+                </div>
+              </div>
+
+              <div class="sector s-med">
+                <div class="sh">医药生物</div>
+                <div class="sb">
+                  <div class="tile t-green" style="flex:1;"><b>化学制药</b></div>
+                  <div class="tile t-red" style="flex:1;"><b>医疗服务</b></div>
+                  <div class="tile t-gray" style="flex:.8;"><b>中药</b></div>
+                </div>
+              </div>
+
+              <div class="sector s-nonbank">
+                <div class="sh">非银金融</div>
+                <div class="sb">
+                  <div class="tile mid t-green" style="flex:1.1;"><b>中国人寿</b><em>−0.38%</em></div>
+                  <div class="tile t-green" style="flex:.9;"><b>中国平安</b><em>−0.04%</em></div>
+                  <div class="tile t-gray" style="flex:.7;"><b>东方财富</b></div>
+                </div>
+              </div>
+
+              <div class="sector s-power">
+                <div class="sh">电力设备 <em>电池 · 光伏设备 · 电网设备</em></div>
+                <div class="sb">
+                  <div class="tile mid t-green" style="flex:1.1;"><b>宁德时代</b><em>−0.86%</em></div>
+                  <div class="tile t-green" style="flex:.9;"><b>阳光电源</b><em>−1.1%</em></div>
+                  <div class="tile t-gray" style="flex:.8;"><b>隆基绿能</b></div>
+                  <div class="tile t-red" style="flex:.6;"><b>亿纬锂能</b></div>
+                </div>
+              </div>
+
+              <div class="sector s-food">
+                <div class="sh">食品饮料</div>
+                <div class="sb">
+                  <div class="tile mid t-red" style="flex:1;"><b>贵州茅台</b><em>+0.14%</em></div>
+                  <div class="tile t-green" style="flex:.7;"><b>五 粮 液</b></div>
+                </div>
+              </div>
+
+              <div class="sector s-oil">
+                <div class="sh">石油石化</div>
+                <div class="sb">
+                  <div class="tile mid t-green" style="flex:1;"><b>中国石油</b><em>−1.09%</em></div>
+                  <div class="tile t-green" style="flex:.7;"><b>中国石化</b></div>
+                </div>
+              </div>
+
+              <div class="sector s-metal">
+                <div class="sh">有色金属</div>
+                <div class="sb">
+                  <div class="tile t-red" style="flex:1;"><b>紫金矿业</b></div>
+                  <div class="tile t-green" style="flex:.7;"><b>洛阳钼业</b></div>
+                </div>
+              </div>
+
+              <div class="sector s-mech">
+                <div class="sh">机械设备</div>
+                <div class="sb">
+                  <div class="tile t-gray" style="flex:1;"><b>通用设备</b></div>
+                  <div class="tile t-green" style="flex:.8;"><b>自动化设备</b></div>
+                </div>
+              </div>
+
+              <div class="sector s-comp">
+                <div class="sh">计算机</div>
+                <div class="sb">
+                  <div class="tile t-red" style="flex:1;"><b>软件开发</b></div>
+                  <div class="tile t-green" style="flex:.8;"><b>IT服务</b></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </section>
+
+    <!-- ============ 04 加载中 / 慢加载 ============ -->
+    <section class="screen-block" data-n="4">
+      <div class="caption"><b>04</b><span>加载中 · ≥12 秒显示慢加载提示</span></div>
+      <div class="phone">
+        <div class="status">
+          <span>9:41</span>
+          <div class="status-icons">
+            <div class="signal"><i></i><i></i><i></i><i></i></div>
+            <span style="font-size:10px;">5G</span>
+            <div class="battery"></div>
+          </div>
+        </div>
+
+        <div class="appbar compact">
+          <div class="title-row">
+            <span class="icon-btn back">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5L8 12l6.5 7"/></svg>
+            </span>
+            <div>
+              <h2>大盘云图</h2>
+              <p class="sub">52etf.site · 延迟行情 · 非 Level-2</p>
+            </div>
+          </div>
+          <div class="appbar-actions">
+            <span class="icon-btn" style="width:38px;height:38px;border-radius:11px;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-8.5 8.5"/><path d="M19 14v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
+            </span>
+            <span class="icon-btn primary" style="width:38px;height:38px;border-radius:11px;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.9-3M4 13a8 8 0 0 0 14.9 3"/><path d="M4 4v4h4M20 20v-4h-4"/></svg>
+            </span>
+          </div>
+        </div>
+
+        <div class="sub-page">
+          <div class="hint-line">
+            <span>正在进入内嵌页面</span>
+            <span>行情中心其它卡片仍可用</span>
+          </div>
+          <div class="stage load-stage">
+            <div class="skeleton"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+            <div class="load-center">
+              <div class="spinner"></div>
+              <b>正在加载大盘云图…</b>
+              <span>52etf.site · 需联网访问</span>
+            </div>
+            <div class="slow-tip">
+              <b>加载较慢</b>
+              <span>可去浏览器打开</span>
+              <em>去浏览器 ↗</em>
+            </div>
+          </div>
+          <div class="fail-note">
+            <b>12 秒</b>后仍未加载完成才出现提示；加载成功后遮罩立即消失，站点在页面内每约 8 秒自动更新。
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============ 05 加载失败 ============ -->
+    <section class="screen-block" data-n="5">
+      <div class="caption"><b>05</b><span>加载失败 · 重试或在浏览器打开</span></div>
+      <div class="phone">
+        <div class="status">
+          <span>9:41</span>
+          <div class="status-icons">
+            <div class="signal"><i></i><i></i><i></i><i></i></div>
+            <span style="font-size:10px;">5G</span>
+            <div class="battery"></div>
+          </div>
+        </div>
+
+        <div class="appbar compact">
+          <div class="title-row">
+            <span class="icon-btn back">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 5L8 12l6.5 7"/></svg>
+            </span>
+            <div>
+              <h2>大盘云图</h2>
+              <p class="sub">52etf.site · 延迟行情 · 非 Level-2</p>
+            </div>
+          </div>
+          <div class="appbar-actions">
+            <span class="icon-btn" style="width:38px;height:38px;border-radius:11px;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-8.5 8.5"/><path d="M19 14v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
+            </span>
+            <span class="icon-btn primary" style="width:38px;height:38px;border-radius:11px;">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.9-3M4 13a8 8 0 0 0 14.9 3"/><path d="M4 4v4h4M20 20v-4h-4"/></svg>
+            </span>
+          </div>
+        </div>
+
+        <div class="sub-page">
+          <div class="hint-line">
+            <span>内嵌页面没有加载出来</span>
+            <span>更新 10:56</span>
+          </div>
+          <div class="stage fail-stage">
+            <div class="fail-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18h10a4.5 4.5 0 0 0 .9-8.9A6 6 0 0 0 6.2 8.2 4 4 0 0 0 7 18z"/><path d="M4 4l16 16"/></svg>
+            </div>
+            <h3>云图暂时打不开</h3>
+            <p>52etf.site 可能暂时不可用，或当前网络无法访问。可以在浏览器打开，或稍后重试。</p>
+            <div class="fail-actions">
+              <span class="btn-primary">重试</span>
+              <span class="btn-ghost">在浏览器打开 ↗</span>
+            </div>
+          </div>
+          <div class="fail-note">
+            <b>不影响行情中心其它卡片</b>：九大指数、两市成交、国家队 ETF 与板块数据仍照常显示；返回后停留在原来的位置。
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <section class="notes">
+    <div class="note">
+      <b>01 / 入口只占一张卡</b>
+      <p>「大盘云图」做成行情中心里的一张入口卡（<strong>国家队 ETF 之后、板块分类之前</strong>）；点开进入独立页面，返回回到行情中心原来的位置。<strong>不把 iframe 直接塞进长滚动页</strong>，避免页面里再滚一个页面。</p>
+    </div>
+    <div class="note">
+      <b>02 / 竖屏全景、横屏细看</b>
+      <p>52etf.site 的宽版顶部要 <strong>约 1200 逻辑宽</strong>才不重叠（PC 端已按同样方式处理）：竖屏按 1200 → 0.30 缩放看全貌；「横屏查看」全屏后宽约 844 → 0.70，文字与个股可读；退出横屏回到竖屏。</p>
+    </div>
+    <div class="note">
+      <b>03 / 数据边界与来源</b>
+      <p>行情为<strong>延迟行情（非 Level-2）</strong>，页面内约 8 秒自动刷新；数据与页面内容由 <strong>52etf.site（爱盯盘）</strong>提供，站点自带的「万0.85免五开户」等推广与 FundDesk 无关。</p>
+    </div>
+    <div class="note">
+      <b>04 / 兜底与上线前置</b>
+      <p>iframe 12 秒未加载完提示去浏览器；失败态给「重试 / 在浏览器打开」。移动网页版上线前需在 nginx CSP 为 fund.52310.cn 加 <code>frame-src https://52etf.site</code>（现在 <code>default-src 'self'</code> 会拦 iframe）；iframe 只在进入页面时加载、离开即销毁。</p>
+    </div>
+  </section>
+
+  <p class="foot-line">大盘云图由 52etf.site（爱盯盘）提供，FundDesk 仅以内嵌页面展示 · 延迟行情，不构成投资建议 · 概念设计稿，未实现</p>
+</div>
+</body>
+</html>

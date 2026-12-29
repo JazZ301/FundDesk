@@ -1087,6 +1087,113 @@ export function TrendChart({
     : <div className="chart" style={{ height }} ref={container} />;
 }
 
+export type SignedBarChartProps = {
+  labels: string[];
+  values: number[];
+  /** tooltip 中数值的名称，默认「数值」。 */
+  valueLabel?: string;
+  digits?: number;
+  height?: number;
+  /** 填满剩余容器高度（配合外部 flex 布局使用），忽略 height。 */
+  fill?: boolean;
+  emptyText?: string;
+  /** 与 labels 对齐的附加提示（如「样本 15/23」），显示在 tooltip 中。 */
+  tips?: (string | undefined)[];
+};
+
+/** 正负分色的柱状图，用于每日净流入/净申购估算这类围绕 0 波动的数据。 */
+export function SignedBarChart({
+  labels,
+  values,
+  valueLabel = "数值",
+  digits = 2,
+  height = 300,
+  fill = false,
+  emptyText = "暂无数据",
+  tips
+}: SignedBarChartProps) {
+  const palette = usePalette();
+  const { container, instance } = useChart();
+
+  const option = useMemo<echarts.EChartsOption>(() => {
+    if (values.length < 1) {
+      return {
+        title: {
+          text: emptyText,
+          left: "center",
+          top: "middle",
+          textStyle: { color: palette.muted, fontSize: 13, fontWeight: "normal" }
+        }
+      };
+    }
+    const maxAbs = Math.max(...values.map((value) => Math.abs(value)), 0.01);
+    const series: echarts.SeriesOption[] = [
+      {
+        name: valueLabel,
+        type: "bar",
+        barMaxWidth: 12,
+        data: values.map((value) => ({
+          value,
+          itemStyle: { color: value >= 0 ? palette.up : palette.down, opacity: 0.86 }
+        }))
+      }
+    ];
+    return {
+      animation: false,
+      backgroundColor: "transparent",
+      grid: { left: 56, right: 18, top: 18, bottom: 30 },
+      tooltip: {
+        trigger: "axis",
+        axisPointer: { type: "shadow" },
+        backgroundColor: palette.tooltip,
+        borderWidth: 0,
+        textStyle: { color: "#f8fafc", fontSize: 12 },
+        formatter: (params) => {
+          const list = Array.isArray(params) ? params : [params];
+          const index = (list[0] as { dataIndex: number }).dataIndex;
+          const lines = [`<b>${labels[index] ?? ""}</b>`];
+          if (values[index] !== undefined) {
+            const sign = values[index] > 0 ? "+" : "";
+            lines.push(`${valueLabel} ${sign}${values[index].toFixed(digits)}`);
+          }
+          const tip = tips?.[index];
+          if (tip) lines.push(tip);
+          return lines.join("<br/>");
+        }
+      },
+      xAxis: {
+        type: "category",
+        data: labels,
+        axisLine: { lineStyle: { color: palette.line } },
+        axisTick: { show: false },
+        axisLabel: {
+          color: palette.muted,
+          fontSize: 10,
+          interval: Math.max(Math.floor(labels.length / 7) - 1, 0)
+        }
+      },
+      yAxis: {
+        type: "value",
+        min: -maxAbs * 1.08,
+        max: maxAbs * 1.08,
+        axisLine: { show: false },
+        axisTick: { show: false },
+        splitLine: { lineStyle: { color: palette.line, opacity: 0.65 } },
+        axisLabel: { color: palette.muted, fontSize: 10, formatter: (value: number) => value.toFixed(digits) }
+      },
+      series
+    };
+  }, [labels, values, valueLabel, digits, emptyText, tips, palette]);
+
+  useEffect(() => {
+    instance.current?.setOption(option, true);
+  }, [option]);
+
+  return fill
+    ? <div className="chart chart-fill" ref={container} />
+    : <div className="chart" style={{ height }} ref={container} />;
+}
+
 export type CandlePoint = {
   label: string;
   open: number;

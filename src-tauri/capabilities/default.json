@@ -20,7 +20,10 @@
         { "url": "https://fund.52310.cn/*" },
         { "url": "https://fund.52310.cn*" },
         { "url": "https://github.com/JazZ301/FundDesk" },
-        { "url": "https://github.com/JazZ301/FundDesk/issues/new" }
+        { "url": "https://github.com/JazZ301/FundDesk/issues/new" },
+        { "url": "https://52etf.site" },
+        { "url": "https://52etf.site/" },
+        { "url": "https://52etf.site/*" }
       ]
     }
   ]

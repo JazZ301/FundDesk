@@ -56,6 +56,7 @@ const MarketScreen = lazy(() => import("./screens/Market"));
 const IndexDetailScreen = lazy(() =>
   import("./screens/Market").then((module) => ({ default: module.IndexDetailScreen }))
 );
+const TreemapScreen = lazy(() => import("./screens/Treemap"));
 const FuturesScreen = lazy(() => import("./screens/Futures"));
 const FuturesDetailScreen = lazy(() =>
   import("./screens/Futures").then((module) => ({ default: module.FuturesDetailScreen }))
@@ -779,6 +780,8 @@ export default function MobileApp() {
         return <StockScreen symbol={current.symbol} title={current.title} />;
       case "index":
         return <IndexDetailScreen code={current.code} />;
+      case "treemap":
+        return <TreemapScreen />;
       case "futures":
         return <FuturesDetailScreen symbol={current.symbol} title={current.title} quote={current.quote} />;
       case "red-index":
@@ -846,7 +849,7 @@ export default function MobileApp() {
   return (
     <MobileContext.Provider value={context}>
       <SipProvider>
-        <div className={`m-app ${tab ? "with-tabbar" : ""}`}>
+        <div className={`m-app ${tab ? "with-tabbar" : ""} ${current.kind === "treemap" ? "m-app-treemap" : ""}`}>
         {(error || showSyncBanner) && (
           <div className="m-global-stack">
             {error && (

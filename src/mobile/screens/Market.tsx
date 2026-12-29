@@ -11,9 +11,10 @@ import {
   type IndexHistorySeries,
   type IndexQuote,
   type IndexTrend,
-  type MarketCenter
+  type MarketCenter,
+  type NationalTeam
 } from "../../api";
-import { IndexHistoryChart, IndexSessionChart } from "../../chart";
+import { IndexHistoryChart, IndexSessionChart, SignedBarChart } from "../../chart";
 import { useOptionalAuth } from "../auth";
 import { useMobile } from "../context";
 import { readCached } from "../readCache";
@@ -70,6 +71,12 @@ function sectorAmount(value?: number) {
   return `${(value / 100_000_000).toFixed(2)} 亿`;
 }
 
+function yiSigned(value?: number | null) {
+  if (value == null || !Number.isFinite(value)) return "—";
+  const amount = value / 100_000_000;
+  return `${amount > 0 ? "+" : amount < 0 ? "−" : ""}${Math.abs(amount).toFixed(2)} 亿`;
+}
+
 export default function MarketScreen() {
   const { indices, asianIndices, push, refresh, refreshing } = useMobile();
   const auth = useOptionalAuth();
@@ -78,6 +85,25 @@ export default function MarketScreen() {
   const [center, setCenter] = useState<MarketCenter | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [team, setTeam] = useState<NationalTeam | null>(null);
+  const [teamError, setTeamError] = useState("");
+  const [teamTick, setTeamTick] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    readCached("mobile:national-team:v1", 5 * 60 * 1000, () => api.nationalTeam(false), {
+      force: teamTick > 0
+    })
+      .then((value) => {
+        if (!active) return;
+        setTeam(value);
+        setTeamError("");
+      })
+      .catch((reason) => {
+        if (active) setTeamError(formatError(reason));
+      });
+    return () => { active = false; };
+  }, [teamTick]);
 
   useEffect(() => {
     let active = true;
@@ -121,7 +147,7 @@ export default function MarketScreen() {
         actions={
           <>
             <IconButton icon="search" label="搜索基金" onClick={() => push({ kind: "add-fund" })} />
-            <IconButton icon="refresh" label="刷新行情" onClick={() => void refresh()} disabled={refreshing} primary />
+            <IconButton icon="refresh" label="刷新行情" onClick={() => { setTeamTick((value) => value + 1); void refresh(); }} disabled={refreshing} primary />
           </>
         }
       />
@@ -193,6 +219,81 @@ export default function MarketScreen() {
             </div>
             {center?.flows?.source && <p className="m-chart-note">{center.flows.source} · 非交易时段显示最近数据</p>}
           </Card>
+
+          <Card className="m-national-team-card">
+            <SectionTitle
+              title="国家队 ETF"
+              hint={team?.asOf ? `数据日 ${team.asOf.slice(5)} · 样本 ${team.coveredCount}/${team.sampleCount}` : "汇金重仓宽基 ETF 净申购估算"}
+              action={<span className="m-team-badge">估算值</span>}
+            />
+            {!team && !teamError && <Spinner label="正在读取国家队 ETF 份额…" />}
+            {teamError && !team && <Banner tone="warn">{teamError}</Banner>}
+            {team?.latest ? (
+              <>
+                <div className="m-team-headline">
+                  <div>
+                    <span>最新交易日净申购估算</span>
+                    <strong className={tone(team.latest.netInflow)}>{yiSigned(team.latest.netInflow)}</strong>
+                  </div>
+                  <div className="m-team-windows">
+                    <span>近5日 <b className={tone(team.fiveDay ?? undefined)}>{yiSigned(team.fiveDay)}</b></span>
+                    <span>近20日 <b className={tone(team.twentyDay ?? undefined)}>{yiSigned(team.twentyDay)}</b></span>
+                  </div>
+                </div>
+                <div className="m-team-trend">
+                  <SignedBarChart
+                    labels={team.trend.map((item) => item.day.slice(5))}
+                    values={team.trend.map((item) => item.netInflow / 100_000_000)}
+                    tips={team.trend.map(
+                      (item) => `样本 ${item.fundCount}/${team.sampleCount}${item.complete ? "" : " · 未满样本"}`
+                    )}
+                    height={170}
+                    valueLabel="净申购估算(亿)"
+                    emptyText="暂无历史趋势"
+                  />
+                </div>
+                <p className="m-chart-note">
+                  近 {team.trend.length} 个交易日每日净申购估算（正值为净申购、负值为净赎回）
+                  {team.complete ? "" : "；深市 8 只 ETF 自接入日起留存份额，此前历史仅含沪市样本"}
+                </p>
+                <div className="m-team-movers">
+                  {team.funds
+                    .filter((fund) => fund.netInflow != null)
+                    .slice(0, 4)
+                    .map((fund) => (
+                      <div className="m-team-mover" key={fund.code}>
+                        <span>{fund.name}</span>
+                        <b className={tone(fund.netInflow ?? undefined)}>{yiSigned(fund.netInflow)}</b>
+                      </div>
+                    ))}
+                </div>
+                {team.pending && (
+                  <p className="m-chart-note">最新交易日的份额或净值尚未发布，展示 {team.asOf} 数据。</p>
+                )}
+                <p className="m-chart-note">
+                  按样本 ETF 份额变动 × 单位净值估算，仅供参考，不代表国家队实际买卖金额。
+                </p>
+              </>
+            ) : (
+              team && <EmptyState icon="market" title="暂无国家队 ETF 份额数据" body="可以稍后刷新重试。" />
+            )}
+          </Card>
+
+          <button type="button" className="m-treemap-entry" onClick={() => push({ kind: "treemap" })}>
+            <span className="m-treemap-entry-mosaic" aria-hidden="true">
+              <i className="r" />
+              <i className="r2" />
+              <i className="g" />
+              <i className="gr" />
+              <i className="gy" />
+            </span>
+            <span className="m-treemap-entry-copy">
+              <b>大盘云图</b>
+              <span>A 股热力图 · 52etf.site</span>
+              <em>面积=流通市值 · 红涨绿跌 · 延迟行情</em>
+            </span>
+            <Icon name="next" size={18} />
+          </button>
 
           <Segmented value={category} options={CATEGORIES} onChange={setCategory} />
 

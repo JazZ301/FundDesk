@@ -638,6 +638,12 @@ async fn market_center(app: AppHandle, category: String, period: String) -> Mark
 }
 
 #[tauri::command]
+async fn national_team(app: AppHandle, force: Option<bool>) -> service::NationalTeamView {
+    let state = app.state::<AppState>();
+    service::national_team_view(&state, force.unwrap_or(false)).await
+}
+
+#[tauri::command]
 async fn futures_quotes(app: AppHandle) -> Result<Vec<FuturesQuoteView>, String> {
     let state = app.state::<AppState>();
     service::futures_quotes(&state).await
@@ -1195,6 +1201,7 @@ pub fn run() {
         fund_fee_rate,
         fund_theme_news,
         market_center,
+        national_team,
         futures_quotes,
         add_futures,
         remove_futures,
@@ -1268,6 +1275,7 @@ pub fn run() {
         fund_fee_rate,
         fund_theme_news,
         market_center,
+        national_team,
         futures_quotes,
         add_futures,
         remove_futures,

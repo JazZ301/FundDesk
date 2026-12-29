@@ -2489,6 +2489,98 @@ button.m-card {
   background: var(--down);
 }
 
+.m-national-team-card .m-team-badge {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--brand) 42%, transparent);
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.m-team-headline {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.m-team-headline > div:first-child {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.m-team-headline span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.m-team-headline strong {
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.m-team-windows {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.m-team-windows b {
+  margin-left: 4px;
+  font-size: 12.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.m-team-trend {
+  margin: 4px -4px 0;
+  min-height: 170px;
+}
+
+.m-team-movers {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.m-team-mover {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.m-team-mover span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-team-mover b {
+  flex: none;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
 .m-flow-row {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
@@ -7933,3 +8025,264 @@ button.m-directory-row {
     animation: none;
   }
 }
+
+/* ===== 大盘云图：行情中心入口卡 + 移动端内嵌页（52etf.site） ===== */
+.m-treemap-entry {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 10px 12px 10px 10px;
+  border: 0;
+  border-radius: 18px;
+  background: #1c2029;
+  color: #eef1f7;
+  text-align: left;
+  box-shadow: 0 12px 24px rgba(19, 25, 40, .22);
+}
+
+.m-treemap-entry:active { transform: scale(.995); }
+
+.m-treemap-entry-mosaic {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr 1fr;
+  grid-template-rows: 1.15fr 1fr;
+  gap: 2px;
+  width: 62px;
+  height: 48px;
+  padding: 2px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: #12151c;
+}
+
+.m-treemap-entry-mosaic i { display: block; border-radius: 2px; }
+.m-treemap-entry-mosaic .r { grid-row: span 2; background: #8a3d4c; }
+.m-treemap-entry-mosaic .r2 { background: #a34a5c; }
+.m-treemap-entry-mosaic .g { background: #1f6f57; }
+.m-treemap-entry-mosaic .gr { background: #454d5d; }
+.m-treemap-entry-mosaic .gy { background: #2c8e70; }
+
+.m-treemap-entry-copy { min-width: 0; }
+.m-treemap-entry-copy b { display: block; font-size: 15px; font-weight: 760; letter-spacing: .01em; }
+.m-treemap-entry-copy span { display: block; margin-top: 2px; color: #b3bfd4; font-size: 11px; }
+.m-treemap-entry-copy em { display: block; margin-top: 3px; color: #8592a9; font-size: 10.5px; font-style: normal; }
+.m-treemap-entry > svg { color: #8592a9; }
+
+.m-treemap-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 0 14px calc(12px + env(safe-area-inset-bottom));
+}
+
+.m-treemap-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 3px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.m-treemap-hint b { color: var(--brand-deep); font-weight: 700; }
+[data-theme="dark"] .m-treemap-hint b { color: var(--brand); }
+
+.m-treemap-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 18px;
+  background: #20242c;
+  box-shadow: 0 12px 26px rgba(19, 25, 40, .2);
+}
+
+.m-treemap-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #20242c;
+}
+
+.m-treemap-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  background: rgba(20, 24, 32, .84);
+  color: #e6ebf5;
+  font-size: 11.5px;
+  text-align: center;
+}
+
+.m-treemap-loading .m-spinner {
+  width: 30px;
+  height: 30px;
+  margin-bottom: 4px;
+  border-width: 3px;
+  border-color: rgba(255, 255, 255, .16);
+  border-top-color: #6f93f0;
+}
+
+.m-treemap-loading b { font-size: 13px; font-weight: 700; }
+.m-treemap-loading > span:last-child { color: #8f9cb3; font-size: 10.5px; }
+
+.m-treemap-slow {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  left: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid rgba(240, 186, 99, .35);
+  border-radius: 13px;
+  background: rgba(24, 20, 12, .88);
+  color: #f0ba63;
+  font-size: 11px;
+}
+
+.m-treemap-slow button {
+  flex: none;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: rgba(240, 186, 99, .18);
+  color: #ffd08a;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.m-treemap-rotate {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  left: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 9px 9px 13px;
+  border-radius: 15px;
+  background: rgba(13, 17, 25, .82);
+  color: #e8edf6;
+  box-shadow: 0 10px 22px rgba(0, 0, 0, .3);
+  backdrop-filter: blur(8px);
+}
+
+.m-treemap-rotate-copy { min-width: 0; }
+.m-treemap-rotate-copy b { display: block; font-size: 11.5px; font-weight: 700; }
+.m-treemap-rotate-copy span { display: block; margin-top: 2px; color: #9fabc0; font-size: 10px; }
+
+.m-treemap-rotate button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 11px;
+  background: #4f7be8;
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 720;
+  white-space: nowrap;
+}
+
+.m-treemap-failed {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 22px;
+  background: var(--card);
+  color: var(--ink);
+  text-align: center;
+}
+
+.m-treemap-failed-icon {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 22px;
+  background: var(--brand-soft);
+  color: var(--muted);
+}
+
+.m-treemap-failed > b { margin-top: 14px; font-size: 15.5px; font-weight: 750; }
+.m-treemap-failed p { max-width: 250px; margin: 6px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.6; }
+.m-treemap-failed-actions { display: flex; gap: 8px; margin-top: 16px; }
+.m-treemap-failed-actions button { padding: 10px 16px; border-radius: 12px; font-size: 12px; font-weight: 700; }
+.m-treemap-failed-actions .primary { border: 0; background: var(--brand); color: #fff; }
+.m-treemap-failed-actions .ghost { border: 1px solid var(--line); background: var(--card); color: var(--ink); }
+
+.m-treemap-src { margin: 0; padding: 0 3px; color: var(--muted); font-size: 10px; line-height: 1.5; }
+
+@media (min-width: 700px) {
+  .m-app.m-app-treemap {
+    max-width: none;
+    border-right: 0;
+    border-left: 0;
+  }
+}
+
+/* 手机横屏（高度很小）：隐藏说明行和「横屏查看」浮条，把高度留给云图。 */
+@media (orientation: landscape) and (max-height: 520px) {
+  .m-treemap-hint,
+  .m-treemap-src,
+  .m-treemap-rotate { display: none; }
+
+  .m-treemap-page .m-appbar.compact { min-height: 40px; padding-top: 2px; padding-bottom: 6px; }
+  .m-treemap-page .m-appbar.compact h1 { font-size: 16px; }
+  .m-treemap-page .m-appbar.compact .m-icon-button { width: 34px; height: 34px; border-radius: 10px; }
+  .m-treemap-page .m-appbar.compact .m-appbar-subtitle { margin-top: 1px; font-size: 10px; }
+
+  .m-treemap-body {
+    gap: 0;
+    padding: 0 calc(10px + env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left));
+  }
+  .m-treemap-stage { border-radius: 12px; }
+  .m-treemap-loading b { font-size: 12px; }
+}
+
+/* 横屏查看：不调用 Fullscreen API / orientation.lock（部分安卓浏览器会黑屏假死），
+   改为把整页容器按 100vh × 100vw 旋转 90° 覆盖视口；手机真的转成横屏后自动退出该模式。 */
+.m-treemap-page.m-treemap-forced {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 70;
+  width: 100vh;
+  width: 100dvh;
+  max-width: none;
+  height: 100vw;
+  height: 100dvw;
+  background: var(--bg);
+  transform: translate(-50%, -50%) rotate(90deg);
+  transform-origin: center center;
+}
+
+.m-treemap-forced .m-treemap-hint,
+.m-treemap-forced .m-treemap-src,
+.m-treemap-forced .m-treemap-rotate { display: none; }
+
+.m-treemap-forced .m-appbar.compact { min-height: 40px; padding-top: 2px; padding-bottom: 6px; }
+.m-treemap-forced .m-appbar.compact h1 { font-size: 16px; }
+.m-treemap-forced .m-appbar.compact .m-icon-button { width: 34px; height: 34px; border-radius: 10px; }
+.m-treemap-forced .m-appbar.compact .m-appbar-subtitle { margin-top: 1px; font-size: 10px; }
+.m-treemap-forced .m-treemap-body { gap: 0; padding: 0 10px 8px; }
+.m-treemap-forced .m-treemap-stage { border-radius: 12px; }

@@ -1,9 +1,16 @@
+pub mod national_team;
 pub mod quote_hub;
 pub mod sip_holiday;
 pub mod sip_nav;
 pub mod temperature;
 
+pub use national_team::{NationalTeamDay, NationalTeamFund, NationalTeamView};
 pub use quote_hub::{QuoteHub, QuoteHubConfig, QuoteSnapshot};
+
+/// 国家队（汇金重仓宽基 ETF）净申购估算，按需抓取并持久化每日份额。
+pub async fn national_team_view(state: &AppState, force: bool) -> NationalTeamView {
+    national_team::national_team(&state.cache, force).await
+}
 
 use funddesk_core::board_ops::{FundDetailTab, FundTableColumn, HoldingPlacement};
 use funddesk_core::cache::{now_seconds, Cached, ResearchCache};

@@ -1728,6 +1728,228 @@ select {
   font-variant-numeric: tabular-nums;
 }
 
+.national-team-panel {
+  gap: 8px;
+}
+
+.national-team-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-height: 26px;
+}
+
+.national-team-badge {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--brand) 42%, transparent);
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand-strong);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.national-team-totals {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.national-team-total {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.national-team-total i,
+.national-team-total em {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-style: normal;
+}
+
+.national-team-total strong {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  font-variant-numeric: tabular-nums;
+}
+
+.national-team-total.small b {
+  font-size: 13px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.national-team-hint {
+  margin: 0;
+  padding: 4px 9px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--brand) 7%, transparent);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.national-team-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.national-team-loading,
+.national-team-panel .empty {
+  padding: 26px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.national-team-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+
+.national-team-table {
+  width: 100%;
+  min-width: 760px;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.national-team-table th,
+.national-team-table td {
+  padding: 5px 9px;
+  border-bottom: 1px solid var(--line-soft);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.national-team-table th {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--brand) 4%, transparent);
+}
+
+.national-team-table th.num,
+.national-team-table td.num {
+  text-align: right;
+}
+
+.national-team-table td b {
+  font-weight: 600;
+}
+
+.national-team-table td small {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.national-team-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.national-team-table tbody tr:hover {
+  background: color-mix(in srgb, var(--brand) 5%, transparent);
+}
+
+.national-team-note p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.55;
+}
+
+.treemap-panel {
+  padding: 13px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.treemap-head .hint {
+  margin-top: 3px;
+}
+
+.treemap-head .section-actions {
+  flex: none;
+}
+
+.treemap-error {
+  margin: 0;
+  color: var(--up);
+  font-size: 11px;
+}
+
+.treemap-frame-wrap {
+  position: relative;
+  height: calc(100vh - 230px);
+  min-height: 480px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--panel-raised);
+}
+
+.treemap-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.treemap-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px;
+  background: color-mix(in srgb, var(--panel) 86%, transparent);
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.treemap-slow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.treemap-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--brand);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  pointer-events: auto;
+}
+
 .sector-page,
 .sector-controls {
   display: flex;

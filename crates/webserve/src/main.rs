@@ -4862,8 +4862,18 @@ async fn background(ctx: Arc<Ctx>) {
     let limit = Arc::new(tokio::sync::Semaphore::new(4));
     let mut last_login_log_prune = Instant::now();
     let mut last_holiday_sync: Option<Instant> = None;
+    let mut last_national_team_warm: Option<Instant> = None;
     loop {
         ticker.tick().await;
+        if last_national_team_warm.is_none_or(|last| last.elapsed() >= Duration::from_secs(30 * 60))
+        {
+            last_national_team_warm = Some(Instant::now());
+            let cache = ctx.cache.clone();
+            tokio::spawn(async move {
+                // 每日份额与净值更新后由后台预热共享视图；数据已覆盖最新交易日时命中缓存，零上游请求。
+                let _ = funddesk_service::national_team::national_team(&cache, false).await;
+            });
+        }
         if last_holiday_sync.is_none_or(|last| last.elapsed() >= Duration::from_secs(60 * 60)) {
             last_holiday_sync = Some(Instant::now());
             let today = funddesk_core::sip::schedule_date_in_shanghai(chrono::Utc::now());
@@ -5123,6 +5133,10 @@ async fn dispatch(ctx: &Ctx, user: &WebUser, cmd: &str, args: Value) -> Result<V
         "market_center" => {
             let args: MarketArgs = parse(args)?;
             to_value(service::market_center(state, &args.category, &args.period).await)
+        }
+        "national_team" => {
+            let args: RedIndexArgs = parse(args)?;
+            to_value(service::national_team_view(state, args.force).await)
         }
         "futures_quotes" => to_value(service::futures_quotes(state).await?),
         "search_futures" => {

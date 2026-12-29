@@ -34,6 +34,7 @@ const ICONS: Record<string, string[]> = {
   guide: ["M12 6C9 4 6 4 3 5v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1Zm0 0v14", "M6 8l3 1M6 12l3 1M18 8l-3 1M18 12l-3 1"],
   widget: ["M3 4h18v16H3zM7 8h4v8H7zM14 8h3M14 12h3M14 16h3"],
   external: ["M14 4h6v6M20 4l-9 9", "M18 13v7H4V6h7"],
+  rotate: ["M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z", "M3 9v6M21 9v6"],
   check: ["m5 12 4 4L19 6"],
   close: ["M6 6l12 12M18 6 6 18"],
   warning: ["M12 3 2.8 20h18.4L12 3Z", "M12 9v5M12 17h.01"],

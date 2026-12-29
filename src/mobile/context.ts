@@ -9,6 +9,7 @@ export type Route =
   | { kind: "fund"; code: string }
   | { kind: "stock"; symbol: string; title: string }
   | { kind: "index"; code: string }
+  | { kind: "treemap" }
   | { kind: "futures"; symbol: string; title?: string; quote?: FuturesQuote }
   | { kind: "red-index"; selected?: string }
   | { kind: "table" }

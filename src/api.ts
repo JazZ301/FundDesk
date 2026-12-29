@@ -904,6 +904,46 @@ export type MarketCenter = {
   errors: string[];
 };
 
+export type NationalTeamDay = {
+  day: string;
+  /** 样本 ETF 当日净申购估算合计（元）。 */
+  netInflow: number;
+  fundCount: number;
+  complete: boolean;
+};
+
+export type NationalTeamFund = {
+  code: string;
+  name: string;
+  index: string;
+  exchange: string;
+  shares?: number | null;
+  shareDelta?: number | null;
+  nav?: number | null;
+  netInflow?: number | null;
+  fiveDay?: number | null;
+  twentyDay?: number | null;
+  firstDay?: string | null;
+};
+
+export type NationalTeam = {
+  asOf?: string | null;
+  complete: boolean;
+  pending: boolean;
+  updatedAt: string;
+  sampleCount: number;
+  coveredCount: number;
+  latest?: NationalTeamDay | null;
+  fiveDay?: number | null;
+  twentyDay?: number | null;
+  sixtyDay?: number | null;
+  trend: NationalTeamDay[];
+  funds: NationalTeamFund[];
+  sources: string[];
+  notes: string[];
+  errors: string[];
+};
+
 export type FuturesQuote = {
   instrument: string;
   title?: string;
@@ -1732,6 +1772,7 @@ export const api = {
   fundDisclosure: (code: string) => invoke<FundDisclosure>("fund_disclosure", { code }),
   marketCenter: (category: string, period: string) =>
     invoke<MarketCenter>("market_center", { category, period }),
+  nationalTeam: (force = false) => invoke<NationalTeam>("national_team", { force }),
   futuresQuotes: () => invoke<FuturesQuote[]>("futures_quotes"),
   searchFutures: (keyword: string) => invoke<FuturesSuggestion[]>("search_futures", { keyword }),
   addFutures: (symbol: string, title: string) =>
